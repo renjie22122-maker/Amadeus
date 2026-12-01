@@ -325,7 +325,7 @@ export function installChatTools(registry: ToolRegistry) {
       });
       return text({
         prepared: true,
-        note: 'Prepared is not delivered. Images upload from local bytes after completion; do not claim successful sending before a delivery receipt.',
+        note: 'Prepared is not delivered. Once a plan is ready, finish normally; do not use the silence marker as an acknowledgement. Images upload from local bytes after completion; do not claim successful sending before a delivery receipt.',
         mentions,
         target: c.peerId,
         delivery: 'queued-after-run-completes',

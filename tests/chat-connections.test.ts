@@ -898,6 +898,27 @@ function completedRemoteReply(t: any, plan: any, final = 'local final') {
   f.store.event('chat', 'delivery-run', 'assistant.message', { final: true, text: final });
   return f;
 }
+test('an addressed prepared answer survives a contradictory silence marker exactly once', (t) => {
+  const { store, channel } = completedRemoteReply(t, { messages: ['one', 'two'] }, '[NO_REPLY]');
+  channel.tick(Date.now() + 20000);
+  channel.tick(Date.now() + 20000);
+  assert.deepEqual(
+    store.db
+      .prepare('SELECT text FROM chat_outbox ORDER BY rowid')
+      .all()
+      .map((x) => x.text),
+    ['one', 'two'],
+  );
+});
+test('expired plans do not override silence', (t) => {
+  const { store, channel } = completedRemoteReply(
+    t,
+    { revision: -1, messages: ['old'] },
+    '[NO_REPLY]',
+  );
+  channel.tick(Date.now() + 20000);
+  assert.equal(store.db.prepare('SELECT count(*) AS n FROM chat_outbox').get()!.n, 0);
+});
 test('explicit chat messages replace final text, preserve order and are queued once', (t) => {
   const { store, channel } = completedRemoteReply(t, { messages: ['first', 'second', 'third'] });
   channel.tick(Date.now() + 20000);
