@@ -233,7 +233,14 @@ export function Activity({
                       : e.type === 'tool.started'
                         ? e.data.name + ' · ' + JSON.stringify(e.data.arguments)
                         : e.type === 'tool.completed'
-                          ? e.data.name + ' · ' + String(e.data.output).slice(0, 100)
+                          ? (e.data.outcome?.status === 'denied'
+                              ? t('settings') === 'Settings'
+                                ? 'Permission denied · '
+                                : '权限未获准 · '
+                              : '') +
+                            e.data.name +
+                            ' · ' +
+                            String(e.data.output).slice(0, 100)
                           : e.type === 'context.compacted'
                             ? 'Context compacted'
                             : e.type === 'child.started'

@@ -336,7 +336,7 @@ export class ToolExecutor {
       outcomes.set(call.id, {
         status:
           error instanceof NotStartedError
-            ? error.code === 'APPROVAL_DENIED'
+            ? ['APPROVAL_DENIED', 'TOOL_DENIED', 'POLICY_DENIED'].includes(error.code)
               ? 'denied'
               : 'not_started'
             : effectId

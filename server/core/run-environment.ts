@@ -159,6 +159,12 @@ export class RunEnvironment {
           ? ctx.files.roots
           : 'No project. Only a private conversation artifact directory.',
         permission: ctx.conversation.permission,
+        ...(ctx.conversation.permission === 'read-only'
+          ? {
+              permissionGuidance:
+                'For a requested write or execution, explain the exact operation and target and ask the local owner to enable ask-before-execution only if needed. A chat message is not a permission grant. Do not retry before settings change. Invalid model JSON alone is not a permission denial.',
+            }
+          : {}),
         authorizedRetries: this.store
           .selectedEvents(run.conversationId, ['effect.retry-authorized'], 5)
           .map((e) => e.data),

@@ -24,7 +24,7 @@ import { installMcp } from './mcp-tools.js';
 import { installAcceptance } from './acceptance.js';
 import { memoryStatus } from '../services/retrieval-status.js';
 import { Embeddings } from '../services/embedding.js';
-import { capabilityDecision } from '../services/capability-kernel.js';
+import { admissionGuidance, capabilityDecision } from '../services/capability-kernel.js';
 import { memoryActivity } from '../services/memory-activity.js';
 import { relatedToolNames } from './discovery.js';
 import { installGitState } from './git-state.js';
@@ -259,9 +259,12 @@ export class ToolRegistry {
     if (!def || !initialAdmission?.allowed)
       throw new NotStartedError(
         'TOOL_DENIED',
-        'Tool unavailable in the current task permissions: ' +
+        'Tool ' +
+          name +
+          ' did not execute: ' +
           (initialAdmission?.reason || 'unregistered-tool') +
-          '.',
+          '. ' +
+          admissionGuidance(initialAdmission?.reason || 'unregistered-tool'),
       );
     const related = relatedToolNames([name]);
     if (related.length > 1) {

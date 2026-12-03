@@ -94,3 +94,19 @@ export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolS
   const denied = tests.find(([match]) => match);
   return { allowed: !denied, reason: denied?.[1] ?? 'eligible', effect };
 }
+
+/** Recovery guidance only; admission still uses the live capability decision. */
+export function admissionGuidance(reason: string) {
+  switch (reason) {
+    case 'read-only':
+      return 'If a change is needed, ask the owner to switch this conversation from read-only to ask-before-execution. Explain the specific change and target. Do not request full access.';
+    case 'tool-not-in-allowed-set':
+      return 'If necessary, ask the owner to authorize only this tool for this task in the applicable tool settings.';
+    case 'network-disabled':
+      return 'If online sources are necessary, ask the owner to enable the relevant web access and explain the destination and purpose.';
+    case 'delegation-disabled':
+      return 'Continue without delegation if possible; ask the owner only if collaboration is necessary.';
+    default:
+      return 'Use an allowed alternative or report this boundary. Do not request broad permissions or attempt to bypass it.';
+  }
+}

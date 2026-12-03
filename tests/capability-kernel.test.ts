@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { capabilityDecision } from '../server/services/capability-kernel.js';
+import { capabilityDecision, admissionGuidance } from '../server/services/capability-kernel.js';
 const ctx: any = {
   run: { depth: 0 },
   conversation: { permission: 'ask', projectId: 'p' },
@@ -126,4 +126,11 @@ test('proactive public web reads retain network, conversation and explicit tool 
     ['mcp_remote_post', 'network'],
   ])
     assert.equal(capabilityDecision(proactive, name, effect as any).reason, 'proactive-read-only');
+});
+
+test('request only an actionable permission; preserve isolation boundaries', () => {
+  assert.match(admissionGuidance('read-only'), /ask-before-execution/);
+  assert.match(admissionGuidance('tool-not-in-allowed-set'), /only this tool/);
+  for (const reason of ['proactive-read-only', 'child-host-execution', 'unregistered-tool'])
+    assert.match(admissionGuidance(reason), /Do not request broad permissions/);
 });
