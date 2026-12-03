@@ -132,7 +132,7 @@ export class AnthropicProvider implements ModelProvider {
         502,
       );
       const native = [...blocks.values()].map(({ _args, ...b }) =>
-        b.type === 'tool_use' ? { ...b, input: _args ? parseArguments(_args) : b.input } : b,
+        b.type === 'tool_use' ? { ...b, input: _args ? parseArguments(_args, b.name) : b.input } : b,
       );
       assert(
         native.every((b) => ['text', 'thinking', 'redacted_thinking', 'tool_use'].includes(b.type)),

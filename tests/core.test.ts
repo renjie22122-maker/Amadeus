@@ -19,7 +19,15 @@ test('lifecycle rejects resurrection and skipping approval', () => {
 });
 test('strict tool arguments reject malformed JSON and arrays', () => {
   assert.throws(() => parseArguments('{bad}'));
-  assert.throws(() => parseArguments('[]'));
+  assert.throws(() => parseArguments('[]'), /JSON object is required/);
+  assert.throws(
+    () => parseArguments('{"private-notes":}', 'edit_file'),
+    (e: any) =>
+      e.issue === 'syntax' &&
+      e.tool === 'edit_file' &&
+      e.characters === 18 &&
+      !e.message.includes('private-notes'),
+  );
   assert.deepEqual(parseArguments('{"a":1}'), { a: 1 });
 });
 test('SSE handles every byte boundary including CRLF and Chinese UTF-8', async () => {

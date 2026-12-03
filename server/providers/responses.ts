@@ -131,7 +131,7 @@ export class ResponsesProvider implements ModelProvider {
           .map((b: any) => ({
             id: b.call_id,
             name: b.name,
-            arguments: parseArguments(b.arguments),
+            arguments: parseArguments(b.arguments, b.name),
           })),
       );
       return {

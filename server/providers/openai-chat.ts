@@ -128,7 +128,7 @@ export class ChatProvider implements ModelProvider {
         [...calls.values()].map((c) => ({
           id: c.id,
           name: c.name,
-          arguments: parseArguments(c.args),
+          arguments: parseArguments(c.args, c.name),
         })),
       );
       assert(

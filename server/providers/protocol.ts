@@ -20,22 +20,40 @@ export interface ModelResult {
 export interface ModelProvider {
   complete(request: ModelRequest): Promise<ModelResult>;
 }
-export function parseArguments(value: string): Record<string, unknown> {
-  try {
-    const out = JSON.parse(value || '{}');
-    assert(
-      out && typeof out === 'object' && !Array.isArray(out),
+export class ToolArgumentError extends AppError {
+  constructor(
+    readonly issue: 'syntax' | 'object_required',
+    readonly characters: number,
+    readonly offset: number | null,
+    readonly tool?: string,
+  ) {
+    super(
       'INVALID_ARGUMENTS',
-      'Tool arguments must be an object.',
-    );
-    return out;
-  } catch {
-    throw new AppError(
-      'INVALID_ARGUMENTS',
-      'Model returned malformed tool arguments. No tools were executed.',
+      `Tool arguments${tool ? ' for ' + tool : ''}: ${issue === 'syntax' ? 'invalid JSON' : 'a JSON object is required'}${offset === null ? '' : ' at character offset ' + offset} (${characters} characters). No tools from this response were executed.`,
       502,
     );
   }
+}
+export function parseArguments(value: string, toolName?: string): Record<string, unknown> {
+  const tool = toolName && /^[A-Za-z0-9_.-]{1,80}$/.test(toolName) ? toolName : undefined;
+  let out: unknown;
+  try {
+    out = JSON.parse(value || '{}');
+  } catch (error) {
+    // Native JSON errors can quote user content. Extract location only, never the message.
+    const match =
+      error instanceof SyntaxError &&
+      / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(error.message);
+    throw new ToolArgumentError(
+      'syntax',
+      value?.length || 0,
+      match ? Number(match[1]) : null,
+      tool,
+    );
+  }
+  if (!out || typeof out !== 'object' || Array.isArray(out))
+    throw new ToolArgumentError('object_required', value?.length || 0, null, tool);
+  return out as Record<string, unknown>;
 }
 export function validateCalls(calls: ToolCall[]) {
   const ids = new Set<string>();

@@ -41,6 +41,7 @@ import type {
   Run,
   Usage,
 } from '../../shared/types.js';
+import { ToolArgumentError } from '../providers/protocol.js';
 import type { ModelProvider, ModelRequest, ModelResult } from '../providers/protocol.js';
 import { providerFor } from '../providers/registry.js';
 import { Inputs } from '../services/approvals.js';
@@ -733,11 +734,24 @@ export class Runtime implements TeamPort {
             this.store.event(run.conversationId, key, 'model.protocol-repair', {
               code: error.code,
               attempt: protocolRepairs,
+              maxAttempts: 2,
+              ...(error instanceof ToolArgumentError
+                ? {
+                    issue: error.issue,
+                    tool: error.tool,
+                    characters: error.characters,
+                    offset: error.offset,
+                  }
+                : {}),
               toolsExecuted: false,
             });
             run.checkpoints.push({
               role: 'user',
               content:
+                (error instanceof ToolArgumentError ? error.message + ' ' : '') +
+                (error.code === 'INVALID_ARGUMENTS' && protocolRepairs === 2
+                  ? 'Change approach: do not regenerate the previous payload. Split a large edit into independently valid small changes. Return only the first complete change now, encoding embedded quotes, backslashes and newlines as JSON string content. '
+                  : '') +
                 'Runtime protocol feedback: the previous response was empty or invalid and none of its tools executed. Deliver a nonempty answer if no tool is needed. Otherwise use only the attached tool schemas, valid JSON objects and unique call IDs; emit one small complete tool call. Do not replay earlier completed operations.',
             });
             continue;

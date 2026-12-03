@@ -344,7 +344,7 @@ test('investigation propagates its selected deadline and times out without claim
   try {
     const harness: any = {
       store: f.store,
-      hybrid: async (_s: any, _q: any, _l: any, signal: AbortSignal) =>
+      queryReport: async (_s: any, _q: any, _l: any, signal: AbortSignal) =>
         new Promise((resolve, reject) => {
           const watchdog = setTimeout(() => resolve([]), 2000);
           signal.addEventListener(
@@ -399,9 +399,9 @@ test('infer and compare words do not silently multiply retrieval calls', async (
       scopes: ['general'],
       signal: new AbortController().signal,
       knowledge: {
-        hybrid: async (_s: any, q: string) => {
+        queryReport: async (_s: any, q: string) => {
           queries.push(q);
-          return [{ id: 'c0' }];
+          return { results: [{ id: 'c0' }], retrievalTraceId: 'fixture' };
         },
         investigate: async (_s: any, q: string[]) => {
           queries.push(...q);

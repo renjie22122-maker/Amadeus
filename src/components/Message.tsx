@@ -202,7 +202,32 @@ export function Activity({
                         e.data.code === 'OUTPUT_LIMIT'
                           ? 'Output truncated; retrying one smaller step'
                           : 'Correcting model tool arguments',
-                      )
+                      ) +
+                      [
+                        e.data.tool,
+                        e.data.issue === 'syntax'
+                          ? t('settings') === 'Settings'
+                            ? 'invalid JSON'
+                            : 'JSON 格式错误'
+                          : e.data.issue === 'object_required'
+                            ? t('settings') === 'Settings'
+                              ? 'expected object'
+                              : '参数必须为对象'
+                            : '',
+                        typeof e.data.offset === 'number'
+                          ? (t('settings') === 'Settings' ? 'offset ' : '字符偏移 ') + e.data.offset
+                          : '',
+                        typeof e.data.characters === 'number'
+                          ? String(e.data.characters) +
+                            (t('settings') === 'Settings' ? ' characters' : ' 字符')
+                          : '',
+                        e.data.attempt && e.data.maxAttempts
+                          ? e.data.attempt + '/' + e.data.maxAttempts
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .map((x) => ' · ' + x)
+                        .join('')
                     : e.type === 'model.started'
                       ? 'Thinking · ' + e.data.model
                       : e.type === 'tool.started'
