@@ -2813,3 +2813,40 @@ test('remote chat snapshots replace prior projections while real user messages r
     f.store.close();
   }
 });
+test('unfinished plan keeps its board and stops repeated unchanged completion checks', async () => {
+  const f = await setup({ complete: async () => result('Stage result; more remains.') });
+  try {
+    const run = f.runtime.start('chat', 'Work in phases');
+    f.store.put('task-board', {
+      id: run.id,
+      revision: 3,
+      tasks: [
+        {
+          id: 'phase',
+          title: 'Read source',
+          status: 'running',
+          acceptance: 'inspect',
+          dependsOn: [],
+          owner: run.id,
+          evidence: [],
+          note: 'Halfway',
+        },
+      ],
+    });
+    await until(() => f.store.get<any>('run', run.id).status === 'interrupted');
+    const stopped = f.store.get<any>('run', run.id);
+    assert.equal(stopped.termination.code, 'PLAN_INCOMPLETE');
+    assert.equal(stopped.modelCalls, 2);
+    assert.equal(f.store.get<any>('task-board', run.id).tasks[0].status, 'running');
+    const { scheduledPlanContext } = await import('../server/services/scheduled-work.js');
+    const job = { conversationId: 'chat', planSourceRunId: run.id } as any;
+    assert.match(scheduledPlanContext(f.store, job, 'chat'), /Halfway/);
+    assert.equal(scheduledPlanContext(f.store, job, 'other'), '');
+    assert.equal(scheduledPlanContext(f.store, { ...job, conversationId: 'other' }, 'other'), '');
+    assert.equal(scheduledPlanContext(f.store, { ...job, destination: 'new-chat' }, 'chat'), '');
+    assert.equal(scheduledPlanContext(f.store, { ...job, planSourceRunId: undefined }, 'chat'), '');
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});

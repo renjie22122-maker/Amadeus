@@ -1,3 +1,4 @@
+import { TaskBoard } from '../services/task-board.js';
 import { currentChat } from '../services/chat-interaction.js';
 import { z } from 'zod';
 import { scheduleFields, type ScheduledWork } from '../services/scheduled-work.js';
@@ -91,7 +92,14 @@ export function installScheduledTools(registry: ToolRegistry) {
     effect: 'write',
     description:
       'Schedule a requested follow-up, once or repeatedly, in this chat or a new chat per run. Configure notifications and optionally wait for a background command. Requires confirmation. The service automatically starts a model turn without another user message while the computer/service stay running. Use jobId to review completed outputs before downstream work; maxRuns/endAt bound future launches. Preserves current permissions, and never replays unknown effects. Remote controller requests deliver back to this exact group/private chat; repeated remote follow-ups require a bounded duration/count, at least 15-minute intervals and a clear purpose (including consensual social check-ins). Use executionWindow (IANA timeZone, start/end HH:mm, weekdays 0=Sunday through 6=Saturday) for host-enforced quiet hours or working days BEFORE model calls; same endpoints mean all day, overnight windows belong to their starting weekday. Do not encode clear timing restrictions only in prose. Agree on timing and quiet hours when needed; do not create unsolicited schedules.',
-    schema: scheduleFields,
+    schema: scheduleFields.extend({
+      continueCurrentPlan: z
+        .boolean()
+        .optional()
+        .describe(
+          'Explicitly carry a bounded progress snapshot of the current plan to a future turn in this same conversation. This does not certify completion or replay actions.',
+        ),
+    }),
     run: async (a, c) => {
       const route = remoteRoute(c);
       if (route) {
@@ -128,11 +136,19 @@ export function installScheduledTools(registry: ToolRegistry) {
         'CHAT_SCOPE',
         'Chat binding changed during approval.',
       );
+      const board = a.continueCurrentPlan ? new TaskBoard(c.store).get(c.run) : undefined;
+      if (board)
+        assert(
+          board.tasks.length && a.destination !== 'new-chat' && !c.run.parentRunId,
+          'SCOPE',
+          'A continuation requires an existing top-level plan in the same chat.',
+        );
       const profile = c.config.profile(c.conversation.profileId);
       const task = c.store.put('scheduled-work', {
         id: id(),
         conversationId: c.conversation.id,
         ...a,
+        ...(board ? { planSourceRunId: board.id } : {}),
         ...(route ? { remoteDelivery: route, notifications: a.notifications || 'meaningful' } : {}),
         enabled: true,
         status: 'waiting',

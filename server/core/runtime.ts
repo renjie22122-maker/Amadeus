@@ -1,3 +1,4 @@
+import { TaskBoard } from '../services/task-board.js';
 import { allocatePreviews } from './attachment-preview.js';
 import { remainingModelTime, canReconnectModel } from './model-recovery.js';
 import { modelStepBudget } from '../services/model-step-budget.js';
@@ -496,6 +497,7 @@ export class Runtime implements TeamPort {
         modelDeadline = 0,
         deliveryRepairs = 0,
         formatRepairs = 0;
+      let lastPlanCheck: string | undefined;
       const cognitive = new CognitiveController(this.store);
       while (!signal.aborted) {
         await this.dispatchTeam(run);
@@ -867,6 +869,12 @@ export class Runtime implements TeamPort {
           try {
             await finalizeRun(this.store, run, ctx.files);
           } catch (error) {
+            if (error instanceof AppError && error.code === 'PLAN_INCOMPLETE') {
+              const board = new TaskBoard(this.store).get(run);
+              const check = JSON.stringify([board.id, board.revision, error.message]);
+              if (check === lastPlanCheck) throw error;
+              lastPlanCheck = check;
+            }
             if (
               error instanceof AppError &&
               [

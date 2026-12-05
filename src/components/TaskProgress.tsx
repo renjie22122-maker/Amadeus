@@ -34,26 +34,30 @@ export function TaskProgress({
     ? zh
       ? '等待你的处理'
       : 'Needs your input'
-    : run?.status === 'interrupted'
+    : run?.termination?.code === 'PLAN_INCOMPLETE'
       ? zh
-        ? '任务已中断'
-        : 'Interrupted'
-      : run?.status === 'failed'
+        ? '计划未完成 · 可继续'
+        : 'Plan unfinished · can continue'
+      : run?.status === 'interrupted'
         ? zh
-          ? '运行失败'
-          : 'Run failed'
-        : blocked.length
+          ? '任务已中断'
+          : 'Interrupted'
+        : run?.status === 'failed'
           ? zh
-            ? '有任务受阻'
-            : 'Tasks blocked'
-          : active?.title ||
-            (done === tasks.length
-              ? zh
-                ? '任务均已提交'
-                : 'All tasks reported done'
-              : zh
-                ? '任务计划'
-                : 'Task plan');
+            ? '运行失败'
+            : 'Run failed'
+          : blocked.length
+            ? zh
+              ? '有任务受阻'
+              : 'Tasks blocked'
+            : active?.title ||
+              (done === tasks.length
+                ? zh
+                  ? '任务均已提交'
+                  : 'All tasks reported done'
+                : zh
+                  ? '任务计划'
+                  : 'Task plan');
   const status = (s: string) =>
     ({
       pending: zh ? '待开始' : 'Pending',

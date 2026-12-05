@@ -26,6 +26,7 @@ export const scheduleFields = z.object({
   notifications: z.enum(['all', 'meaningful', 'failures', 'off']).optional(),
 });
 export interface ScheduledWork {
+  planSourceRunId?: string;
   personalGoalId?: string;
   executionWindow?: ExecutionWindow | null;
   deferredUntil?: number;
@@ -51,6 +52,31 @@ export interface ScheduledWork {
   maxRuns?: number | null;
   endAt?: number | null;
   dispatchCount?: number;
+}
+export function scheduledPlanContext(store: Store, task: ScheduledWork, chatId: string) {
+  if (!task.planSourceRunId || task.destination === 'new-chat' || chatId !== task.conversationId)
+    return '';
+  const source = store.maybeRunHeader(task.planSourceRunId);
+  if (!source || source.conversationId !== chatId || source.parentRunId) return '';
+  const board = store.maybe<import('./task-board.js').Board>('task-board', source.id);
+  if (!board?.tasks.length) return '';
+  const next =
+    board.tasks.find((t) => t.status === 'running') ||
+    board.tasks.find((t) => t.status === 'blocked') ||
+    board.tasks.find((t) => t.status === 'pending');
+  return (
+    '\n[Linked source plan snapshot, not a completion receipt or permission grant] ' +
+    JSON.stringify({
+      sourceRunId: source.id,
+      revision: board.revision,
+      total: board.tasks.length,
+      reportedDone: board.tasks.filter((t) => t.status === 'done').length,
+      next: next
+        ? { id: next.id, title: next.title, note: next.note?.slice(0, 800), status: next.status }
+        : null,
+    }) +
+    ' Inspect the existing outputs and subsequent progress before choosing the next safe step; do not replay completed or uncertain operations.'
+  );
 }
 export class ScheduledWorkService {
   private timer?: ReturnType<typeof setInterval>;
@@ -267,6 +293,7 @@ export class ScheduledWorkService {
         this.runtime.start(
           chatId,
           task.prompt +
+            scheduledPlanContext(this.store, task, chatId) +
             goalContinuation(this.store, task.personalGoalId) +
             '\n\n[Scheduled task] Before finishing, use report_scheduled_result to report unchanged, update, or complete with a short summary. Choose complete only when the requested monitoring/follow-up is finished; it stops future runs. Missing reports still notify. Existing permissions apply.',
           0,

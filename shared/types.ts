@@ -223,7 +223,7 @@ export interface ContextSample {
 export interface Run {
   termination?: {
     code: string;
-    category: 'limit' | 'stagnation' | 'cancelled' | 'protocol' | 'execution';
+    category: 'limit' | 'stagnation' | 'cancelled' | 'protocol' | 'execution' | 'plan';
     recoverable: boolean;
   };
   recoveredFrom?: string;
