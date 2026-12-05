@@ -1,5 +1,7 @@
 import { useWorkbench } from '../workbench-context';
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { api } from '../api';
 import { Download, FileText } from 'lucide-react';
 export function AttachmentPreview({
   attachment: a,
@@ -18,8 +20,90 @@ export function AttachmentPreview({
   const workbench = useWorkbench();
   const [failed, setFailed] = useState(false);
   const url = '/api/attachments/' + encodeURIComponent(a.id);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null),
+    [notice, setNotice] = useState('');
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const outside = (e: PointerEvent) => {
+      if (!panel.current?.contains(e.target as Node)) close();
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    panel.current?.querySelector('button')?.focus();
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('keydown', key);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('keydown', key);
+      window.removeEventListener('resize', close);
+    };
+  }, [menu]);
+  const show = (x: number, y: number) => {
+    setNotice('');
+    setMenu({
+      x: Math.max(0, Math.min(x, innerWidth - 240)),
+      y: Math.max(0, Math.min(y, innerHeight - 135)),
+    });
+  };
+  const act = async (action: 'open' | 'reveal') => {
+    setMenu(null);
+    try {
+      await api('/attachments/' + encodeURIComponent(a.id) + '/local-action', { action });
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : '无法打开附件');
+    }
+  };
   return (
-    <div className="local-media-attachment" title={compact ? a.name : undefined}>
+    <div
+      className="local-media-attachment"
+      title={compact ? a.name : undefined}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        show(e.clientX, e.clientY);
+      }}
+    >
+      <button
+        type="button"
+        aria-label={'文件菜单 / File actions · ' + a.name}
+        aria-expanded={!!menu}
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          show(r.left, r.bottom);
+        }}
+      >
+        ⋯
+      </button>
+      {menu &&
+        createPortal(
+          <div
+            ref={panel}
+            role="group"
+            aria-label="附件文件菜单"
+            style={{
+              position: 'fixed',
+              left: menu.x,
+              top: menu.y,
+              zIndex: 10000,
+              display: 'grid',
+              padding: 8,
+              gap: 4,
+              borderRadius: 8,
+              background: 'Canvas',
+              color: 'CanvasText',
+              boxShadow: '0 3px 18px #0005',
+            }}
+          >
+            <small>本机附件副本 / Local copy</small>
+            <button onClick={() => void act('open')}>打开文件 / Open file</button>
+            <button onClick={() => void act('reveal')}>打开所在位置 / Show in folder</button>
+          </div>,
+          document.body,
+        )}
+      {notice && <small role="alert">{notice}</small>}
       {!compact &&
         (a.mime.startsWith('video/') ? (
           <video

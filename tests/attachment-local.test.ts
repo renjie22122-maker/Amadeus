@@ -1,0 +1,20 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { attachmentTarget } from '../server/http/attachment-local.js';
+test('native actions are limited to the registered copy; reveal does not execute files', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'amadeus-file-menu-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, 'attachments', 'sample');
+  await mkdir(dir, { recursive: true });
+  for (const name of ['a [1].pdf', 'a.cmd']) await writeFile(join(dir, name), 'sample');
+  const a = { id: 'sample', path: join(dir, 'a [1].pdf') };
+  assert.equal(await attachmentTarget(root, a, 'open'), a.path);
+  const script = { ...a, path: join(dir, 'a.cmd') };
+  await assert.rejects(attachmentTarget(root, script, 'open'));
+  assert.equal(await attachmentTarget(root, script, 'reveal'), script.path);
+  await assert.rejects(attachmentTarget(root, { ...a, id: 'other' }, 'reveal'));
+  await assert.rejects(attachmentTarget(root, a, 'delete'));
+});

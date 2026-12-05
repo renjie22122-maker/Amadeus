@@ -1,3 +1,4 @@
+import { openLocalAttachment } from './attachment-local.js';
 import { runReceipt } from '../services/run-receipt.js';
 import { buildIdentity } from './build-identity.js';
 import { archiveExtension, inspectArchive } from '../services/archive-reader.js';
@@ -1072,6 +1073,20 @@ export async function createApp(options: { directory: string; dist?: string; run
       store.put('attachment', attachment);
       store.event(c.id, null, 'attachment.added', { id: key, name, size: saved.size });
       return { id: key, name, size: saved.size };
+    },
+  );
+  app.post<{ Params: { id: string }; Body: { action?: unknown } }>(
+    '/api/attachments/:id/local-action',
+    async (req) => {
+      assert(
+        ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.raw.socket.remoteAddress || ''),
+        'LOCAL_ONLY',
+        '仅限本机操作。',
+        403,
+      );
+      const a = store.get<Attachment>('attachment', req.params.id);
+      await openLocalAttachment(directory, a, req.body?.action);
+      return { requested: true };
     },
   );
   app.post<{ Params: { id: string } }>('/api/attachments/:id/revisions', async (req) => {
