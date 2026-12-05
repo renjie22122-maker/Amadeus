@@ -478,3 +478,33 @@ test('schedule deletion preserves results and rejects foreign, active and change
   assert.equal(f.store.list('scheduled-work').length, 0);
   assert.equal(f.store.list('schedule-result').length, 1);
 });
+test('authorized same-chat interval retries its own unfinished plan once, including across ticks', (t) => {
+  const f = fixture(t);
+  f.save({ intervalMs: 60000, maxRuns: 4 });
+  f.scheduler.tick(1);
+  const interrupt = (id: string) => {
+    f.store.put('run', {
+      id,
+      conversationId: 'c',
+      status: 'interrupted',
+      termination: { code: 'PLAN_INCOMPLETE' },
+    });
+    f.store.put('task-board', {
+      id,
+      revision: 2,
+      tasks: [{ id: 's1', title: 'Inspect', note: 'checkpoint', status: 'running' }],
+    });
+  };
+  interrupt(f.calls[0].runId);
+  f.scheduler.tick(2);
+  f.scheduler.tick(3);
+  assert.equal(f.calls.length, 1);
+  f.scheduler.tick(60001);
+  assert.equal(f.calls.length, 2);
+  assert.match(f.calls[1].prompt, /checkpoint/);
+  interrupt(f.calls[1].runId);
+  f.scheduler.tick(60002);
+  f.scheduler.tick(120001);
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.store.get<any>('scheduled-work', 's').status, 'needs_attention');
+});

@@ -26,6 +26,7 @@ export const scheduleFields = z.object({
   notifications: z.enum(['all', 'meaningful', 'failures', 'off']).optional(),
 });
 export interface ScheduledWork {
+  planRecoveryFrom?: string;
   planSourceRunId?: string;
   personalGoalId?: string;
   executionWindow?: ExecutionWindow | null;
@@ -147,6 +148,39 @@ export class ScheduledWorkService {
           if (run && !terminal(run.status)) continue;
           if (run) {
             this.record(task, run.status, now);
+            // Use the next already-authorized interval, never launch an extra attempt.
+            if (
+              task.enabled &&
+              task.intervalMs &&
+              task.destination !== 'new-chat' &&
+              !task.planRecoveryFrom &&
+              run.status === 'interrupted' &&
+              run.termination?.code === 'PLAN_INCOMPLETE' &&
+              !run.parentRunId &&
+              run.conversationId === task.conversationId &&
+              (!task.runConversationId || task.runConversationId === task.conversationId) &&
+              this.store.maybe<{ tasks: unknown[] }>('task-board', run.id)?.tasks.length &&
+              !this.store.unknownEffects(task.conversationId).length &&
+              this.store.maybe<any>('schedule-report', run.id)?.outcome !== 'complete'
+            ) {
+              this.store.put('scheduled-work', {
+                ...task,
+                planRecoveryFrom: run.id,
+                planSourceRunId: run.id,
+                lastRunId: run.id,
+                runId: undefined,
+                runConversationId: undefined,
+                startedAt: undefined,
+                status: 'waiting',
+                dueAt: Math.max(
+                  task.dueAt +
+                    Math.max(1, Math.floor((now - task.dueAt) / task.intervalMs) + 1) *
+                      task.intervalMs,
+                  this.store.maybe<any>('schedule-report', run.id)?.nextCheckAt || 0,
+                ),
+              });
+              continue;
+            }
             if (run.status !== 'completed')
               throw Error(
                 'Scheduled run ' + run.status + '; inspect its conversation before resuming.',
@@ -155,6 +189,7 @@ export class ScheduledWorkService {
             this.store.put('scheduled-work', {
               ...task,
               lastRunId: run.id,
+              planRecoveryFrom: undefined,
               runId: undefined,
               runConversationId: undefined,
               startedAt: undefined,
@@ -201,6 +236,8 @@ export class ScheduledWorkService {
             continue;
           }
         }
+        if (task.planRecoveryFrom && this.store.unknownEffects(task.conversationId).length)
+          throw Error('Unresolved operation outcomes; inspect before resuming the plan.');
         const c = this.store.get<Conversation>('conversation', task.conversationId);
         if (
           c.archived ||
