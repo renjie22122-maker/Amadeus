@@ -1,11 +1,11 @@
-import { realpath, stat } from 'node:fs/promises';
+import { copyFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve, extname } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { assert } from '../core/errors.js';
 export async function attachmentTarget(
   directory: string,
-  a: { id: string; path: string },
+  a: { id: string; path: string; name?: string },
   action: unknown,
 ) {
   assert(action === 'open' || action === 'reveal', 'INVALID_ACTION', 'Unknown file action.');
@@ -19,19 +19,39 @@ export async function attachmentTarget(
     '附件副本不存在或不在此附件目录中。',
     404,
   );
+  // Generated artifacts are stored as "file"/"media". Keep the delivered bytes immutable.
+  let target = actual;
+  if (['file', 'media'].includes(basename(actual)) && a.name && extname(a.name)) {
+    const safe = basename(a.name)
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+      .replace(/[. ]+$/, '');
+    const leaf = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])([.]|$)/i.test(safe) ? '_' + safe : safe;
+    assert(leaf && leaf !== '.' && leaf !== '..', 'INVALID_ATTACHMENT', 'Invalid attachment name.');
+    target = join(expected, leaf);
+    try {
+      await copyFile(actual, target, 1);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+    assert(
+      (await realpath(target)) === target && (await stat(target)).isFile(),
+      'INVALID_ATTACHMENT',
+      'Invalid local copy.',
+    );
+  }
   assert(
     action !== 'open' ||
       /^[.](pdf|docx|xlsx|pptx|txt|md|csv|png|jpe?g|webp|gif|bmp|mp3|wav|mp4|webm|html?)$/i.test(
-        extname(basename(actual)),
+        extname(basename(target)),
       ),
     'UNSUPPORTED_TYPE',
     '此类型请先打开所在位置，再自行选择打开方式。',
   );
-  return actual;
+  return target;
 }
 export async function openLocalAttachment(
   directory: string,
-  a: { id: string; path: string },
+  a: { id: string; path: string; name?: string },
   action: unknown,
 ) {
   assert(process.platform === 'win32', 'NOT_SUPPORTED', '此操作需要 Windows 本机服务。');
