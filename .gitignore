@@ -71,3 +71,7 @@ build/
 /.desktop-connected/
 !/scripts/probe-windows-mxc.mjs
 !/scripts/inbox-profile.mjs
+
+# Local diagnostics, staged releases and rollback copies
+/.tmp-*
+!/scripts/comfy_submit_once.py

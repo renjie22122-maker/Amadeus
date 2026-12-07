@@ -1,3 +1,4 @@
+import { Modal } from './components/Modal';
 import { RunReceipt } from './components/RunReceipt';
 const WorkspacePage = lazy(() =>
   import('./pages/Workspace').then((m) => ({ default: m.WorkspacePage })),
@@ -50,7 +51,7 @@ import type { AgentEvent, Conversation, Project } from '../shared/types';
 import { api, bootstrap } from './api';
 import { Composer } from './components/Composer';
 import { Inspector } from './components/Inspector';
-import { Markdown } from './components/Markdown';
+import { Markdown } from './components/LazyMarkdown';
 import { Activity, InputCard, Message } from './components/Message';
 import { ProjectDialog } from './components/ProjectDialog';
 import { Sidebar } from './components/Sidebar';
@@ -128,10 +129,20 @@ export function App() {
   useEffect(() => {
     document.title = agentName;
   }, [agentName]);
-  const notify = useCallback((text: string) => {
-    setToast(text);
-    setTimeout(() => setToast(''), 6500);
-  }, []);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const clearToastTimer = useCallback(() => clearTimeout(toastTimer.current), []);
+  useEffect(() => clearToastTimer, [clearToastTimer]);
+  const scheduleToastDismissal = useCallback(() => {
+    clearToastTimer();
+    toastTimer.current = setTimeout(() => setToast(''), 6500);
+  }, [clearToastTimer]);
+  const notify = useCallback(
+    (text: string) => {
+      setToast(text);
+      scheduleToastDismissal();
+    },
+    [scheduleToastDismissal],
+  );
   useScheduleNotifications(notify, language === 'zh');
   const pageRef = useRef(page);
   pageRef.current = page;
@@ -1282,6 +1293,7 @@ export function App() {
               fallback={<p role="status">{language === 'zh' ? '正在加载…' : 'Loading…'}</p>}
             >
               <SettingsPage
+                language={language}
                 build={state.serviceBuild}
                 settings={state.settings}
                 t={t}
@@ -1772,73 +1784,71 @@ export function App() {
         )}
       </main>
       {deleteTarget && (
-        <div className="modal-backdrop">
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="delete-chat-title"
-          >
-            <h2 id="delete-chat-title">
-              {language === 'zh' ? '彻底删除对话？' : 'Permanently delete conversation?'}
-            </h2>
-            <p>
-              {language === 'zh'
-                ? '将删除此对话及其子 Agent 的消息、运行记录和专属附件/产物，无法在应用内恢复。独立分支、已保存的长期记忆和项目磁盘文件保留。运行中的任务需先停止。'
-                : 'Deletes this conversation, its agent children, messages, run records and exclusive attachments/artifacts. This cannot be undone in the app. Independent branches, saved memories and project files are retained. Stop running tasks first.'}
-            </p>
-            <label>
-              {language === 'zh'
-                ? '输入完整对话标题确认：'
-                : 'Type the exact conversation title to confirm:'}
-              <strong>{deleteTarget.title}</strong>
-              <input
-                autoFocus
-                disabled={deleting}
-                value={deleteTitle}
-                onChange={(e) => setDeleteTitle(e.target.value)}
-              />
-            </label>
-            <div className="row end">
-              <button disabled={deleting} onClick={() => setDeleteTarget(null)}>
-                {t('cancel')}
-              </button>
-              <button
-                disabled={deleting || deleteTitle !== deleteTarget.title}
-                onClick={() =>
-                  void action(async () => {
-                    setDeleting(true);
-                    try {
-                      const result = await api(
-                        '/conversations/' + deleteTarget.id,
-                        { confirmTitle: deleteTitle, permanent: true },
-                        'DELETE',
-                      );
-                      for (const id of result.deleted) detailCache.current.delete(id);
-                      if (selected && result.deleted.includes(selected)) {
-                        setSelected(null);
-                        setDetail(null);
-                        localStorage.removeItem('agentdemo.chat');
-                      }
-                      setDeleteTarget(null);
-                      await refresh();
-                    } finally {
-                      setDeleting(false);
+        <Modal
+          labelledBy="delete-chat-title"
+          onDismiss={() => {
+            if (!deleting) setDeleteTarget(null);
+          }}
+        >
+          <h2 id="delete-chat-title">
+            {language === 'zh' ? '彻底删除对话？' : 'Permanently delete conversation?'}
+          </h2>
+          <p>
+            {language === 'zh'
+              ? '将删除此对话及其子 Agent 的消息、运行记录和专属附件/产物，无法在应用内恢复。独立分支、已保存的长期记忆和项目磁盘文件保留。运行中的任务需先停止。'
+              : 'Deletes this conversation, its agent children, messages, run records and exclusive attachments/artifacts. This cannot be undone in the app. Independent branches, saved memories and project files are retained. Stop running tasks first.'}
+          </p>
+          <label>
+            {language === 'zh'
+              ? '输入完整对话标题确认：'
+              : 'Type the exact conversation title to confirm:'}
+            <strong>{deleteTarget.title}</strong>
+            <input
+              autoFocus
+              disabled={deleting}
+              value={deleteTitle}
+              onChange={(e) => setDeleteTitle(e.target.value)}
+            />
+          </label>
+          <div className="row end">
+            <button disabled={deleting} onClick={() => setDeleteTarget(null)}>
+              {t('cancel')}
+            </button>
+            <button
+              disabled={deleting || deleteTitle !== deleteTarget.title}
+              onClick={() =>
+                void action(async () => {
+                  setDeleting(true);
+                  try {
+                    const result = await api(
+                      '/conversations/' + deleteTarget.id,
+                      { confirmTitle: deleteTitle, permanent: true },
+                      'DELETE',
+                    );
+                    for (const id of result.deleted) detailCache.current.delete(id);
+                    if (selected && result.deleted.includes(selected)) {
+                      setSelected(null);
+                      setDetail(null);
+                      localStorage.removeItem('agentdemo.chat');
                     }
-                  })
-                }
-              >
-                {deleting
-                  ? language === 'zh'
-                    ? '正在删除…'
-                    : 'Deleting…'
-                  : language === 'zh'
-                    ? '确认彻底删除'
-                    : 'Delete permanently'}
-              </button>
-            </div>
+                    setDeleteTarget(null);
+                    await refresh();
+                  } finally {
+                    setDeleting(false);
+                  }
+                })
+              }
+            >
+              {deleting
+                ? language === 'zh'
+                  ? '正在删除…'
+                  : 'Deleting…'
+                : language === 'zh'
+                  ? '确认彻底删除'
+                  : 'Delete permanently'}
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
       {projectDialog && (
         <ProjectDialog
@@ -1858,39 +1868,39 @@ export function App() {
         />
       )}
       {copyFallback !== null && (
-        <div className="modal-backdrop">
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label={language === 'zh' ? '手动复制对话' : 'Copy conversation manually'}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') setCopyFallback(null);
-            }}
-          >
-            <h2>{language === 'zh' ? '浏览器未允许写入剪贴板' : 'Clipboard access unavailable'}</h2>
-            <p>
-              {language === 'zh'
-                ? '内容已选中，按 Ctrl+C 复制完整对话。'
-                : 'Text selected. Press Ctrl+C to copy the entire conversation.'}
-            </p>
-            <textarea
-              aria-label={language === 'zh' ? '完整对话' : 'Entire conversation'}
-              readOnly
-              value={copyFallback}
-              rows={12}
-              autoFocus
-              onFocus={(e) => e.currentTarget.select()}
-              style={{ width: '100%' }}
-            />
-            <button onClick={() => setCopyFallback(null)}>
-              {language === 'zh' ? '关闭' : 'Close'}
-            </button>
-          </div>
-        </div>
+        <Modal
+          label={language === 'zh' ? '手动复制对话' : 'Copy conversation manually'}
+          onDismiss={() => setCopyFallback(null)}
+        >
+          <h2>{language === 'zh' ? '浏览器未允许写入剪贴板' : 'Clipboard access unavailable'}</h2>
+          <p>
+            {language === 'zh'
+              ? '内容已选中，按 Ctrl+C 复制完整对话。'
+              : 'Text selected. Press Ctrl+C to copy the entire conversation.'}
+          </p>
+          <textarea
+            aria-label={language === 'zh' ? '完整对话' : 'Entire conversation'}
+            readOnly
+            value={copyFallback}
+            rows={12}
+            autoFocus
+            onFocus={(e) => e.currentTarget.select()}
+            style={{ width: '100%' }}
+          />
+          <button onClick={() => setCopyFallback(null)}>
+            {language === 'zh' ? '关闭' : 'Close'}
+          </button>
+        </Modal>
       )}
       {toast && (
-        <div className="toast" role="status">
+        <div
+          className="toast"
+          role="status"
+          onMouseEnter={clearToastTimer}
+          onMouseLeave={scheduleToastDismissal}
+          onFocus={clearToastTimer}
+          onBlur={scheduleToastDismissal}
+        >
           <span>{toast}</span>
           <button onClick={() => setToast('')}>
             <X size={15} />

@@ -1,4 +1,4 @@
-import { Markdown } from './Markdown';
+import { Markdown } from './LazyMarkdown';
 import { useEffect, useState } from 'react';
 import { Folder, FileText, ArrowUp, RefreshCw } from 'lucide-react';
 import { api } from '../api';

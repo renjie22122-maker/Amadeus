@@ -4,7 +4,7 @@ import { useEffect, useState, useRef } from 'react';
 import { Users } from 'lucide-react';
 import { api } from '../api';
 import type { ConversationDetail, UiState } from '../types';
-import { Markdown } from './Markdown';
+import { Markdown } from './LazyMarkdown';
 import { Activity, InputCard } from './Message';
 
 export function TeamChat(props: Parameters<typeof TeamRound>[0]) {

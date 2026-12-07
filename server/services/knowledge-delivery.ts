@@ -6,7 +6,7 @@ import { documentAt } from './knowledge-versions.js';
 import { FileScope } from './paths.js';
 import { saveMediaStream } from './media-stream.js';
 import { deliverFile } from './file-delivery.js';
-import type { ToolContext } from '../tools/registry.js';
+import type { ToolContext } from '../contracts/tool-context.js';
 
 export async function deliverKnowledge(
   c: ToolContext,

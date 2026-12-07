@@ -251,3 +251,16 @@ test('reused member answers belong to the requested run; only active descendants
     /unrelated task/,
   );
 });
+
+test('services import the tool context from the contract without loading the tool registry', async () => {
+  const { readdir, readFile } = await import('node:fs/promises');
+  const dir = new URL('../server/services/', import.meta.url);
+  for (const name of (await readdir(dir)).filter((name) => name.endsWith('.ts'))) {
+    const source = await readFile(new URL(name, dir), 'utf8');
+    assert.doesNotMatch(
+      source,
+      /import\s+type\s*\{[^}]*\bToolContext\b[^}]*\}\s*from\s*['"]\.\.\/tools\/registry\.js['"]/,
+      name,
+    );
+  }
+});

@@ -4760,3 +4760,18 @@ input.team-switch:checked::after {
   padding: 0;
   min-width: 0;
 }
+
+.settings-sections {display:flex; flex-wrap:wrap; gap:.4rem; margin-block:1rem}
+.settings-sections button {color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:.5rem;padding:.35rem .65rem}
+.markdown-pending {white-space:pre-wrap;overflow-wrap:anywhere}
+:root[data-theme='light'] .markdown .hljs {background:#f6f8fa;color:#24292f}
+:root[data-theme='light'] .markdown :is(.hljs-keyword,.hljs-selector-tag,.hljs-literal){color:#9a2443}
+:root[data-theme='light'] .markdown :is(.hljs-string,.hljs-regexp,.hljs-attr){color:#075173}
+:root[data-theme='light'] .markdown :is(.hljs-title,.hljs-built_in,.hljs-type){color:#6639a2}
+:root[data-theme='light'] .markdown :is(.hljs-comment,.hljs-quote){color:#56616b}
+:root[data-theme='light'] .markdown :is(.hljs-number,.hljs-symbol,.hljs-variable){color:#804300}
+
+dialog.modal-backdrop {border:0; margin:0; width:100%; height:100%; max-width:none; max-height:none; color:var(--text); background:transparent; backdrop-filter:none}
+dialog.modal-backdrop:not([open]) {display:none}
+dialog.modal-backdrop::backdrop {background:#0007;backdrop-filter:blur(5px)}
+dialog.modal-backdrop .modal {max-height:100%;overflow:auto}

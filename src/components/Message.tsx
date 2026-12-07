@@ -16,7 +16,7 @@ import {
 import { useState } from 'react';
 import type { AgentEvent } from '../../shared/types';
 import { api } from '../api';
-import { Markdown } from './Markdown';
+import { Markdown } from './LazyMarkdown';
 export function Message({
   event,
   t,

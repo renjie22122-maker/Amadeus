@@ -42,3 +42,7 @@ For another local queue, enter its adapter port. Serve GET /jobs/{uuid} with JSO
 Settings also offers opt-in collaborative interpretation. It lets the model identify missing context and explain consequential assumptions within the request's existing permissions.
 
 During recovery-only inspection, recalled experiences remain context. The host defers applicability checks and preserves existing pending records until normal execution resumes.
+
+### Client loading and tool contracts
+
+Settings includes section navigation shared by the web and Electron clients. Conversation Markdown loads on demand, with readable text while the renderer loads. Dialogs use the native modal focus boundary and restore keyboard focus when dismissed. Service code imports the ToolContext type from server/contracts/tool-context.ts. Repository-local .tmp-* staging and diagnostic files are ignored; deployment backups remain available on disk.

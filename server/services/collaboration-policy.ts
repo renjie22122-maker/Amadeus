@@ -1,4 +1,4 @@
-import type { ToolContext } from '../tools/registry.js';
+import type { ToolContext } from '../contracts/tool-context.js';
 import { TaskBoard, rootRun, type BoardTask } from './task-board.js';
 import { capabilityDecision } from './capability-kernel.js';
 import { delegationModels } from './delegation-models.js';

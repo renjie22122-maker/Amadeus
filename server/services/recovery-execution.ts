@@ -1,7 +1,7 @@
 import { recoveryPolicyFeedback, recoveryStrategyKey } from './recovery-policy.js';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import type { ToolContext } from '../tools/registry.js';
+import type { ToolContext } from '../contracts/tool-context.js';
 import { assert, errorMessage } from '../core/errors.js';
 import { id } from '../storage/store.js';
 import { stamp, sameStamp, Verification } from './verification.js';

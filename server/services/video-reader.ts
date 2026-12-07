@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import sharp, { type OverlayOptions } from 'sharp';
 import { z } from 'zod';
 import { assert } from '../core/errors.js';
-import type { ToolContext } from '../tools/registry.js';
+import type { ToolContext } from '../contracts/tool-context.js';
 import { checkSourceText } from './source-policy.js';
 
 export const videoConfigSchema = z

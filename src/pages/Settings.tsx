@@ -13,7 +13,7 @@ import { matchModel } from '../../shared/model-metadata';
 import { PlugZap, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useEffect, useState, useRef } from 'react';
 import { api } from '../api';
-export function SettingsPage({ build, settings, t, refresh, notify }: any) {
+export function SettingsPage({ build, settings, t, refresh, notify, language }: any) {
   const videoAccounts = useRef<VideoAccountSettingsHandle>(null);
   const [value, setValue] = useState(() => structuredClone(settings)),
     [selected, setSelected] = useState(settings.defaultProfileId),
@@ -94,7 +94,32 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
         <h1>{t('settings')}</h1>
         <p>{t('Configure your models and choose how tools may run.')}</p>
       </div>
+      <nav className="settings-sections" aria-label={t('settings')}>
+        {[
+          ['status', '运行状态', 'Service status'],
+          ['usage', '用量', 'Usage'],
+          ['models', '模型', 'Models'],
+          ['execution', '执行与权限', 'Execution and permissions'],
+          ['retrieval', '检索', 'Retrieval'],
+          ['mcp', 'MCP', 'MCP'],
+          ['web', '网页与媒体', 'Web and media'],
+        ].map(([id, cn, en]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => {
+              const target = document.getElementById('settings-' + id);
+              target?.focus({ preventScroll: true });
+              target?.scrollIntoView({ block: 'start' });
+            }}
+          >
+            {language !== 'zh' ? en : cn}
+          </button>
+        ))}
+      </nav>
       <details
+        id="settings-status"
+        tabIndex={-1}
         className="panel"
         onToggle={(e) => {
           if (e.currentTarget.open)
@@ -102,15 +127,13 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
         }}
       >
         <summary>
-          {t('settings') === 'Settings' ? 'Running service' : '当前运行的服务'} ·{' '}
-          {build?.version ?? '—'} ·{' '}
-          {build?.commit?.slice(0, 12) ??
-            (t('settings') === 'Settings' ? 'unknown commit' : '提交未记录')}
+          {language !== 'zh' ? 'Running service' : '当前运行的服务'} · {build?.version ?? '—'} ·{' '}
+          {build?.commit?.slice(0, 12) ?? (language !== 'zh' ? 'unknown commit' : '提交未记录')}
         </summary>
         <p>
           {build?.builtAt ?? '—'}
           {build?.dirty
-            ? t('settings') === 'Settings'
+            ? language !== 'zh'
               ? ' · includes local changes'
               : ' · 构建时含本地改动'
             : ''}
@@ -118,16 +141,14 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
         {operational && (
           <>
             <p>
-              {t('settings') === 'Settings' ? 'Scheduler' : '后台调度'}：
+              {language !== 'zh' ? 'Scheduler' : '后台调度'}：
               {operational.schedulerActive ? '●' : '○'} ·{' '}
-              {t('settings') === 'Settings'
-                ? 'Notebook sweep failures (consecutive)'
-                : '日记整理循环连续异常'}
+              {language !== 'zh' ? 'Notebook sweep failures (consecutive)' : '日记整理循环连续异常'}
               ：{operational.notebook.consecutiveFailures}
             </p>
             {operational.notebook.lastFailureAt && (
               <small>
-                {t('settings') === 'Settings' ? 'Last sweep error' : '最近循环异常'}：
+                {language !== 'zh' ? 'Last sweep error' : '最近循环异常'}：
                 {new Date(operational.notebook.lastFailureAt).toLocaleString()} ·{' '}
                 {operational.notebook.lastFailureCode}
               </small>
@@ -135,10 +156,12 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
           </>
         )}
       </details>
-      <TokenActivity zh={t('settings') !== 'Settings'} />
+      <div id="settings-usage" tabIndex={-1}>
+        <TokenActivity zh={language === 'zh'} />
+      </div>
       <section className="panel">
         <label>
-          {t('settings') !== 'Settings' ? '\u52a9\u624b\u540d\u79f0' : 'Assistant name'}
+          {language === 'zh' ? '\u52a9\u624b\u540d\u79f0' : 'Assistant name'}
           <input
             maxLength={60}
             value={value.agentName || 'Amadeus'}
@@ -146,7 +169,7 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
           />
         </label>
       </section>
-      <section className="panel">
+      <section id="settings-models" tabIndex={-1} className="panel">
         <div className="section-title">
           <h2>
             <PlugZap size={18} />
@@ -453,7 +476,7 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
           <div className="empty">{t('noModel')}</div>
         )}
       </section>
-      <section className="panel">
+      <section id="settings-execution" tabIndex={-1} className="panel">
         <h2>
           <ShieldCheck size={18} />
           {t('hostFacts')}
@@ -463,12 +486,10 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
             disabled={busy}
             onClick={() => run(async () => setExecutionCheck(await api('/execution/check', {})))}
           >
-            {t('settings') !== 'Settings'
-              ? '检查已保存的执行环境'
-              : 'Check saved execution environment'}
+            {language === 'zh' ? '检查已保存的执行环境' : 'Check saved execution environment'}
           </button>
           <p className="muted">
-            {t('settings') !== 'Settings'
+            {language === 'zh'
               ? '运行固定的无害就绪检查，显示缺失依赖或预检原因；不会切换后端或自动安装 Docker。检查通过不等于安全性已被全面证明。'
               : 'Runs a fixed harmless readiness check. Shows missing dependencies or preflight failures; never switches backends or installs Docker. Passing is not a comprehensive security proof.'}
           </p>
@@ -480,9 +501,7 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
               run(async () => setMxcReport(await api('/execution/mxc-verification')));
           }}
         >
-          <summary>
-            {t('settings') === 'Settings' ? 'MXC verification results' : 'MXC 隔离验证结果'}
-          </summary>
+          <summary>{language !== 'zh' ? 'MXC verification results' : 'MXC 隔离验证结果'}</summary>
           {mxcReport && (
             <div role="status">
               <p>
@@ -512,7 +531,7 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
         </details>
         <fieldset className="execution-modes">
           <legend>
-            {t('settings') !== 'Settings'
+            {language === 'zh'
               ? '默认执行环境（对话中可覆盖）'
               : 'Default execution environment (overridable per chat)'}
           </legend>
@@ -582,13 +601,13 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
                 }
               />
               <span>
-                <strong>{t('settings') !== 'Settings' ? mode.cn : mode.en}</strong>
-                <small>{t('settings') !== 'Settings' ? mode.note : mode.detail}</small>
+                <strong>{language === 'zh' ? mode.cn : mode.en}</strong>
+                <small>{language === 'zh' ? mode.note : mode.detail}</small>
               </span>
             </label>
           ))}
           <small>
-            {t('settings') !== 'Settings'
+            {language === 'zh'
               ? '保存后对后续命令生效；不会终止已有进程或改变会话审批权限。'
               : 'Applies to subsequent commands after saving; does not terminate existing processes or change conversation approval permissions.'}
           </small>
@@ -599,11 +618,11 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
             checked={!!value.collaborativeInterpretation}
             onChange={(e) => setValue({ ...value, collaborativeInterpretation: e.target.checked })}
           />
-          {t('settings') !== 'Settings'
+          {language === 'zh'
             ? '协作理解需求 · 补充相关遗漏，说明重要假设，保留明确要求'
             : 'Collaborative interpretation · consider omissions, state material assumptions and preserve explicit requirements'}
         </label>
-        <ApprovalSettings value={value} setValue={setValue} zh={t('settings') !== 'Settings'} />
+        <ApprovalSettings value={value} setValue={setValue} zh={language === 'zh'} />
         <p className="execution-boundary" role="note">
           <label className="checkbox">
             <input
@@ -611,30 +630,30 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
               checked={!!value.approveFileWrites}
               onChange={(e) => setValue({ ...value, approveFileWrites: e.target.checked })}
             />
-            {t('settings') !== 'Settings'
+            {language === 'zh'
               ? '文件写入也需审批（完全访问模式除外）；关闭时仅命令需审批'
               : 'Also approve file writes (except Full access); otherwise approval applies to commands'}
           </label>
           <label>
-            {t('settings') !== 'Settings' ? 'Docker 执行用户 UID:GID' : 'Docker execution UID:GID'}
+            {language === 'zh' ? 'Docker 执行用户 UID:GID' : 'Docker execution UID:GID'}
             <input
               value={value.dockerUser || '1000:1000'}
               onChange={(e) => setValue({ ...value, dockerUser: e.target.value })}
             />
           </label>
           {value.commandBackend === 'approval-host'
-            ? t('settings') !== 'Settings'
+            ? language === 'zh'
               ? '宿主执行 · 无 OS 文件隔离。批准后命令可访问当前 Windows 账号可访问的文件与网络；工作目录不是安全边界。可信模式可跳过审批。'
               : 'Host execution · No OS file isolation. Approved commands can access files and network available to your account. The working directory is not a boundary. Trusted mode may bypass approval.'
             : value.commandBackend === 'mxc'
-              ? t('settings') !== 'Settings'
+              ? language === 'zh'
                 ? 'MXC 只挂载本次临时工作区，限制网络并使用独立桌面。'
                 : 'MXC uses a disposable workspace, offline networking and a private desktop.'
               : value.commandBackend === 'native-windows'
-                ? t('settings') !== 'Settings'
+                ? language === 'zh'
                   ? 'AppContainer 文件隔离。运行时与系统公共资源可能可读；网络策略单独设置，预检失败不会退回宿主执行。'
                   : 'AppContainer file isolation. Runtime and public system resources may remain readable. Network policy is separate; failed preflight never falls back to host execution.'
-                : t('settings') !== 'Settings'
+                : language === 'zh'
                   ? 'Docker：仅挂载当前执行目录，禁用网络；容器不可用时不会退回宿主。'
                   : 'Docker: mounts the execution folder with networking disabled; no host fallback.'}
         </p>
@@ -665,7 +684,7 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
             />
           </label>
           <label>
-            {t('settings') === 'Settings'
+            {language !== 'zh'
               ? 'Parallel model requests per conversation (including children)'
               : '每个对话的模型并发（含子 Agent）'}
             <input
@@ -675,7 +694,7 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
               value={value.maxParallelRuns}
               onChange={(e) => setValue({ ...value, maxParallelRuns: Number(e.target.value) })}
             />
-            <small>{t('settings') === 'Settings' ? '0 = unlimited' : '0 = 不设上限'}</small>
+            <small>{language !== 'zh' ? '0 = unlimited' : '0 = 不设上限'}</small>
           </label>
           <label>
             {t('Maximum delegation depth')}
@@ -688,9 +707,7 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
             />
           </label>
           <label>
-            {t('settings') === 'Settings'
-              ? 'Active children per run tree'
-              : '每棵任务树同时活跃的子任务'}
+            {language !== 'zh' ? 'Active children per run tree' : '每棵任务树同时活跃的子任务'}
             <input
               type="number"
               min="0"
@@ -699,7 +716,7 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
               onChange={(e) => setValue({ ...value, maxChildren: Number(e.target.value) })}
             />
             <small>
-              {t('settings') === 'Settings'
+              {language !== 'zh'
                 ? '0 = unlimited; finished children release slots. No cumulative continuation quota. Depth still applies.'
                 : '0 = 不设上限；完成后释放名额，续跑次数不累计限额。委派深度仍独立生效'}
             </small>
@@ -721,10 +738,10 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
           back to host execution.
         </p>
       </section>
-      <section className="panel">
+      <section id="settings-retrieval" tabIndex={-1} className="panel">
         <h2>{t('Embedding connection')}</h2>
         <label>
-          {t('settings') === 'Settings' ? 'Embedding backend' : '向量模型执行位置'}
+          {language !== 'zh' ? 'Embedding backend' : '向量模型执行位置'}
           <select
             value={value.embedding.backend || 'remote'}
             onChange={(e) =>
@@ -739,7 +756,7 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
           </select>
         </label>
         <p className="muted">
-          {t('settings') === 'Settings'
+          {language !== 'zh'
             ? 'Local multilingual E5 runs on CPU; first use downloads model files. Documents stay local. API mode sends chunks to the configured endpoint. Default retrieval uses local FTS and HNSW; optional services are configured below.'
             : '本地多语言 E5 使用 CPU，首次下载模型，文档不上传。API 模式将分块发送到配置的服务。默认 FTS 与 HNSW 检索在本机执行，可选服务在下方配置。'}
         </p>
@@ -775,9 +792,9 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
           </label>
         </div>
       </section>
-      <RetrievalSettings value={value} setValue={setValue} zh={t('settings') !== 'Settings'} />
-      <ToolEcosystemSettings value={value} setValue={setValue} zh={t('settings') !== 'Settings'} />
-      <section className="panel">
+      <RetrievalSettings value={value} setValue={setValue} zh={language === 'zh'} />
+      <ToolEcosystemSettings value={value} setValue={setValue} zh={language === 'zh'} />
+      <section id="settings-mcp" tabIndex={-1} className="panel">
         <div className="section-title">
           <h2>{t('MCP servers')}</h2>
           <button
@@ -802,19 +819,19 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
           </button>
         </div>
         <p className="muted">
-          {t('settings') === 'Settings'
+          {language !== 'zh'
             ? 'Trust the configured executable or remote endpoint before enabling. Discovery and tool calls require approval.'
             : '启用前请确认信任本地程序或远程服务。发现工具和调用工具仍需审批。'}
         </p>
         <McpExamples
-          zh={t('settings') !== 'Settings'}
+          zh={language === 'zh'}
           add={(server) => setValue({ ...value, mcp: [...value.mcp, server] })}
         />
         {value.mcp.map((server: any, index: number) => (
           <div className="panel" key={server.id}>
             <McpConnectionSettings
               server={server}
-              zh={t('settings') !== 'Settings'}
+              zh={language === 'zh'}
               update={(patch) =>
                 setValue({
                   ...value,
@@ -862,7 +879,7 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
             {server.builtin === 'browser' && (
               <div className="form-grid">
                 <label>
-                  {t('settings') === 'Settings'
+                  {language !== 'zh'
                     ? 'Allowed hosts (one per line; empty = host network)'
                     : '允许域名（每行一个；留空使用宿主网络）'}
                   <textarea
@@ -909,12 +926,12 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
                       })
                     }
                   />
-                  {t('settings') === 'Settings'
+                  {language !== 'zh'
                     ? 'Keep cookies and local storage per conversation on this computer'
                     : '在本机按对话保存 Cookie 和本地存储'}
                 </label>
                 <p className="muted">
-                  {t('settings') === 'Settings'
+                  {language !== 'zh'
                     ? 'Host filtering is an application rule, not OS network isolation. Downloads require a new path in an existing project folder.'
                     : '域名过滤是应用规则，不是 OS 网络隔离。下载需指定项目已有文件夹中的新文件路径。'}
                 </p>
@@ -956,10 +973,10 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
           </div>
         ))}
       </section>
-      <section className="panel">
-        <h2>{t('settings') !== 'Settings' ? '网页访问' : 'Web access'}</h2>
+      <section id="settings-web" tabIndex={-1} className="panel">
+        <h2>{language === 'zh' ? '网页访问' : 'Web access'}</h2>
         <p>
-          {t('settings') !== 'Settings'
+          {language === 'zh'
             ? '搜索与抓取由宿主网络服务处理，和命令沙箱的网络策略独立。关闭此开关同时禁用主任务与子任务的内置网页工具；不控制独立配置的 MCP。'
             : 'Search and fetch use host-managed networking, independently of command sandbox policy. Disabling this switch removes built-in web tools from parent and child tasks; separately configured MCP servers are not controlled here.'}
         </p>
@@ -971,11 +988,11 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
               setValue({ ...value, web: { ...value.web, enabled: e.target.checked } })
             }
           />
-          {t('settings') !== 'Settings' ? '启用公开网页工具' : 'Enable public web tools'}
+          {language === 'zh' ? '启用公开网页工具' : 'Enable public web tools'}
         </label>
         <div className="form-grid">
           <label>
-            {t('settings') !== 'Settings' ? '搜索使用的模型连接' : 'Search connection'}
+            {language === 'zh' ? '搜索使用的模型连接' : 'Search connection'}
             <select
               value={value.web?.searchProfileId || ''}
               onChange={(e) =>
@@ -983,7 +1000,7 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
               }
             >
               <option value="">
-                {t('settings') !== 'Settings'
+                {language === 'zh'
                   ? '自动选择 DeepSeek 官方连接'
                   : 'Auto-select official DeepSeek connection'}
               </option>
@@ -995,7 +1012,7 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
             </select>
           </label>
           <label>
-            {t('settings') !== 'Settings' ? '搜索 Messages 基础地址' : 'Search Messages base URL'}
+            {language === 'zh' ? '搜索 Messages 基础地址' : 'Search Messages base URL'}
             <input
               value={value.web?.searchBaseUrl || 'https://api.deepseek.com/anthropic/v1'}
               onChange={(e) =>
@@ -1004,7 +1021,7 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
             />
           </label>
           <label>
-            {t('settings') !== 'Settings'
+            {language === 'zh'
               ? '搜索模型（留空沿用连接）'
               : 'Search model (blank uses connection)'}
             <input
@@ -1016,13 +1033,13 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
           </label>
         </div>
         <p className="muted">
-          {t('settings') !== 'Settings'
+          {language === 'zh'
             ? '复用所选连接的凭据，仅发送到同源端点。搜索是额外的付费模型请求；来源缺失会报错，不用模型记忆冒充检索。抓取仅支持公开 HTTP(S)，每次重定向重新校验地址。'
             : 'Reuses the selected connection credential only on the same origin. Search is an additional billed model request; missing search evidence is an error. Fetch allows public HTTP(S) only and revalidates redirects.'}
         </p>
       </section>
-      <VideoAccountSettings ref={videoAccounts} zh={t('settings') !== 'Settings'} notify={notify} />
-      <MediaSettings value={value} setValue={setValue} zh={t('settings') !== 'Settings'} />
+      <VideoAccountSettings ref={videoAccounts} zh={language === 'zh'} notify={notify} />
+      <MediaSettings value={value} setValue={setValue} zh={language === 'zh'} />
       <div className="sticky-actions">
         <button
           className="primary"

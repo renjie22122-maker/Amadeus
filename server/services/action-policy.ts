@@ -1,5 +1,5 @@
 import { matchesGlob, relative } from 'node:path';
-import type { ToolContext } from '../tools/registry.js';
+import type { ToolContext } from '../contracts/tool-context.js';
 import { NotStartedError } from '../core/errors.js';
 import { executionSettings } from '../../shared/execution.js';
 import type { ActionRule } from '../../shared/types.js';

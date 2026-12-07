@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { X, Monitor, Download } from 'lucide-react';
 import { api } from '../api';
-import { Markdown } from './Markdown';
+import { Markdown } from './LazyMarkdown';
 import { previewDocument } from '../markdown-rich';
 import type { AgentEvent } from '../../shared/types';
 import { WorkbenchContext as Context, type WorkbenchFile as File } from '../workbench-context';

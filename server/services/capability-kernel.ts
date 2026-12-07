@@ -1,5 +1,5 @@
 import { socialChatTools } from './chat-access.js';
-import type { ToolContext } from '../tools/registry.js';
+import type { ToolContext } from '../contracts/tool-context.js';
 import type { ToolSpec } from '../../shared/types.js';
 import { executionSettings } from '../../shared/execution.js';
 /** Shared admission policy for registered capabilities; never substitutes for backend enforcement. */
