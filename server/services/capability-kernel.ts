@@ -98,6 +98,8 @@ export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolS
 /** Recovery guidance only; admission still uses the live capability decision. */
 export function admissionGuidance(reason: string) {
   switch (reason) {
+    case 'recovery-read-only':
+      return 'Inspect uncertain operations using read tools. Execution and memory-check dispositions are deferred during recovery; do not retry the same denied call or ask for broader permissions.';
     case 'read-only':
       return 'If a change is needed, ask the owner to switch this conversation from read-only to ask-before-execution. Explain the specific change and target. Do not request full access.';
     case 'tool-not-in-allowed-set':

@@ -258,7 +258,7 @@ export class ToolRegistry {
     const initialAdmission = def ? capabilityDecision(ctx, name, def.effect) : undefined;
     if (!def || !initialAdmission?.allowed)
       throw new NotStartedError(
-        'TOOL_DENIED',
+        initialAdmission?.reason === 'recovery-read-only' ? 'RECOVERY_READ_ONLY' : 'TOOL_DENIED',
         'Tool unavailable: ' +
           name +
           ' did not execute: ' +

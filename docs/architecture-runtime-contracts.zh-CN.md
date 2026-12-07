@@ -37,3 +37,5 @@
 其他本机队列可填写适配器端口。GET /jobs/{uuid} 返回同一 id、status 及按序排列的 artifacts，每项带唯一的图片或视频文件名 name。状态支持 queued、running、completed、failed、cancelled、unknown。GET /jobs/{uuid}/artifacts/{从零开始的序号} 返回对应文件。命令输出写 output_job_id 加 UUID，或通过 report_scheduled_result.externalJobIds 登记；ComfyUI 命令输出沿用 prompt_id。提交 ComfyUI 可调用 scripts/comfy_submit_once.py，以稳定操作键和工作流摘要写入项目台账。重试复用已知回执，提交结果不明时停下核查。
 
 设置中可选“协作理解需求”，让模型指出相关遗漏、说明重要假设并保留用户明确要求。默认关闭。
+
+只读恢复时，历史经验可以帮助检查结果。宿主在正常执行恢复后再处理适用性检查，保留以往的待核实记录。

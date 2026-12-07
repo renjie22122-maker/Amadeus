@@ -233,12 +233,18 @@ export function Activity({
                       : e.type === 'tool.started'
                         ? e.data.name + ' · ' + JSON.stringify(e.data.arguments)
                         : e.type === 'tool.completed'
-                          ? (e.data.outcome?.status === 'denied' ||
-                            ['TOOL_DENIED', 'POLICY_DENIED'].includes(e.data.outcome?.code)
+                          ? (e.data.outcome?.code === 'RECOVERY_READ_ONLY' ||
+                            (e.data.outcome?.code === 'TOOL_DENIED' &&
+                              String(e.data.output).includes('did not execute: recovery-read-only'))
                               ? t('settings') === 'Settings'
-                                ? 'Permission denied · '
-                                : '权限未获准 · '
-                              : '') +
+                                ? 'Deferred during read-only recovery · '
+                                : '只读恢复期间暂缓 · '
+                              : e.data.outcome?.status === 'denied' ||
+                                  ['TOOL_DENIED', 'POLICY_DENIED'].includes(e.data.outcome?.code)
+                                ? t('settings') === 'Settings'
+                                  ? 'Permission denied · '
+                                  : '权限未获准 · '
+                                : '') +
                             e.data.name +
                             ' · ' +
                             String(e.data.output).slice(0, 100)

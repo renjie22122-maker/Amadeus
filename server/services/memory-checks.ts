@@ -48,6 +48,7 @@ export class MemoryChecks {
     run: Run,
     memories: Pick<Memory, 'id' | 'kind' | 'revision' | 'conditions' | 'content'>[],
   ) {
+    if (run.recoveryOnly) return [];
     for (const m of memories) {
       if (m.kind !== 'experience') continue;
       const id = run.id + ':' + m.id + ':' + m.revision;
@@ -65,6 +66,7 @@ export class MemoryChecks {
     return this.list(run);
   }
   list(run: Run) {
+    if (run.recoveryOnly) return [];
     const conversation = this.store.get<any>('conversation', run.conversationId);
     if (!conversation.memory) return [];
     return this.store

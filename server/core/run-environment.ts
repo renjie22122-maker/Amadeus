@@ -173,7 +173,7 @@ export class RunEnvironment {
           .map((e) => e.data),
         recoveryOnly: !!run.recoveryOnly,
         recoveryInstructions: run.recoveryOnly
-          ? 'This run is read-only inspection of uncertain operations. Use inspect_operations and read tools to gather evidence. Do not replay writes/commands or delegate them. Explain unresolved outcomes; do not claim the original task completed. Once resolved, a subsequent user turn may continue normally.'
+          ? 'This run is read-only inspection of uncertain operations. Use inspect_operations and read tools to gather evidence. Historical experience may guide inspection. Memory-check dispositions are deferred until normal execution resumes; do not request or repeat resolve_memory_check in this turn. Do not replay writes/commands or delegate them. Explain unresolved outcomes; do not claim the original task completed. Once resolved, a subsequent user turn may continue normally.'
           : undefined,
         uncertainOperations: run.recoveryOnly
           ? this.store.unknownEffects(run.conversationId).map((e) => ({ id: e.id, tool: e.tool }))

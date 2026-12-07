@@ -31,7 +31,12 @@ test('experience obligations stay pending, scoped and revision-bound; applicabil
   const service = new MemoryChecks(store),
     files = new FileScope([dir]);
   try {
+    const inspection = { ...run, recoveryOnly: true };
+    assert.deepEqual(service.register(inspection, [memory]), []);
+    assert.equal(store.list('memory-check').length, 0);
     assert.equal(service.register(run, [memory])[0].status, 'pending');
+    assert.deepEqual(service.list(inspection), []);
+    assert.equal(service.list(run)[0].status, 'pending');
     service.register(run, [memory]);
     assert.equal(service.list(run).length, 1);
     await assert.rejects(finalizeRun(store, run, files), /experience checks remain pending/);
