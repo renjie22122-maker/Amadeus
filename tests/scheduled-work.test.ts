@@ -606,3 +606,21 @@ test('external receipt blocks the timer then wakes exactly once for review with 
   assert.match(f.calls[0].prompt, /scene.png/);
   assert.equal(f.store.get<any>('output-watch', watch.id).state, 'consumed');
 });
+
+test('scheduling reconciles only a documented pre-write guard from legacy runs', (t) => {
+  const f = fixture(t);
+  f.save();
+  f.store.put('run', { id: 'past', conversationId: 'c', status: 'interrupted' });
+  const known = f.store.beginEffect('past', 'update_scheduled_followup', { id: 's' });
+  const unresolved = f.store.beginEffect('past', 'update_scheduled_followup', { id: 's' });
+  f.store.event('c', 'past', 'effect.unknown', {
+    effectId: known,
+    reason: 'Tool error: [RUN_ACTIVE] Wait for the active run before editing.',
+  });
+  f.scheduler.tick(1);
+  assert.deepEqual(
+    f.store.unknownEffects('c').map((e) => e.id),
+    [unresolved],
+  );
+  assert.equal(f.calls.length, 0);
+});

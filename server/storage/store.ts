@@ -515,6 +515,15 @@ export class Store {
         ?.data.reason;
       let reason = '';
       if (
+        (e.tool === 'update_scheduled_followup' &&
+          failure === 'Tool error: [RUN_ACTIVE] Wait for the active run before editing.') ||
+        (e.tool === 'delete_scheduled_followup' &&
+          failure ===
+            'Tool error: [RUN_ACTIVE] Wait for dispatched work to settle before deleting.')
+      )
+        reason =
+          'Schedule mutation was rejected at the active-run guard before approval or storage.';
+      if (
         e.tool === 'run_command' &&
         [
           'Tool error: spawn docker ENOENT',

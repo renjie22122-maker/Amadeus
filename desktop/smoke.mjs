@@ -122,6 +122,17 @@ try {
   await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 90000 });
   await page.waitForLoadState('domcontentloaded');
   await page.locator('.desktop-titlebar').waitFor();
+  await desktop.evaluate(({ Menu }) =>
+    Menu.getApplicationMenu()
+      .items.flatMap((item) => item.submenu?.items || [])
+      .find((item) => item.label === 'Settings')
+      .click(),
+  );
+  const interpretation = page.getByRole('checkbox', {
+    name: /协作理解需求|Collaborative interpretation/,
+  });
+  await interpretation.check();
+  await interpretation.uncheck();
   assert.equal(await page.locator('.desktop-menus button').count(), 5);
   assert.equal(await page.locator('.sidebar-tools > button').count(), 6);
   assert.equal(await page.locator('.chat-navigation .workspace-navigation button svg').count(), 8);

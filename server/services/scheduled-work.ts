@@ -427,8 +427,11 @@ export class ScheduledWorkService {
             throw Error('Trigger job ' + job.status + '; do not replay it.');
           if (job.status !== 'completed') continue;
         }
-        if (this.store.unknownEffects(c.id).length)
-          throw Error('Uncertain side effects require inspection; automatic replay refused.');
+        if (this.store.unknownEffects(c.id).length) {
+          this.store.reconcileKnownEffects(c.id);
+          if (this.store.unknownEffects(c.id).length)
+            throw Error('Uncertain side effects require inspection; automatic replay refused.');
+        }
         const runId = task.runId || id();
         const chatId = task.runConversationId || (task.destination === 'new-chat' ? id() : c.id);
         // Persist destination before creation/dispatch, so restart reuses exactly this chat/run.

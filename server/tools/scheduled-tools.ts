@@ -9,7 +9,7 @@ import {
   type ScheduledWork,
 } from '../services/scheduled-work.js';
 import { id } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert, NotStartedError } from '../core/errors.js';
 import type { ToolRegistry } from './registry.js';
 const text = (value: unknown) => ({ content: JSON.stringify(value) });
 // Remote scheduling is controller-managed; normal group members gain no scheduling authority.
@@ -192,7 +192,8 @@ export function installScheduledTools(registry: ToolRegistry) {
         'SCOPE',
         'Schedule belongs to another conversation.',
       );
-      assert(!old.runId, 'RUN_ACTIVE', 'Wait for the active run before editing.');
+      if (old.runId)
+        throw new NotStartedError('RUN_ACTIVE', 'Wait for the active run before editing.');
       assert(
         JSON.stringify(old.remoteDelivery) === JSON.stringify(route),
         'CHAT_SCOPE',
@@ -266,7 +267,11 @@ export function installScheduledTools(registry: ToolRegistry) {
         'SCOPE',
         'Schedule belongs to another conversation.',
       );
-      assert(!old.runId, 'RUN_ACTIVE', 'Wait for dispatched work to settle before deleting.');
+      if (old.runId)
+        throw new NotStartedError(
+          'RUN_ACTIVE',
+          'Wait for dispatched work to settle before deleting.',
+        );
       assert(
         JSON.stringify(old.remoteDelivery) === JSON.stringify(route),
         'CHAT_SCOPE',
