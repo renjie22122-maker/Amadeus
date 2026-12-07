@@ -17,6 +17,18 @@ let desktop,
   completed = false,
   submissions = 0,
   polls = 0;
+let stage = 'initialization';
+function enter(name) {
+  stage = name;
+  console.log('Desktop smoke:', name);
+}
+// Native dialogs and Electron main-process RPC are outside Playwright locator deadlines.
+const deadline = setTimeout(() => {
+  console.error('Desktop smoke exceeded its 3 minute deadline during ' + stage);
+  desktop?.process().kill('SIGKILL');
+  process.exit(1);
+}, 180000);
+deadline.unref();
 const remote = createServer(async (req, res) => {
   if (req.method !== 'POST') {
     res.writeHead(405);
@@ -116,6 +128,7 @@ try {
   };
   delete env.ELECTRON_RUN_AS_NODE;
   if (packaged) delete env.AMADEUS_NODE_BINARY;
+  enter('launch');
   desktop = await electron.launch({ executablePath, args, env, timeout: 90000 });
   desktop.context().setDefaultTimeout(30000);
   const page = await desktop.firstWindow({ timeout: 90000 });
@@ -128,6 +141,7 @@ try {
       .find((item) => item.label === 'Settings')
       .click(),
   );
+  enter('settings');
   const interpretation = page.getByRole('checkbox', {
     name: /协作理解需求|Collaborative interpretation/,
   });
@@ -202,6 +216,7 @@ try {
       .submenu.items.find((item) => item.label === 'Floating personal agent')
       .click(),
   );
+  enter('open Dot');
   const dotPage =
     desktop.windows().find((candidate) => candidate !== page) ||
     (await desktop.waitForEvent('window', { timeout: 30000 }));
@@ -211,6 +226,7 @@ try {
   await tab.click();
   await dotPage.locator('.personal-dot:not([hidden])').waitFor();
   if (process.platform === 'win32') {
+    enter('open native writing settings');
     await dotPage.getByRole('button', { name: '应用辅助' }).click();
     const parent = await desktop.evaluate(() => process.pid);
     const probe = `$p=Get-CimInstance Win32_Process -Filter "Name='AmadeusWriting.exe' AND ParentProcessId=${parent}"; if ($p) {(Get-Process -Id $p.ProcessId).MainWindowTitle}`;
@@ -225,6 +241,7 @@ try {
     }
     assert.ok(visible, 'The real Windows writing settings window must open from Dot');
   }
+  enter('Dot conversation and writing');
   await dotPage.getByRole('button', { name: '会话', exact: true }).click();
   await dotPage.getByRole('button', { name: '新建会话' }).click();
   await dotPage.getByText('随时可以聊').waitFor();
@@ -254,6 +271,7 @@ try {
   await page.locator('.personal-agent').waitFor();
   await page.screenshot({ path: '.diagnostics/personal-agent.png' });
   await dotPage.screenshot({ path: '.diagnostics/personal-dot.png' });
+  enter('return to main window');
   await dotPage.close();
   const url = new URL(page.url()).origin;
   const bootFile = packaged
@@ -279,6 +297,7 @@ try {
   assert.equal(preferences.sandbox, true);
   assert.equal(preferences.contextIsolation, true);
   console.log('Desktop ready; checking second instance.');
+  enter('single instance');
   const second = spawn(executablePath, args, { env, windowsHide: true, stdio: 'ignore' });
   const secondExit = await Promise.race([
     once(second, 'exit'),
@@ -327,8 +346,10 @@ try {
     'Desktop passed: isolated renderer, single instance, hide/reopen, durable task completion while hidden, graceful service exit.',
   );
 } finally {
+  enter('cleanup');
   await desktop?.close();
   remote.closeAllConnections();
   await new Promise((r) => remote.close(r));
   rmSync(directory, { recursive: true, force: true });
+  clearTimeout(deadline);
 }
