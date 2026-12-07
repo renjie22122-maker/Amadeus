@@ -133,6 +133,7 @@ export interface Settings {
   compactionRatio: number;
   dockerImage: string;
   dockerUser?: string;
+  collaborativeInterpretation?: boolean;
   approveFileWrites?: boolean;
   commandBackend: 'approval-host' | 'docker' | 'native-windows' | 'mxc';
   nativePython?: string;

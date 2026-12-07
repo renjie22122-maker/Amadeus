@@ -213,6 +213,7 @@ const schema = z.object({
     .string()
     .regex(/^\d+(?::\d+)?$/)
     .default('1000:1000'),
+  collaborativeInterpretation: z.boolean().default(false),
   approveFileWrites: z.boolean().default(false),
   nativePython: z.string().default(''),
   nativeNetwork: z.enum(['deny', 'host']).default('deny'),

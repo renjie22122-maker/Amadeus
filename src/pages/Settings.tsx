@@ -593,6 +593,16 @@ export function SettingsPage({ build, settings, t, refresh, notify }: any) {
               : 'Applies to subsequent commands after saving; does not terminate existing processes or change conversation approval permissions.'}
           </small>
         </fieldset>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={!!value.collaborativeInterpretation}
+            onChange={(e) => setValue({ ...value, collaborativeInterpretation: e.target.checked })}
+          />
+          {t('settings') !== 'Settings'
+            ? '协作理解需求 · 补充相关遗漏，说明重要假设，保留明确要求'
+            : 'Collaborative interpretation · consider omissions, state material assumptions and preserve explicit requirements'}
+        </label>
         <ApprovalSettings value={value} setValue={setValue} zh={t('settings') !== 'Settings'} />
         <p className="execution-boundary" role="note">
           <label className="checkbox">

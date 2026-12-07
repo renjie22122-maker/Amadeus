@@ -1,3 +1,4 @@
+import { promptId, registerOutputs } from '../services/external-output-watch.js';
 import { TaskBoard } from '../services/task-board.js';
 import { currentChat } from '../services/chat-interaction.js';
 import { z } from 'zod';
@@ -293,6 +294,7 @@ export function installScheduledTools(registry: ToolRegistry) {
     description:
       'Report the outcome of this scheduled run only. unchanged suppresses meaningful-only notifications; update notifies; complete stops future repeats after this run succeeds. For a recurring task, optional nextCheckAt delays the next check (never accelerates its approved cadence); it does not change endAt, maxRuns or allowed hours. This is a model report, not independent verification. Never use complete while the requested follow-up remains pending.',
     schema: z.object({
+      externalJobIds: z.array(z.string().regex(promptId)).max(128).optional(),
       outcome: z.enum(['unchanged', 'update', 'complete']),
       summary: z.string().trim().min(1).max(2000),
       nextCheckAt: z.number().int().nonnegative().max(8640000000000000).optional(),
@@ -313,6 +315,14 @@ export function installScheduledTools(registry: ToolRegistry) {
         'SCHEDULE_TIME',
         'Next check must be a future time within the recurring task deadline.',
       );
+      if (a.externalJobIds?.length) {
+        assert(
+          task.verifyExternalOutputs && validJobWake(task) && !remoteRoute(c),
+          'SCOPE',
+          'Enable external output verification on this local schedule first.',
+        );
+        registerOutputs(c.store, task, a.externalJobIds);
+      }
       return text(c.store.put('schedule-report', { id: c.run.id, scheduleId: task.id, ...a }));
     },
   });

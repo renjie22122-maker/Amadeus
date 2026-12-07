@@ -583,3 +583,26 @@ test('media receipt and run must both succeed, failures leave the schedule inspe
   assert.equal(f.calls.length, 0);
   assert.match(f.store.get<any>('scheduled-work', 's').error, /media-job render.*unknown/);
 });
+
+test('external receipt blocks the timer then wakes exactly once for review with output evidence', (t) => {
+  const f = fixture(t);
+  f.save({ verifyExternalOutputs: true, intervalMs: 60000, maxRuns: 3 });
+  const watch = {
+    id: 's:receipt',
+    scheduleId: 's',
+    conversationId: 'c',
+    prompt: 'receipt',
+    next: 99999999,
+    tries: 0,
+  };
+  f.store.put('output-watch', { ...watch, state: 'pending' });
+  f.scheduler.tick(1);
+  f.scheduler.tick(70000);
+  assert.equal(f.calls.length, 0);
+  f.store.put('output-watch', { ...watch, state: 'ready', files: ['scene.png'] });
+  new ScheduledWorkService(f.store, f.runtime).tick(70001);
+  f.scheduler.tick(70002);
+  assert.equal(f.calls.length, 1);
+  assert.match(f.calls[0].prompt, /scene.png/);
+  assert.equal(f.store.get<any>('output-watch', watch.id).state, 'consumed');
+});

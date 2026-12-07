@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { commandReceipts, registerOutputs } from '../services/external-output-watch.js';
 import { z } from 'zod';
 import { Store, id } from '../storage/store.js';
 import { assert } from '../core/errors.js';
@@ -51,6 +52,28 @@ export function scheduledWorkRoutes(app: FastifyInstance, store: Store, config: 
           .forConversation<any>('command-job', conversationId)
           .map(({ id, status }) => ({ id, status, conversationId })),
       };
+    },
+  );
+  app.post<{ Params: { id: string } }>(
+    '/api/scheduled-work/:id/track-command-outputs',
+    async (req) => {
+      const { jobId } = z.object({ jobId: z.string().min(1) }).parse(req.body);
+      const task = store.get<ScheduledWork>('scheduled-work', req.params.id);
+      assert(
+        task.verifyExternalOutputs && validJobWake(task),
+        'SCOPE',
+        'External verification must be enabled on a local schedule.',
+      );
+      const job = store.get<{ conversationId: string; stdout: string }>('command-job', jobId);
+      assert(
+        job.conversationId === task.conversationId,
+        'SCOPE',
+        'Command not available in this conversation.',
+      );
+      const ids = commandReceipts(job.stdout, !!task.externalQueuePort);
+      assert(ids.length, 'OUTPUT_RECEIPT', 'Command has no recognized queue receipts.');
+      registerOutputs(store, task, ids);
+      return { registered: ids.length };
     },
   );
   app.post('/api/scheduled-work', async (req) => {

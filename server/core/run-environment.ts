@@ -107,6 +107,9 @@ export class RunEnvironment {
     });
     return (
       SYSTEM +
+      (this.config.get().collaborativeInterpretation
+        ? '\nCollaborative interpretation: Treat the request as an expression of a goal. Consider relevant missing context, alternatives and success criteria. Distinguish explicit constraints from examples and your assumptions. Verify material premises from authorized evidence. Prefer reversible progress, ask a focused question when ambiguity changes the outcome, and explain consequential assumptions briefly. Preserve user decisions. Never infer new permissions, external commitments, costs or unrelated deliverables.'
+        : '') +
       BACKGROUND_GUIDANCE +
       TEAM_ENTRY +
       MEMBER_CONTINUITY +

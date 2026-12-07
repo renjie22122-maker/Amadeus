@@ -34,6 +34,8 @@ export function ScheduledTasks({
     notifications: 'meaningful',
     maxRuns: '',
     endAt: '',
+    externalQueuePort: '',
+    verifyExternalOutputs: false,
     dependencyText: '',
     jobId: '',
     trigger: 'time',
@@ -94,6 +96,8 @@ export function ScheduledTasks({
       destination: s.destination || 'same-chat',
       notifications: s.notifications || 'all',
       dependencyText: (s.waitFor || []).map((d: any) => d.kind + ' ' + d.id).join('\n'),
+      externalQueuePort: s.externalQueuePort ? String(s.externalQueuePort) : '',
+      verifyExternalOutputs: !!s.verifyExternalOutputs,
       jobId: s.jobId || '',
       trigger: s.waitFor?.length ? 'all' : s.wakeOnOwnJobs ? 'batch' : s.jobId ? 'command' : 'time',
       maxRuns: s.maxRuns ? String(s.maxRuns) : '',
@@ -103,6 +107,7 @@ export function ScheduledTasks({
   };
   const status = (s: string) =>
     ({
+      waiting_outputs: tr('等待生成产物可读取', 'Waiting for readable outputs'),
       waiting_dependencies: tr('等待依赖工作完成', 'Waiting for dependencies'),
       waiting_window: tr('等待允许时段 · 未调用模型', 'Waiting for allowed hours · no model call'),
       waiting: tr('已安排', 'Scheduled'),
@@ -218,6 +223,11 @@ export function ScheduledTasks({
                 destination: form.destination,
                 notifications: form.notifications,
                 jobId: form.jobId || null,
+                externalQueuePort:
+                  form.verifyExternalOutputs && form.externalQueuePort
+                    ? Number(form.externalQueuePort)
+                    : null,
+                verifyExternalOutputs: form.verifyExternalOutputs,
                 waitFor:
                   form.trigger === 'all'
                     ? form.dependencyText
@@ -268,6 +278,35 @@ export function ScheduledTasks({
               onChange={(e) => field('prompt', e.target.value)}
             />
           </label>
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={form.verifyExternalOutputs}
+              onChange={(e) =>
+                setForm((f) => ({
+                  ...f,
+                  verifyExternalOutputs: e.target.checked,
+                  ...(e.target.checked ? { repeat: 'interval', destination: 'same-chat' } : {}),
+                }))
+              }
+            />
+            {tr('生成后核验外部队列的图片和视频', 'Verify external queue images and videos')}
+          </label>
+          {form.verifyExternalOutputs && (
+            <label>
+              {tr(
+                '本机队列适配器端口（留空使用 ComfyUI 8188）',
+                'Local queue adapter port (blank for ComfyUI 8188)',
+              )}
+              <input
+                type="number"
+                min="1"
+                max="65535"
+                value={form.externalQueuePort}
+                onChange={(e) => field('externalQueuePort', e.target.value)}
+              />
+            </label>
+          )}
           <div className="schedule-options">
             <label>
               {tr('运行位置／继承设置', 'Run in / inherit settings')}
