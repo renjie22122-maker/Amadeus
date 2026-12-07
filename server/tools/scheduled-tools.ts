@@ -1,7 +1,12 @@
 import { TaskBoard } from '../services/task-board.js';
 import { currentChat } from '../services/chat-interaction.js';
 import { z } from 'zod';
-import { scheduleFields, type ScheduledWork } from '../services/scheduled-work.js';
+import {
+  dependenciesReady,
+  validJobWake,
+  scheduleFields,
+  type ScheduledWork,
+} from '../services/scheduled-work.js';
 import { id } from '../storage/store.js';
 import { assert } from '../core/errors.js';
 import type { ToolRegistry } from './registry.js';
@@ -55,12 +60,14 @@ export function installScheduledTools(registry: ToolRegistry) {
           hostExecutionWindow: true,
           deferNextCheck: true,
           afterBackgroundCommand: !route,
+          afterAllDependencies: !route,
+          batchCompletionWithFallback: !route,
           requiresRunningService: true,
           notifications: route ? 'original-remote-chat-and-in-app' : 'in-app',
           approvalRequired: true,
         },
         guidance:
-          'Use schedule_followup for authorized future model work, optionally jobId for command completion. Technical checks do not replace semantic review. The service and computer must stay running; no wake from sleep or email notification is implied.',
+          'Use schedule_followup for authorized future model work, use waitFor for a one-shot check after all named same-chat commands, MCP jobs or runs succeed, or wakeOnOwnJobs for bounded repeated batch review plus a timer. Only claim an event wake after inspecting the persisted trigger. Technical checks do not replace semantic review. The service and computer must stay running; no wake from sleep or email notification is implied.',
       });
     },
   });
@@ -119,6 +126,12 @@ export function installScheduledTools(registry: ToolRegistry) {
         'SCOPE',
         'Choose an available top-level conversation.',
       );
+      assert(
+        validJobWake({ ...a, remoteDelivery: route }),
+        'SCHEDULE_LIMIT',
+        'Job completion wakes require a bounded recurring local same-chat schedule.',
+      );
+      dependenciesReady(c.store, { ...a, conversationId: c.conversation.id });
       if (a.jobId)
         assert(
           c.store.get<any>('command-job', a.jobId).conversationId === c.conversation.id,
@@ -185,6 +198,20 @@ export function installScheduledTools(registry: ToolRegistry) {
         'Schedule route differs from current context.',
       );
       const next = { ...old, ...a.changes };
+      assert(
+        validJobWake(next),
+        'SCHEDULE_LIMIT',
+        'Job completion wakes require a bounded recurring local same-chat schedule.',
+      );
+      if (next.waitFor) dependenciesReady(c.store, next);
+      if (
+        Object.entries(a.changes).every(
+          ([key, value]) =>
+            JSON.stringify(old[key as keyof ScheduledWork]) === JSON.stringify(value),
+        ) &&
+        ['waiting', 'paused'].includes(old.status)
+      )
+        return text({ ...old, unchanged: true });
       if (a.changes.enabled === true) {
         assert(
           next.endAt == null || next.endAt > Date.now(),

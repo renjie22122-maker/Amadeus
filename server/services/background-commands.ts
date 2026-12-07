@@ -16,6 +16,7 @@ export interface CommandJob {
   timeoutSeconds: number;
   effectId: string;
   approvalId?: string;
+  explicitlyBackground?: boolean;
   stdout: string;
   stderr: string;
   result?: CommandResult;
@@ -49,6 +50,13 @@ export class BackgroundCommands {
   view(job: CommandJob) {
     return {
       ...job,
+      jobId: job.id,
+      ...(job.status === 'waiting_approval'
+        ? {
+            guidance:
+              'Approval snapshot only. The reviewer may decide asynchronously. Inspect background_commands with jobId before reporting a blocker. Do not resubmit or ask the user to approve an already answered request.',
+          }
+        : {}),
       stdout: job.stdout.slice(-12000),
       stderr: job.stderr.slice(-4000),
       result: job.result
@@ -103,6 +111,7 @@ export class BackgroundCommands {
         cwd,
         status: approval ? 'waiting_approval' : 'running',
         approvalId: approval?.id,
+        explicitlyBackground: !delivery,
         createdAt: Date.now(),
         updatedAt: Date.now(),
         timeoutSeconds: seconds,

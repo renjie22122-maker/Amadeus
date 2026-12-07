@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { realpath, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { attachmentTarget } from '../server/http/attachment-local.js';
 test('native actions are limited to the registered copy; reveal does not execute files', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'amadeus-file-menu-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'amadeus-file-menu-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dir = join(root, 'attachments', 'sample');
   await mkdir(dir, { recursive: true });
@@ -22,7 +22,7 @@ test('an existing generated HTML attachment opens and reveals the same named cop
   const { Store } = await import('../server/storage/store.js');
   const { deliverFile } = await import('../server/services/file-delivery.js');
   const { readFile } = await import('node:fs/promises');
-  const root = await mkdtemp(join(tmpdir(), 'artifact-open-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'artifact-open-')));
   const store = new Store(join(root, 'db'));
   t.after(async () => {
     store.close();

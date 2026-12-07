@@ -34,6 +34,7 @@ export function ScheduledTasks({
     notifications: 'meaningful',
     maxRuns: '',
     endAt: '',
+    dependencyText: '',
     jobId: '',
     trigger: 'time',
     windowEnabled: false,
@@ -92,8 +93,9 @@ export function ScheduledTasks({
       unit: '60000',
       destination: s.destination || 'same-chat',
       notifications: s.notifications || 'all',
+      dependencyText: (s.waitFor || []).map((d: any) => d.kind + ' ' + d.id).join('\n'),
       jobId: s.jobId || '',
-      trigger: s.jobId ? 'command' : 'time',
+      trigger: s.waitFor?.length ? 'all' : s.wakeOnOwnJobs ? 'batch' : s.jobId ? 'command' : 'time',
       maxRuns: s.maxRuns ? String(s.maxRuns) : '',
       endAt: s.endAt ? timeInput(s.endAt) : '',
     });
@@ -101,6 +103,7 @@ export function ScheduledTasks({
   };
   const status = (s: string) =>
     ({
+      waiting_dependencies: tr('等待依赖工作完成', 'Waiting for dependencies'),
       waiting_window: tr('等待允许时段 · 未调用模型', 'Waiting for allowed hours · no model call'),
       waiting: tr('已安排', 'Scheduled'),
       limit_reached: tr('已到停止条件', 'Launch limit reached'),
@@ -215,6 +218,23 @@ export function ScheduledTasks({
                 destination: form.destination,
                 notifications: form.notifications,
                 jobId: form.jobId || null,
+                waitFor:
+                  form.trigger === 'all'
+                    ? form.dependencyText
+                        .trim()
+                        .split(/\r?\n/)
+                        .map((line) => {
+                          const match = /^(command-job|mcp-job|media-job|run)\s+(\S+)$/.exec(
+                            line.trim(),
+                          );
+                          if (!match)
+                            throw Error(
+                              tr('每行填写任务类型和 ID', 'Enter a work type and ID on each line'),
+                            );
+                          return { kind: match[1], id: match[2] };
+                        })
+                    : null,
+                wakeOnOwnJobs: form.trigger === 'batch',
                 maxRuns: form.maxRuns ? Number(form.maxRuns) : null,
                 endAt: form.endAt ? new Date(form.endAt).getTime() : null,
               };
@@ -339,14 +359,41 @@ export function ScheduledTasks({
                 value={form.trigger}
                 onChange={(e) => {
                   field('trigger', e.target.value);
-                  if (e.target.value === 'time') field('jobId', '');
+                  if (['all', 'batch'].includes(e.target.value)) field('destination', 'same-chat');
+                  if (e.target.value === 'all') field('repeat', 'once');
+                  if (e.target.value === 'batch') field('repeat', 'interval');
+                  if (e.target.value !== 'command') field('jobId', '');
                 }}
               >
                 <option value="time">{tr('到达设定时间', 'Scheduled time')}</option>
+                <option value="all">
+                  {tr('等待多项工作全部完成', 'Wait for all dependencies')}
+                </option>
+                <option value="batch">
+                  {tr(
+                    '本计划后台命令结束或到达复查时间（需设置次数或截止时间）',
+                    'Batch completion or scheduled check (requires a limit)',
+                  )}
+                </option>
                 <option value="command">
                   {tr('到达时间且后台命令完成', 'Scheduled time and command completed')}
                 </option>
               </select>
+              {form.trigger === 'all' && (
+                <>
+                  <span>
+                    {tr(
+                      '每行填写类型和任务 ID（command-job、mcp-job、media-job、run）',
+                      'One type and task ID per line (command-job, mcp-job, media-job, run)',
+                    )}
+                  </span>
+                  <textarea
+                    required
+                    value={form.dependencyText}
+                    onChange={(e) => field('dependencyText', e.target.value)}
+                  />
+                </>
+              )}
               {tr('关联后台命令', 'Background command')}
               <select
                 required={form.trigger === 'command'}
@@ -529,9 +576,13 @@ export function ScheduledTasks({
                 <dd>{c?.title || tr('原对话不可用', 'Source unavailable')}</dd>
                 <dt>{tr('触发', 'Trigger')}</dt>
                 <dd>
-                  {s.jobId
-                    ? tr('等待关联后台命令完成', 'Wait for linked command completion')
-                    : tr('按时间', 'By time')}
+                  {s.waitFor?.length
+                    ? tr('等待全部依赖完成', 'Wait for all dependencies') + ' · ' + s.waitFor.length
+                    : s.wakeOnOwnJobs
+                      ? tr('本计划后台命令结束或定时复查', 'Batch completion or scheduled check')
+                      : s.jobId
+                        ? tr('等待关联后台命令完成', 'Wait for linked command completion')
+                        : tr('按时间', 'By time')}
                 </dd>
                 <dt>{tr('已启动／上限', 'Launches / limit')}</dt>
                 <dd>

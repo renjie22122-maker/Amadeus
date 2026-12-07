@@ -259,7 +259,7 @@ export class ToolRegistry {
     if (!def || !initialAdmission?.allowed)
       throw new NotStartedError(
         'TOOL_DENIED',
-        'Tool ' +
+        'Tool unavailable: ' +
           name +
           ' did not execute: ' +
           (initialAdmission?.reason || 'unregistered-tool') +

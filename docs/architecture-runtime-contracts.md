@@ -26,3 +26,9 @@ Browser regression: build the frontend and set `AMADEUS_TEST_REFRESH=1`. Set `AM
 Not yet measured: real long-running task success, paired cost and quality across providers, and latency distributions after hours idle. Model wrapper latency does not distinguish provider queuing from inference. Synthetic regressions do not answer those questions. Windows isolation readiness remains subject to each backend's own acceptance results.
 
 Reproduce inbox reads and writes with `node --import tsx scripts/inbox-profile.mjs`. It creates in-memory databases, warms both paths and takes 32 samples per case. With 30,000 unrelated rows on Windows and Node 24.20.0, one run measured read p50 of 24.881 → 0.009 ms and p95 of 27.493 → 0.010 ms. Enqueueing and settling 32 rows took 0.408 → 0.511 ms at p50. The index has a write cost; this measures a local SQLite operation, not end-to-end chat latency.
+
+### Scheduled dependency checks
+
+Use `waitFor` for a one-time follow-up after all specified command jobs, media jobs, MCP jobs or runs in the same conversation succeed. The host checks stored status before calling the model. A missing, failed or uncertain dependency pauses the follow-up for inspection. A running task or pending approval keeps it waiting. External queues need a tracked job that waits for their actual result. Submission alone confirms only the submission.
+
+For a bounded recurring schedule in the original local chat, enable `wakeOnOwnJobs` to review explicitly backgrounded commands from its own turns when the batch settles. The interval provides a fallback check. Early reviews count toward the same launch limit and respect the execution window. Existing timer schedules keep their configured trigger. Approval snapshots carry a durable job ID for subsequent inspection. Checking status and repeating an unchanged schedule edit do not grant new permissions.

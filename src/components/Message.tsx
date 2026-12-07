@@ -233,7 +233,8 @@ export function Activity({
                       : e.type === 'tool.started'
                         ? e.data.name + ' · ' + JSON.stringify(e.data.arguments)
                         : e.type === 'tool.completed'
-                          ? (e.data.outcome?.status === 'denied'
+                          ? (e.data.outcome?.status === 'denied' ||
+                            ['TOOL_DENIED', 'POLICY_DENIED'].includes(e.data.outcome?.code)
                               ? t('settings') === 'Settings'
                                 ? 'Permission denied · '
                                 : '权限未获准 · '

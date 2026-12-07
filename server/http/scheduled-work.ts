@@ -3,9 +3,19 @@ import { z } from 'zod';
 import { Store, id } from '../storage/store.js';
 import { assert } from '../core/errors.js';
 import { terminal } from '../core/lifecycle.js';
-import { scheduleFields, type ScheduledWork } from '../services/scheduled-work.js';
+import {
+  dependenciesReady,
+  validJobWake,
+  scheduleFields,
+  type ScheduledWork,
+} from '../services/scheduled-work.js';
 export function scheduledWorkRoutes(app: FastifyInstance, store: Store, config: any) {
   const validate = (d: ScheduledWork) => {
+    assert(
+      validJobWake(d),
+      'SCHEDULE_LIMIT',
+      'Job completion wakes require a bounded recurring local same-chat schedule.',
+    );
     const c = store.get<any>('conversation', d.conversationId);
     assert(
       !c.archived && !c.parentId && !c.isolationId,
@@ -18,6 +28,7 @@ export function scheduledWorkRoutes(app: FastifyInstance, store: Store, config: 
         'SCOPE',
         'Restore the project first.',
       );
+    if (d.enabled) dependenciesReady(store, d);
     if (d.jobId)
       assert(
         store.get<any>('command-job', d.jobId).conversationId === c.id,

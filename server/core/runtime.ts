@@ -497,6 +497,7 @@ export class Runtime implements TeamPort {
         modelDeadline = 0,
         deliveryRepairs = 0,
         formatRepairs = 0;
+      const reportedCommandReceipts = new Set<string>();
       let lastPlanCheck: string | undefined;
       const cognitive = new CognitiveController(this.store);
       while (!signal.aborted) {
@@ -795,6 +796,28 @@ export class Runtime implements TeamPort {
                 JSON.stringify(contract),
             });
             this.store.put('run', run);
+            continue;
+          }
+        }
+        if (!result.message.calls?.length) {
+          const receipts = this.store.db
+            .prepare(
+              "SELECT id, json_extract(data,'$.status') AS status FROM records WHERE kind='command-job' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.conversationId') END=? AND json_extract(data,'$.runId')=? AND json_extract(data,'$.explicitlyBackground')=1 AND json_extract(data,'$.approvalId') IS NOT NULL AND json_extract(data,'$.status') NOT IN ('waiting_approval','running')",
+            )
+            .all(run.conversationId, run.id)
+            .filter((row) => !reportedCommandReceipts.has(String(row.id)));
+          if (receipts.length) {
+            for (const row of receipts) reportedCommandReceipts.add(String(row.id));
+            run.checkpoints.push({
+              role: 'user',
+              contextKind: 'runtime-advice',
+              content:
+                '[Host background command receipts] ' +
+                JSON.stringify(receipts) +
+                '. These states supersede the initial approval snapshot. Verify artifacts separately. Do not ask for answered approvals or resubmit existing commands.',
+            });
+            this.store.put('run', run);
+            this.streams.delete(key);
             continue;
           }
         }

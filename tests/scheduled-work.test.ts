@@ -413,6 +413,13 @@ test('model update preserves task identity and refuses changes during approval',
   await update.run({ id: 's', changes: { executionWindow: dailyWindow } }, c);
   assert.equal(f.store.list('scheduled-work').length, 1);
   assert.deepEqual(f.store.get<any>('scheduled-work', 's').executionWindow, dailyWindow);
+  c.inputs.request = async () => assert.fail('An unchanged schedule needs no new permission');
+  assert.equal(
+    JSON.parse(
+      (await update.run({ id: 's', changes: { executionWindow: dailyWindow } }, c)).content,
+    ).unchanged,
+    true,
+  );
   c.inputs.request = async () => {
     f.store.put('scheduled-work', { ...f.store.get<any>('scheduled-work', 's'), runId: 'active' });
   };
@@ -507,4 +514,72 @@ test('authorized same-chat interval retries its own unfinished plan once, includ
   f.scheduler.tick(120001);
   assert.equal(f.calls.length, 2);
   assert.equal(f.store.get<any>('scheduled-work', 's').status, 'needs_attention');
+});
+
+test('one-shot dependencies gate model use across restart and reject other chats', (t) => {
+  const f = fixture(t);
+  f.save({
+    waitFor: [
+      { kind: 'mcp-job', id: 'a' },
+      { kind: 'command-job', id: 'b' },
+    ],
+  });
+  const job = (kind: string, id: string, status: string, conversationId = 'c') =>
+    f.store.put(kind, { id, conversationId, status });
+  job('mcp-job', 'a', 'completed');
+  job('command-job', 'b', 'waiting_approval');
+  f.scheduler.tick(10);
+  assert.equal(f.calls.length, 0);
+  job('command-job', 'b', 'completed');
+  new ScheduledWorkService(f.store, f.runtime).tick(20);
+  f.scheduler.tick(21);
+  assert.equal(f.calls.length, 1);
+  f.save({ waitFor: [{ kind: 'command-job', id: 'b' }] });
+  job('command-job', 'b', 'completed', 'elsewhere');
+  f.scheduler.tick(30);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.store.get<any>('scheduled-work', 's').status, 'needs_attention');
+});
+
+test('a scoped batch event coalesces across ticks and preserves the next timed fallback', (t) => {
+  const f = fixture(t);
+  f.save({ intervalMs: 3600000, maxRuns: 3, wakeOnOwnJobs: true });
+  f.scheduler.tick(0);
+  const runId = f.calls[0].runId;
+  const job = { id: 'owned', conversationId: 'c', runId, explicitlyBackground: true };
+  f.store.put('command-job', { ...job, status: 'running' });
+  f.store.put('command-job', { ...job, id: 'other', runId: 'unrelated', status: 'running' });
+  f.store.put('run', { id: runId, conversationId: 'c', status: 'completed' });
+  f.scheduler.tick(10);
+  f.scheduler.tick(20);
+  assert.equal(f.calls.length, 1);
+  f.store.put('command-job', { ...job, status: 'completed' });
+  new ScheduledWorkService(f.store, f.runtime).tick(30);
+  f.scheduler.tick(31);
+  assert.equal(f.calls.length, 2);
+  assert.match(f.calls[1].prompt, /owned/);
+  f.store.put('run', { id: f.calls[1].runId, conversationId: 'c', status: 'completed' });
+  f.scheduler.tick(40);
+  assert.equal(f.store.get<any>('scheduled-work', 's').dueAt, 3600000);
+  f.scheduler.tick(41);
+  assert.equal(f.calls.length, 2);
+});
+
+test('media receipt and run must both succeed, failures leave the schedule inspectable', (t) => {
+  const f = fixture(t);
+  f.save({
+    waitFor: [
+      { kind: 'media-job', id: 'render' },
+      { kind: 'run', id: 'review' },
+    ],
+  });
+  f.store.put('run', { id: 'review', conversationId: 'c', status: 'completed' });
+  f.store.put('media-job', { id: 'render', conversationId: 'c', status: 'queued' });
+  f.scheduler.tick(2);
+  assert.equal(f.store.get<any>('scheduled-work', 's').status, 'waiting_dependencies');
+  f.store.put('media-job', { id: 'render', conversationId: 'c', status: 'unknown' });
+  f.scheduler.tick(3);
+  f.scheduler.tick(4);
+  assert.equal(f.calls.length, 0);
+  assert.match(f.store.get<any>('scheduled-work', 's').error, /media-job render.*unknown/);
 });

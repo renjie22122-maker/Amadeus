@@ -21,6 +21,26 @@ export const scheduleFields = z.object({
     .optional(),
   maxRuns: z.number().int().min(1).max(10000).nullable().optional(),
   endAt: z.number().int().nonnegative().max(8640000000000000).nullable().optional(),
+  waitFor: z
+    .array(
+      z.object({
+        kind: z.enum(['command-job', 'mcp-job', 'media-job', 'run']),
+        id: z.string().min(1).max(128),
+      }),
+    )
+    .min(1)
+    .max(64)
+    .nullable()
+    .optional()
+    .describe(
+      'One-shot: after dueAt, wait without model calls until ALL named same-chat jobs or runs succeed. Failed or uncertain dependencies require inspection.',
+    ),
+  wakeOnOwnJobs: z
+    .boolean()
+    .optional()
+    .describe(
+      'For a bounded recurring local same-chat schedule, review when all background commands launched by its turns settle, with the interval as a fallback.',
+    ),
   jobId: z.string().nullable().optional(),
   destination: z.enum(['same-chat', 'new-chat']).optional(),
   notifications: z.enum(['all', 'meaningful', 'failures', 'off']).optional(),
@@ -40,6 +60,9 @@ export interface ScheduledWork {
   enabled: boolean;
   dueAt: number;
   intervalMs?: number | null;
+  waitFor?: { kind: 'command-job' | 'mcp-job' | 'media-job' | 'run'; id: string }[] | null;
+  wakeOnOwnJobs?: boolean;
+  watchedJobIds?: string[];
   jobId?: string | null;
   destination?: 'same-chat' | 'new-chat';
   notifications?: 'all' | 'meaningful' | 'failures' | 'off';
@@ -54,6 +77,56 @@ export interface ScheduledWork {
   endAt?: number | null;
   dispatchCount?: number;
 }
+export function validJobWake(task: Partial<ScheduledWork>) {
+  if (task.waitFor?.length)
+    return (
+      !task.intervalMs &&
+      !task.wakeOnOwnJobs &&
+      !task.jobId &&
+      !task.remoteDelivery &&
+      task.destination !== 'new-chat'
+    );
+  return (
+    !task.wakeOnOwnJobs ||
+    (!!task.intervalMs &&
+      !!(task.maxRuns || task.endAt) &&
+      !task.remoteDelivery &&
+      !task.jobId &&
+      task.destination !== 'new-chat')
+  );
+}
+
+export function dependenciesReady(
+  store: Store,
+  task: Pick<ScheduledWork, 'waitFor' | 'conversationId'>,
+) {
+  let ready = true;
+  for (const dependency of task.waitFor || []) {
+    const record =
+      dependency.kind === 'run'
+        ? store.maybeRunHeader(dependency.id)
+        : store.db
+            .prepare(
+              "SELECT json_extract(data,'$.conversationId') AS conversationId, json_extract(data,'$.status') AS status FROM records WHERE kind=? AND id=?",
+            )
+            .get(dependency.kind, dependency.id);
+    if (!record || record.conversationId !== task.conversationId)
+      throw Error('Dependency unavailable in this conversation.');
+    if (['failed', 'cancelled', 'denied', 'unknown', 'interrupted'].includes(String(record.status)))
+      throw Error(
+        'Dependency ' +
+          dependency.kind +
+          ' ' +
+          dependency.id +
+          ' ended with status ' +
+          record.status +
+          '; inspect before continuing.',
+      );
+    if (record.status !== 'completed') ready = false;
+  }
+  return ready;
+}
+
 export function scheduledPlanContext(store: Store, task: ScheduledWork, chatId: string) {
   if (!task.planSourceRunId || task.destination === 'new-chat' || chatId !== task.conversationId)
     return '';
@@ -185,10 +258,22 @@ export class ScheduledWorkService {
               throw Error(
                 'Scheduled run ' + run.status + '; inspect its conversation before resuming.',
               );
+            let watchedJobIds = task.watchedJobIds;
+            if (task.wakeOnOwnJobs && validJobWake(task)) {
+              const jobs = this.store.db
+                .prepare(
+                  "SELECT id FROM records WHERE kind='command-job' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.conversationId') END=? AND json_extract(data,'$.runId')=? AND json_extract(data,'$.explicitlyBackground')=1",
+                )
+                .all(task.conversationId, run.id) as { id: string }[];
+              watchedJobIds = [
+                ...new Set([...(watchedJobIds || []), ...jobs.map((job) => job.id)]),
+              ];
+            }
             const stop = this.store.maybe<any>('schedule-report', run.id)?.outcome === 'complete';
             this.store.put('scheduled-work', {
               ...task,
               lastRunId: run.id,
+              watchedJobIds,
               planRecoveryFrom: undefined,
               runId: undefined,
               runConversationId: undefined,
@@ -199,7 +284,7 @@ export class ScheduledWorkService {
               dueAt: task.intervalMs
                 ? Math.max(
                     task.dueAt +
-                      Math.max(1, Math.floor((now - task.dueAt) / task.intervalMs) + 1) *
+                      Math.max(0, Math.floor((now - task.dueAt) / task.intervalMs) + 1) *
                         task.intervalMs,
                     this.store.maybe<any>('schedule-report', run.id)?.nextCheckAt || 0,
                   )
@@ -223,7 +308,23 @@ export class ScheduledWorkService {
           );
           continue;
         }
-        if (!task.runId && task.dueAt <= now && task.executionWindow) {
+        if (!validJobWake(task))
+          throw Error('Job completion wakes require a bounded recurring local same-chat schedule.');
+        const watched = (task.wakeOnOwnJobs ? task.watchedJobIds || [] : []).map((key) => {
+          const job = this.store.maybe<{ conversationId: string; status: string }>(
+            'command-job',
+            key,
+          );
+          if (!job || job.conversationId !== task.conversationId)
+            throw Error('Watched command missing or outside conversation.');
+          return { id: key, status: job.status };
+        });
+        const batchSettled =
+          watched.length > 0 &&
+          watched.every((job) =>
+            ['completed', 'failed', 'denied', 'cancelled', 'unknown'].includes(job.status),
+          );
+        if (!task.runId && (task.dueAt <= now || batchSettled) && task.executionWindow) {
           if (task.deferredUntil && task.deferredUntil > now) continue;
           const next = nextWindowTime(task.executionWindow, now);
           if (next > now) {
@@ -254,7 +355,12 @@ export class ScheduledWorkService {
           task.target !== JSON.stringify([profile.id, profile.baseUrl, c.projectId])
         )
           throw Error('Model destination or project changed; re-enable this schedule explicitly.');
-        if (task.dueAt > now || this.runtime.active(c.id)) continue;
+        if ((!batchSettled && task.dueAt > now) || this.runtime.active(c.id)) continue;
+        if (!dependenciesReady(this.store, task)) {
+          if (task.status !== 'waiting_dependencies')
+            this.store.put('scheduled-work', { ...task, status: 'waiting_dependencies' });
+          continue;
+        }
         if (task.jobId) {
           const job = this.store.maybe<any>('command-job', task.jobId);
           if (!job || job.conversationId !== c.id)
@@ -274,6 +380,7 @@ export class ScheduledWorkService {
           runConversationId: chatId,
           startedAt: task.startedAt || now,
           dispatchCount: (task.dispatchCount || 0) + (task.runId ? 0 : 1),
+          watchedJobIds: batchSettled ? undefined : task.watchedJobIds,
           status: 'dispatching',
           deferredUntil: undefined,
         };
@@ -330,6 +437,14 @@ export class ScheduledWorkService {
         this.runtime.start(
           chatId,
           task.prompt +
+            (task.intervalMs
+              ? '\n[Host schedule] Current fallback interval in milliseconds: ' + task.intervalMs
+              : '') +
+            (watched.length
+              ? '\n[Host command states] ' +
+                JSON.stringify(watched.slice(0, 32)) +
+                '. Inspect existing outputs and approval state. A finished command does not verify downstream artifacts. Do not duplicate pending jobs or replay unknown effects.'
+              : '') +
             scheduledPlanContext(this.store, task, chatId) +
             goalContinuation(this.store, task.personalGoalId) +
             '\n\n[Scheduled task] Before finishing, use report_scheduled_result to report unchanged, update, or complete with a short summary. Choose complete only when the requested monitoring/follow-up is finished; it stops future runs. Missing reports still notify. Existing permissions apply.',
