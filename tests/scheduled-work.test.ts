@@ -635,6 +635,12 @@ test('scheduling reconciles only a documented pre-write guard from legacy runs',
   f.save();
   f.store.put('run', { id: 'past', conversationId: 'c', status: 'interrupted' });
   const known = f.store.beginEffect('past', 'update_scheduled_followup', { id: 's' });
+  const invalid = f.store.beginEffect('past', 'update_scheduled_followup', { id: 's' });
+  f.store.event('c', 'past', 'effect.unknown', {
+    effectId: invalid,
+    reason:
+      'Tool error: [SCHEDULE_LIMIT] Job completion wakes require a bounded recurring local same-chat schedule.',
+  });
   const unresolved = f.store.beginEffect('past', 'update_scheduled_followup', { id: 's' });
   f.store.event('c', 'past', 'effect.unknown', {
     effectId: known,

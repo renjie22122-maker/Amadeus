@@ -543,6 +543,12 @@ export class Store {
         reason =
           'Schedule mutation was rejected at the active-run guard before approval or storage.';
       if (
+        e.tool === 'update_scheduled_followup' &&
+        failure ===
+          'Tool error: [SCHEDULE_LIMIT] Job completion wakes require a bounded recurring local same-chat schedule.'
+      )
+        reason = 'Schedule options failed validation before approval or storage.';
+      if (
         e.tool === 'run_command' &&
         [
           'Tool error: spawn docker ENOENT',

@@ -205,11 +205,11 @@ export function installScheduledTools(registry: ToolRegistry) {
         'Schedule route differs from current context.',
       );
       const next = { ...old, ...a.changes };
-      assert(
-        validJobWake(next),
-        'SCHEDULE_LIMIT',
-        'Job completion wakes require a bounded recurring local same-chat schedule.',
-      );
+      if (!validJobWake(next))
+        throw new NotStartedError(
+          'SCHEDULE_LIMIT',
+          'Job completion wakes require a bounded recurring local same-chat schedule.',
+        );
       if (next.waitFor) dependenciesReady(c.store, next);
       if (
         Object.entries(a.changes).every(
