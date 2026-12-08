@@ -53,6 +53,7 @@ export function deliveryEvidence(
       ? store.maybe<{
           conversationId: string;
           runId?: string;
+          intervalMs?: number;
           continueBatches?: boolean;
           verifyExternalOutputs?: boolean;
           externalQueuePort?: number;
@@ -74,13 +75,15 @@ export function deliveryEvidence(
         ['pending', 'ready', 'consumed'].includes(watch.state)
       );
     });
-  const deferredExperience =
-    awaitingOutput ||
-    (phase === 'progress' &&
-      schedule?.continueBatches &&
-      schedule.runId === run.id &&
-      schedule.conversationId === run.conversationId &&
-      !wakeReport);
+  const periodicProgress =
+    schedule?.intervalMs &&
+    schedule.runId === run.id &&
+    schedule.conversationId === run.conversationId &&
+    ((phase === 'progress' && !wakeReport) ||
+      (!schedule.verifyExternalOutputs &&
+        wakeReport?.scheduleId === run.scheduledTaskId &&
+        ['update', 'unchanged'].includes(wakeReport?.outcome ?? '')));
+  const deferredExperience = awaitingOutput || periodicProgress;
   const effects = store.unknownEffects(run.conversationId);
   const recovery = store
     .recoveryActions(run.id)

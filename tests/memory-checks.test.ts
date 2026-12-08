@@ -53,6 +53,7 @@ test('experience obligations stay pending, scoped and revision-bound; applicabil
       runId: 'r',
       conversationId: 'c',
       continueBatches: true,
+      intervalMs: 60000,
       verifyExternalOutputs: true,
     });
     assert.equal(deliveryEvidence(store, wake, 'progress').blockers.memories.length, 0);
@@ -63,6 +64,16 @@ test('experience obligations stay pending, scoped and revision-bound; applicabil
     assert.equal(deliveryEvidence(store, wake).verdict, 'yellow');
     assert.equal(deliveryEvidence(store, wake).blockers.memories.length, 0);
     assert.equal(service.list(wake)[0].status, 'pending');
+    store.put('schedule-report', { ...progress, outcome: 'complete' });
+    assert.equal(deliveryEvidence(store, wake).blockers.memories.length, 1);
+    store.put('scheduled-work', {
+      id: 'sched',
+      runId: 'r',
+      conversationId: 'c',
+      intervalMs: 60000,
+    });
+    store.put('schedule-report', { ...progress, externalJobIds: undefined, outcome: 'unchanged' });
+    assert.equal(deliveryEvidence(store, wake).blockers.memories.length, 0);
     store.put('schedule-report', { ...progress, outcome: 'complete' });
     assert.equal(deliveryEvidence(store, wake).blockers.memories.length, 1);
     await assert.rejects(finalizeRun(store, run, files), /experience checks remain pending/);
