@@ -10,7 +10,13 @@ export function conversationViewRoutes(app: FastifyInstance, runtime: Runtime) {
   const store = runtime.store;
   app.get<{
     Params: { id: string };
-    Querystring: { runId?: string; after?: string; before?: string; limit?: string };
+    Querystring: {
+      runId?: string;
+      after?: string;
+      before?: string;
+      limit?: string;
+      inputFrom?: string;
+    };
   }>('/api/conversations/:id', async (req) => {
     const after = Number(req.query.after || 0);
     assert(Number.isSafeInteger(after) && after >= 0, 'EVENT_CURSOR', 'Invalid event cursor.', 400);
@@ -40,6 +46,27 @@ export function conversationViewRoutes(app: FastifyInstance, runtime: Runtime) {
     const taskBoard = latest ? boardService.get(latest) : null;
     const members = latest ? boardService.members(latest) : [];
     const page = limit && !after ? store.eventPage(c.id, limit, before) : null;
+    // The UI needs current decisions for the loaded timeline and every outstanding request.
+    // Older clients and deep links retain the full input history.
+    const floor = req.query.inputFrom === undefined ? undefined : Number(req.query.inputFrom);
+    assert(
+      floor === undefined || (Number.isSafeInteger(floor) && floor >= 0),
+      'EVENT_CURSOR',
+      'Invalid input history cursor.',
+      400,
+    );
+    const inputs =
+      floor === undefined
+        ? store.forConversation('input', c.id)
+        : store.db
+            .prepare(
+              `SELECT data FROM records WHERE kind='input' AND id IN (
+        SELECT json_extract(data,'$.id') FROM events WHERE conversation_id=? AND type='input.requested' AND id>=? AND id<?
+        UNION SELECT id FROM records WHERE kind='input' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.conversationId') END=? AND json_extract(data,'$.status')='pending'
+      ) AND json_extract(data,'$.conversationId')=?`,
+            )
+            .all(c.id, floor || (page ? (page.events[0]?.id ?? before) : 0), before, c.id, c.id)
+            .map((row) => JSON.parse(String(row.data)));
     const mediaPurpose = new Map<string, string | undefined>();
     return {
       ...(page ? { hasOlderEvents: page.hasOlderEvents } : {}),
@@ -71,7 +98,7 @@ export function conversationViewRoutes(app: FastifyInstance, runtime: Runtime) {
           ? { ...e, data: { ...e.data, delivery: deliveries.get(e.id) } }
           : e;
       }),
-      inputs: store.forConversation<any>('input', c.id),
+      inputs,
       attachments: store
         .attachmentMetadata(c.id)
         .filter((a) => !a.remoteInboxId || a.messageEventId),

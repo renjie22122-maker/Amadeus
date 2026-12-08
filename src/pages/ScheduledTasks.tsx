@@ -36,6 +36,7 @@ export function ScheduledTasks({
     endAt: '',
     externalQueuePort: '',
     verifyExternalOutputs: false,
+    continueBatches: false,
     dependencyText: '',
     jobId: '',
     trigger: 'time',
@@ -98,6 +99,7 @@ export function ScheduledTasks({
       dependencyText: (s.waitFor || []).map((d: any) => d.kind + ' ' + d.id).join('\n'),
       externalQueuePort: s.externalQueuePort ? String(s.externalQueuePort) : '',
       verifyExternalOutputs: !!s.verifyExternalOutputs,
+      continueBatches: !!s.continueBatches,
       jobId: s.jobId || '',
       trigger: s.waitFor?.length ? 'all' : s.wakeOnOwnJobs ? 'batch' : s.jobId ? 'command' : 'time',
       maxRuns: s.maxRuns ? String(s.maxRuns) : '',
@@ -228,6 +230,7 @@ export function ScheduledTasks({
                     ? Number(form.externalQueuePort)
                     : null,
                 verifyExternalOutputs: form.verifyExternalOutputs,
+                continueBatches: form.verifyExternalOutputs && form.continueBatches,
                 waitFor:
                   form.trigger === 'all'
                     ? form.dependencyText
@@ -292,6 +295,19 @@ export function ScheduledTasks({
             />
             {tr('生成后核验外部队列的图片和视频', 'Verify external queue images and videos')}
           </label>
+          {form.verifyExternalOutputs && (
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={form.continueBatches}
+                onChange={(e) => setForm((f) => ({ ...f, continueBatches: e.target.checked }))}
+              />
+              {tr(
+                '验收后在本轮提交下一批；遇到阻塞时暂停',
+                'Submit the next batch after review; pause on a blocker',
+              )}
+            </label>
+          )}
           {form.verifyExternalOutputs && (
             <label>
               {tr(

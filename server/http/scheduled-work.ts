@@ -39,7 +39,7 @@ export function scheduledWorkRoutes(app: FastifyInstance, store: Store, config: 
     const p = config.profile(c.profileId);
     return JSON.stringify([p.id, p.baseUrl, c.projectId]);
   };
-  app.get<{ Querystring: { conversationId: string } }>(
+  app.get<{ Querystring: { conversationId: string; commands?: string } }>(
     '/api/conversation-schedules',
     async (req) => {
       const { conversationId } = z.object({ conversationId: z.string().min(1) }).parse(req.query);
@@ -48,9 +48,12 @@ export function scheduledWorkRoutes(app: FastifyInstance, store: Store, config: 
         schedules: store
           .list<ScheduledWork>('scheduled-work')
           .filter((s) => s.conversationId === conversationId),
-        commands: store
-          .forConversation<any>('command-job', conversationId)
-          .map(({ id, status }) => ({ id, status, conversationId })),
+        commands:
+          req.query.commands === '0'
+            ? []
+            : store
+                .forConversation<any>('command-job', conversationId)
+                .map(({ id, status }) => ({ id, status, conversationId })),
       };
     },
   );

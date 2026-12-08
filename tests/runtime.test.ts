@@ -81,6 +81,52 @@ test('plain answer finishes in one model call without compulsory finish or revie
   f.store.close();
 });
 
+test('verified schedule gets one same-run chance to advance and report after a prose-only answer', async () => {
+  let calls = 0;
+  const receipt = '12345678-1234-1234-1234-123456789abc';
+  const f = await setup({
+    complete: async (request) => {
+      calls++;
+      if (calls === 1) return result('Previously reviewed. Next batch planned.');
+      if (calls === 2) {
+        assert.match(request.messages.at(-1)!.content, /No report_scheduled_result/);
+        return result('', [
+          {
+            id: 'report',
+            name: 'report_scheduled_result',
+            arguments: {
+              outcome: 'update',
+              summary: 'New queue receipt',
+              externalJobIds: [receipt],
+            },
+          },
+        ]);
+      }
+      return result('Waiting on the new receipt');
+    },
+  });
+  try {
+    f.store.put('scheduled-work', {
+      id: 'schedule',
+      conversationId: 'chat',
+      runId: 'wake',
+      intervalMs: 60000,
+      maxRuns: 3,
+      verifyExternalOutputs: true,
+      continueBatches: true,
+    });
+    f.runtime.start('chat', 'Continue authorized work', 0, {
+      runId: 'wake',
+      scheduledTrigger: { id: 'schedule', name: 'fixture' },
+    });
+    await until(() => f.store.runHeader('wake').status === 'completed');
+    assert.equal(calls, 3);
+    assert.deepEqual(f.store.get<any>('schedule-report', 'wake').externalJobIds, [receipt]);
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
 test('MCP background call permits independent reasoning and finalization waits for the original receipt', async () => {
   let calls = 0,
     executions = 0,
@@ -594,6 +640,38 @@ test('inspection shows request usage separately from totals and enforces file/ru
       throw Error('Context inspection must not scan all full runs');
     };
     f.store.event('chat', first.id, 'context.compacted', { beforeTokens: 100, afterTokens: 20 });
+    const meter = await app.inject({ url: '/api/conversations/chat/context-meter', headers });
+    assert.equal(meter.json().budget.tokens, 10);
+    assert.equal(contextBuilds, 0);
+    for (const [id, status] of [
+      ['older', 'answered'],
+      ['visible', 'answered'],
+      ['pending', 'pending'],
+    ]) {
+      const input = { id, conversationId: 'chat', runId: second.id, status };
+      f.store.put('input', input);
+      f.store.event('chat', second.id, 'input.requested', input);
+    }
+    f.store.event('chat', second.id, 'assistant.message', { text: 'last' });
+    const tail = await app.inject({ url: '/api/conversations/chat?limit=3&inputFrom=0', headers });
+    assert.deepEqual(
+      tail
+        .json()
+        .inputs.map((i: any) => i.id)
+        .sort(),
+      ['pending', 'visible'],
+    );
+    const older = await app.inject({
+      url: '/api/conversations/chat?limit=1&inputFrom=0&before=' + tail.json().events[0].id,
+      headers,
+    });
+    assert.deepEqual(
+      older
+        .json()
+        .inputs.map((i: any) => i.id)
+        .sort(),
+      ['older', 'pending'],
+    );
     const response = await app.inject({ url: '/api/conversations/chat/context', headers });
     assert.equal(response.statusCode, 200);
     const view = response.json();

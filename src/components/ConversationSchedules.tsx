@@ -13,7 +13,10 @@ export function ConversationSchedules({
   const [error, setError] = useState('');
   const [manage, setManage] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
-  const url = '/conversation-schedules?conversationId=' + encodeURIComponent(conversationId);
+  const url =
+    '/conversation-schedules?conversationId=' +
+    encodeURIComponent(conversationId) +
+    (manage ? '' : '&commands=0');
   const load = async () => {
     const next = await api(url);
     setData(next);
@@ -22,7 +25,11 @@ export function ConversationSchedules({
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let fetching = false;
     const poll = async () => {
+      clearTimeout(timer);
+      if (document.hidden || fetching || controller.signal.aborted) return;
+      fetching = true;
       try {
         const next = await api(url, undefined, undefined, {}, controller.signal);
         if (!controller.signal.aborted) {
@@ -32,11 +39,14 @@ export function ConversationSchedules({
       } catch (e: any) {
         if (!controller.signal.aborted) setError(e.message);
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(poll, 5000);
+        fetching = false;
+        if (!controller.signal.aborted && !document.hidden) timer = setTimeout(poll, 5000);
       }
     };
+    document.addEventListener('visibilitychange', poll);
     void poll();
     return () => {
+      document.removeEventListener('visibilitychange', poll);
       controller.abort();
       clearTimeout(timer);
     };

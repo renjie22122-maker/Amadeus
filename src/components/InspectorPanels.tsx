@@ -33,7 +33,11 @@ export function useInspectionResource(url: string | null, live: boolean) {
     if (!url) return;
     const cached = inspectionCache.get(url);
     if (cached) setState({ url, data: cached.data });
+    let fetching = false;
     const load = async () => {
+      clearTimeout(timer);
+      if (!active || fetching || document.hidden) return;
+      fetching = true;
       try {
         const data = await requestInspection(url);
         if (active) {
@@ -43,11 +47,14 @@ export function useInspectionResource(url: string | null, live: boolean) {
       } catch (e: any) {
         if (active) setError(e.message);
       } finally {
-        if (active && live) timer = setTimeout(load, 5000);
+        fetching = false;
+        if (active && live && !document.hidden) timer = setTimeout(load, 5000);
       }
     };
+    document.addEventListener('visibilitychange', load);
     void load();
     return () => {
+      document.removeEventListener('visibilitychange', load);
       active = false;
       clearTimeout(timer);
     };

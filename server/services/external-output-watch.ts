@@ -62,6 +62,17 @@ export function registerOutputs(store: Store, task: Owner, ids: string[]) {
     }
   });
 }
+export function registerCommandOutputs(store: Store, task: Owner, runId: string) {
+  const rows = store.db
+    .prepare(
+      "SELECT json_extract(data,'$.stdout') AS stdout FROM records WHERE kind='command-job' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.conversationId') END=? AND json_extract(data,'$.runId')=?",
+    )
+    .all(task.conversationId, runId);
+  const receipts = new Set(
+    rows.flatMap((row) => commandReceipts(String(row.stdout || ''), !!task.externalQueuePort)),
+  );
+  if (receipts.size) registerOutputs(store, task, [...receipts]);
+}
 export function pendingOutputs(store: Store, task: Owner): Watch[] {
   return (
     store.db

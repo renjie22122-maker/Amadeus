@@ -192,7 +192,8 @@ export function App() {
           id +
           '?after=' +
           after +
-          (!after && !anchorRef.current ? '&limit=500' : ''),
+          (!after && !anchorRef.current ? '&limit=500' : '') +
+          (!anchorRef.current ? '&inputFrom=' + (after ? cached?.events[0]?.id || 0 : 0) : ''),
       ).then((value) => ({
         ...value,
         hasOlderEvents:
@@ -713,12 +714,17 @@ export function App() {
               setLoadingOlder(true);
               try {
                 const earlier = await api<ConversationDetail>(
-                  '/conversations/' + selected + '?limit=500&before=' + all[0].id,
+                  '/conversations/' + selected + '?inputFrom=0&limit=500&before=' + all[0].id,
                 );
                 const latest = detailCache.current.get(selected) || detail;
                 const merged = {
                   ...latest,
                   hasOlderEvents: earlier.hasOlderEvents,
+                  inputs: [
+                    ...new Map(
+                      [...earlier.inputs, ...latest.inputs].map((input) => [input.id, input]),
+                    ).values(),
+                  ],
                   events: mergeConversationEvents(earlier.events, latest.events),
                 };
                 detailCache.current.set(selected, merged);

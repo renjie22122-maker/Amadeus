@@ -24,10 +24,7 @@ export function ConversationStatus({
   zh: boolean;
   open: (tab: 'context' | 'files') => void;
 }) {
-  const { data, error } = useInspectionResource(
-    '/conversations/' + id + '/context?summary=1',
-    live,
-  );
+  const { data, error } = useInspectionResource('/conversations/' + id + '/context-meter', live);
   const measured = data?.budget?.method === 'measured',
     value = data?.budget?.tokens || 0,
     capacity = data?.capacity || 0;
@@ -46,7 +43,7 @@ export function ConversationStatus({
   const title =
     error ||
     (zh
-      ? (measured ? '最近一次主任务请求的 API 实测输入：' : '当前上下文估算（有实测时校准）：') +
+      ? (measured ? '最近一次主任务请求的 API 实测输入：' : '最近一次上下文检查：') +
         value.toLocaleString() +
         ' / ' +
         capacity.toLocaleString() +
@@ -55,9 +52,7 @@ export function ConversationStatus({
         ' 次；当前压缩触发阈值为 ' +
         (data?.compressionThresholdTokens?.toLocaleString() || '—') +
         ' tokens。'
-      : (measured
-          ? 'Latest task request: measured API input '
-          : 'Rough character-based estimate, not tokenizer measurement: ') +
+      : (measured ? 'Latest task request: measured API input ' : 'Latest context check: ') +
         value.toLocaleString() +
         ' / ' +
         capacity.toLocaleString() +
@@ -78,7 +73,7 @@ export function ConversationStatus({
       >
         <Activity size={14} />
         <span>{zh ? '上下文' : 'Context'}</span>
-        <b>{data && !error ? (measured ? '' : '≈') + percent + '%' : '—'}</b>
+        <b>{data?.budget && capacity && !error ? (measured ? '' : '≈') + percent + '%' : '—'}</b>
         <span className="context-amount">
           {data && !error
             ? (measured ? '' : '≈') + compact(value) + ' / ' + compact(capacity)

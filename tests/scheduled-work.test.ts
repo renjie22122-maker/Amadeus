@@ -149,6 +149,29 @@ test('result reporting cannot alter another schedule', async (t) => {
   await report.run({ outcome: 'complete', summary: 'done' }, c);
   assert.equal(f.store.list('schedule-report').length, 1);
 });
+test('batch continuation rejects plans and consumed receipts; a concrete blocker pauses once', async (t) => {
+  const f = fixture(t);
+  f.save({ intervalMs: 60000, maxRuns: 4, verifyExternalOutputs: true, continueBatches: true });
+  f.scheduler.tick(1);
+  const runId = f.calls[0].runId;
+  const tools: any[] = [];
+  installScheduledTools({ add: (v: any) => tools.push(v) } as any);
+  const report = tools.find((t) => t.name === 'report_scheduled_result');
+  const ctx = { store: f.store, run: { id: runId }, conversation: { id: 'c' } };
+  const message = { outcome: 'update', summary: 'planned' };
+  await assert.rejects(report.run(message, ctx), /submit the next/);
+  const externalJobIds = ['12345678-1234-1234-1234-123456789abc'];
+  await report.run({ ...message, externalJobIds }, ctx);
+  const watch = f.store.list<any>('output-watch')[0];
+  f.store.put('output-watch', { ...watch, state: 'consumed' });
+  await assert.rejects(report.run({ ...message, externalJobIds }, ctx), /already consumed/);
+  await report.run({ ...message, blocker: 'Input project is missing' }, ctx);
+  f.store.put('run', { id: runId, status: 'completed', conversationId: 'c' });
+  f.scheduler.tick(2);
+  f.scheduler.tick(60001);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.store.get<any>('scheduled-work', 's').error, 'Input project is missing');
+});
 test('HTTP edit preserves omitted fields; running edit denied, pause accepted; history can be acknowledged', async (t) => {
   const f = fixture(t);
   const app = Fastify();

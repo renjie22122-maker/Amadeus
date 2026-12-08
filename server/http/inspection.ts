@@ -9,6 +9,40 @@ import { assert } from '../core/errors.js';
 
 export function inspectionRoutes(app: FastifyInstance, runtime: Runtime) {
   const { store, config } = runtime;
+  app.get<{ Params: { id: string } }>('/api/conversations/:id/context-meter', async (req) => {
+    const chat = store.get<Conversation>('conversation', req.params.id);
+    const row = store.db
+      .prepare(
+        'SELECT id FROM run_metadata WHERE conversation_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1',
+      )
+      .get(chat.id);
+    const run = row ? store.runHeader(String(row.id)) : undefined;
+    const check = run
+      ? store.maybe<{ tokens: number; threshold: number; method: string; checkedAt: number }>(
+          'context-check',
+          run.id,
+        )
+      : undefined;
+    const measured =
+      run?.lastContextInputTokens != null &&
+      (run.lastContextMeasuredAt ?? 0) >= (check?.checkedAt ?? 0);
+    const profile = config.get().profiles.find((p) => p.id === (run?.profileId || chat.profileId));
+    const count = store.db
+      .prepare(
+        "SELECT count(*) AS n FROM events WHERE conversation_id=? AND type='context.compacted'",
+      )
+      .get(chat.id);
+    return {
+      budget: measured
+        ? { tokens: run.lastContextInputTokens, method: 'measured' }
+        : check
+          ? { tokens: check.tokens, method: check.method }
+          : null,
+      capacity: profile?.contextWindow,
+      compressionThresholdTokens: check?.threshold,
+      compactionCount: Number(count?.n ?? 0),
+    };
+  });
   const snapshots = new Map<string, Promise<any>>();
   let previousConfig = JSON.stringify(config.public());
   app.get<{ Params: { id: string } }>('/api/conversations/:id/context', async (req) => {

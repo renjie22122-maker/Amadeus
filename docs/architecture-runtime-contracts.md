@@ -46,3 +46,7 @@ During recovery-only inspection, recalled experiences remain context. The host d
 ### Client loading and tool contracts
 
 Settings includes section navigation shared by the web and Electron clients. Conversation Markdown loads on demand, with readable text while the renderer loads. Dialogs use the native modal focus boundary and restore keyboard focus when dismissed. Service code imports the ToolContext type from server/contracts/tool-context.ts. Repository-local .tmp-* staging and diagnostic files are ignored; deployment backups remain available on disk.
+
+The conversation header reads the latest recorded context check or measured model input. Opening the inspector computes the detailed current budget. Paged timelines request approval data for the loaded event window and always include outstanding decisions. Hidden chat views suspend inspection and schedule polling and refresh on return.
+
+Local external-output schedules can enable **Submit the next batch after review**. A report must then identify an outstanding output receipt, the verified final delivery, or a specific blocker which pauses the schedule. The host also collects current command receipts. A prose-only finish receives one correction in the same run. A second missing report surfaces an error. Existing time windows, approvals, and duplicate-submission protections apply.

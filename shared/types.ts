@@ -222,6 +222,7 @@ export interface ContextSample {
   toolsDigest: string;
 }
 export interface Run {
+  scheduledTaskId?: string;
   termination?: {
     code: string;
     category: 'limit' | 'stagnation' | 'cancelled' | 'protocol' | 'execution' | 'plan';
