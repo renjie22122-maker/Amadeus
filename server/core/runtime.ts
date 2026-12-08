@@ -385,9 +385,7 @@ export class Runtime implements TeamPort {
         reason: 'Explicit stop; automatic recovery suppressed.',
       });
     if (cascade)
-      for (const child of this.store
-        .runMetadata()
-        .filter((c) => c.parentRunId === key && !terminal(c.status)))
+      for (const child of this.store.childRuns(key).filter((c) => !terminal(c.status)))
         this.stop(child.id, true, manual);
     if (!this.execution.cancel(key)) {
       this.store.transition(key, 'interrupted', 'Stopped by user.');
@@ -872,13 +870,8 @@ export class Runtime implements TeamPort {
           )
             continue;
           // Finish children before reporting the task terminal; never abandon live descendants.
-          const children = this.store
-            .runMetadata()
-            .filter(
-              (r) =>
-                r.parentRunId === key && !terminal(r.status) && !new Teams(this.store).get(run),
-            );
-          if (children.length) {
+          const children = this.store.childRuns(key).filter((r) => !terminal(r.status));
+          if (children.length && !new Teams(this.store).get(run)) {
             const reports = await this.wait(
               run,
               children.map((c) => c.id),
@@ -999,9 +992,7 @@ export class Runtime implements TeamPort {
         this.store.event(run.conversationId, key, 'run.termination', reason);
       }
       if (!new Teams(this.store).get(current))
-        for (const child of this.store
-          .runMetadata()
-          .filter((c) => c.parentRunId === key && !terminal(c.status)))
+        for (const child of this.store.childRuns(key).filter((c) => !terminal(c.status)))
           this.stop(child.id);
     }
   }

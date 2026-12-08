@@ -140,8 +140,7 @@
   font-weight: 600;
 }
 [data-desktop] .conversation-width {
-  max-width: 850px;
-  padding: 24px 30px;
+  padding: 20px 30px;
 }
 [data-desktop] .welcome {
   padding: clamp(16px, 5vh, 64px) 0 20px;
@@ -202,7 +201,6 @@
   border-color: var(--muted);
 }
 [data-desktop] .composer textarea {
-  min-height: 64px;
   padding: 12px 20px 8px;
 }
 [data-desktop] .draft-mode {
@@ -226,9 +224,6 @@
 [data-desktop] .composer-foot {
   font-size: 0.6875rem;
   padding-top: 7px;
-}
-[data-desktop] .message {
-  margin-bottom: 28px;
 }
 [data-desktop] .message-heading {
   font-size: 0.8125rem;

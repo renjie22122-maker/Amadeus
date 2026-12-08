@@ -40,7 +40,7 @@ test('denial or missing execution evidence is not learned as an ineffective oper
     checkEventId: 2,
   };
   const store: any = {
-    list: () => [record],
+    recoveryActions: (runId: string) => (runId === record.runId ? [record] : []),
     db: {
       prepare: () => ({
         get: () => ({

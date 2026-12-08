@@ -50,3 +50,5 @@ Settings includes section navigation shared by the web and Electron clients. Con
 The conversation header reads the latest recorded context check or measured model input. Opening the inspector computes the detailed current budget. Paged timelines request approval data for the loaded event window and always include outstanding decisions. Hidden chat views suspend inspection and schedule polling and refresh on return.
 
 Local external-output schedules can enable **Submit the next batch after review**. A report must then identify an outstanding output receipt, the verified final delivery, or a specific blocker which pauses the schedule. The host also collects current command receipts. A prose-only finish receives one correction in the same run. A second missing report surfaces an error. Existing time windows, approvals, and duplicate-submission protections apply.
+
+Finalization, cancellation and integration look up direct children by parent run ID. Recovery contracts are read by run ID and personal goals by conversation.

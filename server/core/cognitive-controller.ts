@@ -88,8 +88,7 @@ export class CognitiveController {
           cognitiveFeedback: feedback,
           recoveryPolicy: recoveryPolicyFeedback(this.store, run),
           recoveryActions: this.store
-            .list<any>('recovery-action')
-            .filter((r) => r.runId === run.id)
+            .recoveryActions(run.id)
             .slice(-3)
             .map((r) => ({
               id: r.id,

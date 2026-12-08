@@ -61,7 +61,7 @@ export async function prepareRecovery(c: ToolContext, input: z.infer<typeof reco
     'RECOVERY_PRECONDITION',
     'Declared precondition paths must be fully readable.',
   );
-  const rows = c.store.list<any>('recovery-action').filter((r) => r.runId === c.run.id);
+  const rows = c.store.recoveryActions(c.run.id);
   assert(
     rows.length < 3,
     'RECOVERY_LIMIT',
@@ -177,8 +177,8 @@ export async function executeRecovery(c: ToolContext, key: string) {
     if (current.status !== priorStatus) return false;
     assert(
       !c.store
-        .list<any>('recovery-action')
-        .some((x) => x.runId === c.run.id && x.id !== key && pendingStatuses.includes(x.status)),
+        .recoveryActions(c.run.id)
+        .some((x) => x.id !== key && pendingStatuses.includes(x.status)),
       'RECOVERY_BUSY',
       'Another recovery is still executing.',
     );

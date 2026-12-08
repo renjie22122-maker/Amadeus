@@ -222,6 +222,13 @@ test('reused member answers belong to the requested run; only active descendants
       createdAt: Date.now(),
     });
   assert.deepEqual(
+    s
+      .childRuns('root')
+      .map((r) => r.id)
+      .sort(),
+    ['first', 'second'],
+  );
+  assert.deepEqual(
     s.descendantStatusCounts('root').map((r) => [r.status, r.n]),
     [
       ['completed', 2],

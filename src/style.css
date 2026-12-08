@@ -509,7 +509,7 @@ kbd {
 .conversation-width {
   max-width: 850px;
   margin: auto;
-  padding: 36px 34px 18px;
+  padding: 24px 34px 18px;
 }
 .welcome {
   text-align: center;
@@ -605,10 +605,10 @@ kbd {
   border: 0;
   background: transparent;
   border-radius: 17px;
-  padding: 19px 20px 8px;
+  padding: 12px 20px 8px;
   resize: none;
-  height: 82px;
-  min-height: 82px;
+  height: 56px;
+  min-height: 56px;
   max-height: var(--composer-input-max-height, min(320px, 40dvh));
   overflow-y: auto;
   scrollbar-gutter: stable;
@@ -703,7 +703,7 @@ kbd {
   overflow: hidden;
 }
 .message {
-  margin-bottom: 27px;
+  margin-bottom: 18px;
   scroll-margin-top: 24px;
   position: relative;
 }
@@ -711,7 +711,7 @@ kbd {
   display: flex;
   align-items: center;
   gap: 9px;
-  margin-bottom: 13px;
+  margin-bottom: 7px;
 }
 .message-heading strong {
   font-size: 1rem;
@@ -4761,17 +4761,62 @@ input.team-switch:checked::after {
   min-width: 0;
 }
 
-.settings-sections {display:flex; flex-wrap:wrap; gap:.4rem; margin-block:1rem}
-.settings-sections button {color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:.5rem;padding:.35rem .65rem}
-.markdown-pending {white-space:pre-wrap;overflow-wrap:anywhere}
-:root[data-theme='light'] .markdown .hljs {background:#f6f8fa;color:#24292f}
-:root[data-theme='light'] .markdown :is(.hljs-keyword,.hljs-selector-tag,.hljs-literal){color:#9a2443}
-:root[data-theme='light'] .markdown :is(.hljs-string,.hljs-regexp,.hljs-attr){color:#075173}
-:root[data-theme='light'] .markdown :is(.hljs-title,.hljs-built_in,.hljs-type){color:#6639a2}
-:root[data-theme='light'] .markdown :is(.hljs-comment,.hljs-quote){color:#56616b}
-:root[data-theme='light'] .markdown :is(.hljs-number,.hljs-symbol,.hljs-variable){color:#804300}
+.settings-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-block: 1rem;
+}
+.settings-sections button {
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.35rem 0.65rem;
+}
+.markdown-pending {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:root[data-theme='light'] .markdown .hljs {
+  background: #f6f8fa;
+  color: #24292f;
+}
+:root[data-theme='light'] .markdown :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal) {
+  color: #9a2443;
+}
+:root[data-theme='light'] .markdown :is(.hljs-string, .hljs-regexp, .hljs-attr) {
+  color: #075173;
+}
+:root[data-theme='light'] .markdown :is(.hljs-title, .hljs-built_in, .hljs-type) {
+  color: #6639a2;
+}
+:root[data-theme='light'] .markdown :is(.hljs-comment, .hljs-quote) {
+  color: #56616b;
+}
+:root[data-theme='light'] .markdown :is(.hljs-number, .hljs-symbol, .hljs-variable) {
+  color: #804300;
+}
 
-dialog.modal-backdrop {border:0; margin:0; width:100%; height:100%; max-width:none; max-height:none; color:var(--text); background:transparent; backdrop-filter:none}
-dialog.modal-backdrop:not([open]) {display:none}
-dialog.modal-backdrop::backdrop {background:#0007;backdrop-filter:blur(5px)}
-dialog.modal-backdrop .modal {max-height:100%;overflow:auto}
+dialog.modal-backdrop {
+  border: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  color: var(--text);
+  background: transparent;
+  backdrop-filter: none;
+}
+dialog.modal-backdrop:not([open]) {
+  display: none;
+}
+dialog.modal-backdrop::backdrop {
+  background: #0007;
+  backdrop-filter: blur(5px);
+}
+dialog.modal-backdrop .modal {
+  max-height: 100%;
+  overflow: auto;
+}

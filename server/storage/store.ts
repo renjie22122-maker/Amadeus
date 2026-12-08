@@ -61,6 +61,7 @@ export class Store {
       INSERT OR IGNORE INTO run_metadata SELECT id,COALESCE(json_extract(data,'$.conversationId'),''),COALESCE(json_extract(data,'$.createdAt'),0),json_remove(data,'$.checkpoints') FROM records WHERE kind='run';
       CREATE INDEX IF NOT EXISTS records_conversation_scope ON records(kind,CASE WHEN json_valid(data) THEN json_extract(data,'$.conversationId') END);
       CREATE INDEX IF NOT EXISTS records_memory_scope ON records(CASE WHEN json_valid(data) THEN json_extract(data,'$.scope') END,id) WHERE kind='memory';
+      CREATE INDEX IF NOT EXISTS recovery_action_run ON records(json_extract(data,'$.runId'),id) WHERE kind='recovery-action';
       CREATE INDEX IF NOT EXISTS effects_unfinished ON effects(run_id) WHERE state='started';
       CREATE INDEX IF NOT EXISTS records_pending_inputs ON records(json_extract(data,'$.createdAt')) WHERE kind='input' AND json_extract(data,'$.status')='pending';
       CREATE INDEX IF NOT EXISTS schedule_unsettled ON records(id) WHERE kind='scheduled-work' AND (json_extract(data,'$.enabled')=1 OR json_extract(data,'$.runId') IS NOT NULL);
@@ -102,6 +103,22 @@ export class Store {
           .all(conversationId)
       : this.db.prepare('SELECT data FROM run_metadata ORDER BY created_at').all();
     return (rows as { data: string }[]).map((r) => ({ ...JSON.parse(r.data), checkpoints: [] }));
+  }
+  childRuns(parent: string): Run[] {
+    return this.db
+      .prepare(
+        "SELECT data FROM run_metadata WHERE json_extract(data,'$.parentRunId')=? ORDER BY created_at,rowid",
+      )
+      .all(parent)
+      .map((row) => ({ ...JSON.parse(String(row.data)), checkpoints: [] }));
+  }
+  recoveryActions(runId: string) {
+    return this.db
+      .prepare(
+        "SELECT id,data FROM records WHERE kind='recovery-action' AND json_extract(data,'$.runId')=? ORDER BY id",
+      )
+      .all(runId)
+      .map((row) => parseStored(String(row.data), 'recovery-action', String(row.id)));
   }
   descendantStatusCounts(root: string) {
     return this.db
@@ -234,11 +251,12 @@ export class Store {
       return this.transaction(() => {
         this.runRevisions.set(value.id, this.runRevision(value.id) + 1);
         const { checkpoints, ...metadata } = value as unknown as Run;
+        const header = JSON.stringify(metadata);
         this.db
           .prepare(
             'INSERT INTO records(kind,id,data) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data',
           )
-          .run(kind, value.id, JSON.stringify(metadata));
+          .run(kind, value.id, header);
         this.db
           .prepare(
             'INSERT INTO run_checkpoints VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data WHERE data<>excluded.data',
@@ -248,12 +266,7 @@ export class Store {
           .prepare(
             'INSERT INTO run_metadata VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET conversation_id=excluded.conversation_id,created_at=excluded.created_at,data=excluded.data',
           )
-          .run(
-            value.id,
-            metadata.conversationId || '',
-            metadata.createdAt || 0,
-            JSON.stringify(metadata),
-          );
+          .run(value.id, metadata.conversationId || '', metadata.createdAt || 0, header);
         return value;
       });
     this.db

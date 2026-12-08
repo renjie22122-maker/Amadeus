@@ -40,12 +40,8 @@ export function deliveryEvidence(store: Store, run: Run) {
   const memories = new MemoryChecks(store).list(run);
   const effects = store.unknownEffects(run.conversationId);
   const recovery = store
-    .list<any>('recovery-action')
-    .filter(
-      (r) =>
-        r.runId === run.id &&
-        ['executing', 'waiting-action', 'waiting-check', 'unknown'].includes(r.status),
-    );
+    .recoveryActions(run.id)
+    .filter((r) => ['executing', 'waiting-action', 'waiting-check', 'unknown'].includes(r.status));
   const collaboration = new TeamCollaboration(store);
   const collaborationSummary = collaboration.summary(run);
   const collaborationBlockers = collaboration.blockers(run);

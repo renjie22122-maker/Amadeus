@@ -56,8 +56,7 @@ export class RunEnvironment {
             hosting:
               'Local computer and service must remain running. Paired devices share this conversation, not extra permissions.',
             goals: this.store
-              .list<any>('personal-goal')
-              .filter((g) => g.conversationId === ctx.conversation.id)
+              .forConversation<any>('personal-goal', ctx.conversation.id)
               .slice(-10)
               .map((g) => {
                 const task = this.store.maybe<any>('scheduled-work', g.scheduleId);

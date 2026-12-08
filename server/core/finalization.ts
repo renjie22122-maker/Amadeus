@@ -21,12 +21,8 @@ export async function finalizeRun(store: Store, run: Run, files: FileScope) {
   );
   assert(
     !store
-      .list<any>('recovery-action')
-      .some(
-        (r) =>
-          r.runId === run.id &&
-          ['executing', 'waiting-action', 'waiting-check', 'unknown'].includes(r.status),
-      ),
+      .recoveryActions(run.id)
+      .some((r) => ['executing', 'waiting-action', 'waiting-check', 'unknown'].includes(r.status)),
     'RECOVERY_PENDING',
     'Recovery is pending or unknown. Inspect its recorded job and continue the same contract; do not replay.',
   );

@@ -53,7 +53,7 @@ function observed(store: Store, r: any, phase: 'action' | 'check') {
   return undefined;
 }
 export function recoveryPolicyFeedback(store: Store, run: Run) {
-  const rows = store.list<any>('recovery-action').filter((r) => r.runId === run.id);
+  const rows = store.recoveryActions(run.id);
   return rows
     .filter((r) => ['productive', 'ineffective', 'regressed'].includes(r.status))
     .slice(-3)

@@ -54,14 +54,14 @@ test('draft grows, caps, shrinks and remeasures on preview, restore and width ch
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     const input = page.getByRole('textbox', { name: 'Draft' });
     const height = () => input.evaluate((el) => el.getBoundingClientRect().height);
-    await expect.poll(height).toBe(82);
+    await expect.poll(height).toBe(56);
     await input.fill('one\ntwo\nthree\nfour');
     await expect.poll(height).toBeGreaterThan(120);
     await input.fill('line\n'.repeat(60));
     await expect.poll(height).toBe(320);
     assert.ok(await input.evaluate((el) => el.scrollHeight > el.clientHeight));
     await input.fill('short');
-    await expect.poll(height).toBe(82);
+    await expect.poll(height).toBe(56);
     await page.getByRole('button', { name: 'Preview' }).click();
     await page.evaluate(() => (window as any).restore('restored\n'.repeat(8)));
     await page.getByRole('button', { name: 'Preview' }).click();
@@ -73,7 +73,7 @@ test('draft grows, caps, shrinks and remeasures on preview, restore and width ch
     await page.setViewportSize({ width: 360, height: 400 });
     await expect.poll(height).toBe(160);
     await page.evaluate(() => (window as any).restore(''));
-    await expect.poll(height).toBe(82);
+    await expect.poll(height).toBe(56);
   } finally {
     await browser.close();
   }

@@ -391,7 +391,7 @@ export class DelegationManager {
       'Only a completed direct child can be integrated.',
     );
     assert(
-      !this.store.runMetadata().some((r) => r.parentRunId === child.id && !terminal(r.status)),
+      !this.store.childRuns(child.id).some((r) => !terminal(r.status)),
       'CHILD_ACTIVE',
       'Child has active descendants.',
     );

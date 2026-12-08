@@ -15,13 +15,14 @@ export function useComposerHeight(
     const resize = () => {
       if (disposed || !input.getClientRects().length) return;
       const viewport = window.visualViewport?.height ?? window.innerHeight;
-      const max = Math.max(82, Math.min(320, Math.floor(viewport * 0.4)));
+      const style = getComputedStyle(input);
+      const min = parseFloat(style.minHeight) || 0;
+      const max = Math.max(min, Math.min(320, Math.floor(viewport * 0.4)));
       input.style.setProperty('--composer-input-max-height', `${max}px`);
       const scrollTop = input.scrollTop;
       input.style.height = '0px';
-      const style = getComputedStyle(input);
       const border = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
-      input.style.height = `${Math.min(max, Math.max(82, input.scrollHeight + border))}px`;
+      input.style.height = `${Math.min(max, Math.max(min, input.scrollHeight + border))}px`;
       input.scrollTop = scrollTop;
     };
     const schedule = () => {
