@@ -466,6 +466,26 @@ test('malformed assessment gets one format repair without weakening gates', asyn
   }
 });
 
+test('an otherwise eligible review missing its authorization citation gets one independent reassessment', async () => {
+  const f = await setup();
+  let calls = 0;
+  const review = new AutoReview(f.store, f.config, () => ({
+    complete: async () => ({
+      message: {
+        role: 'assistant',
+        content: JSON.stringify({ ...JSON.parse(approved()), evidence: ++calls === 1 ? [] : [0] }),
+      },
+      usage: { input: 2, output: 3, cached: 0, measured: true },
+    }),
+  }));
+  try {
+    const result = await review.review(f.run, { command: 'inspect' }, new AbortController().signal);
+    assert.equal(result.decision, 'allow');
+    assert.equal(calls, 2);
+  } finally {
+    f.store.close();
+  }
+});
 test('concurrent malformed reviews share one bounded repair and count usage once', async () => {
   const f = await setup();
   let calls = 0;

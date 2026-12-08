@@ -38,6 +38,36 @@ export function deliveryEvidence(store: Store, run: Run) {
         (run.id === board.id || board.tasks.some((t) => t.id === c.taskId && t.owner === run.id)),
     );
   const memories = new MemoryChecks(store).list(run);
+  const wakeReport = run.scheduledTaskId
+    ? store.maybe<{ scheduleId: string; outcome: string; externalJobIds?: string[] }>(
+        'schedule-report',
+        run.id,
+      )
+    : undefined;
+  const schedule =
+    wakeReport?.scheduleId === run.scheduledTaskId && run.scheduledTaskId
+      ? store.maybe<{
+          conversationId: string;
+          verifyExternalOutputs?: boolean;
+          externalQueuePort?: number;
+        }>('scheduled-work', run.scheduledTaskId)
+      : undefined;
+  const awaitingOutput =
+    schedule?.verifyExternalOutputs &&
+    schedule.conversationId === run.conversationId &&
+    wakeReport?.outcome === 'update' &&
+    wakeReport.externalJobIds?.some((id) => {
+      const key =
+        run.scheduledTaskId +
+        ':' +
+        (schedule.externalQueuePort ? schedule.externalQueuePort + ':' : '') +
+        id;
+      const watch = store.maybe<{ conversationId: string; state: string }>('output-watch', key);
+      return (
+        watch?.conversationId === run.conversationId &&
+        ['pending', 'ready', 'consumed'].includes(watch.state)
+      );
+    });
   const effects = store.unknownEffects(run.conversationId);
   const recovery = store
     .recoveryActions(run.id)
@@ -120,7 +150,7 @@ export function deliveryEvidence(store: Store, run: Run) {
       id: c.id,
       kind: 'memory' as const,
       state: c.status,
-      blocking: c.status === 'pending',
+      blocking: c.status === 'pending' && !awaitingOutput,
       next: 'Check applicability and current evidence; non-applicability is a model judgment.',
     })),
     ...effects.map((e) => ({
@@ -156,9 +186,11 @@ export function deliveryEvidence(store: Store, run: Run) {
     });
   const blocking = entries.filter((e) => e.blocking);
   const gaps =
+    (awaitingOutput && memories.some((c) => c.status === 'pending')) ||
     entries.some((e) =>
       ['declared-done-unverified', 'retained', 'withdrawn', 'research-limits'].includes(e.state),
-    ) || impact.some((i) => i.coverage !== 'declared-successor-checked');
+    ) ||
+    impact.some((i) => i.coverage !== 'declared-successor-checked');
   return {
     version: 1,
     collaboration: collaborationSummary,
@@ -181,7 +213,7 @@ export function deliveryEvidence(store: Store, run: Run) {
       effects: effects.map((e) => e.id),
       tasks: unfinished.map((t) => t.id),
       challenges: challenges.map((c) => c.id),
-      memories: memories.filter((c) => c.status === 'pending').map((c) => c.id),
+      memories: blocking.filter((e) => e.kind === 'memory').map((e) => e.id),
     },
   };
 }

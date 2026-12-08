@@ -76,12 +76,26 @@ export class RunEnvironment {
       .list<Skill>('skill')
       .filter((s) => s.enabled && ctx.conversation.skillIds.includes(s.id))
       .map((s) => ({ id: s.id, name: s.name, description: s.description }));
+    // Scheduling metadata can contain old diagnoses and receipts unrelated to this wake.
+    const schedule = run.scheduledTaskId
+      ? this.store.maybe<{ runId?: string; prompt: string }>('scheduled-work', run.scheduledTaskId)
+      : undefined;
     const query = [
-      ...run.checkpoints
-        .filter((m) => m.role === 'user' && !m.contextKind)
-        .slice(-2)
-        .map((m) => m.content),
-      ...pending,
+      ...(schedule?.runId === run.id
+        ? [schedule.prompt]
+        : run.checkpoints
+            .filter((m) => m.role === 'user' && !m.contextKind)
+            .slice(-2)
+            .map((m) => m.content)),
+      ...pending.filter(
+        (text, index) =>
+          !(
+            index === 0 &&
+            schedule?.runId === run.id &&
+            schedule.prompt &&
+            (text === schedule.prompt || text.startsWith(schedule.prompt + '\n'))
+          ),
+      ),
     ].join('\n');
     const recallStart = performance.now();
     const recalled = ctx.conversation.memory

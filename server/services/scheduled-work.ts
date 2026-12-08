@@ -118,6 +118,39 @@ export function validJobWake(task: Partial<ScheduledWork>) {
   );
 }
 
+export function recoverOutputReport(
+  store: Store,
+  scheduled: ScheduledWork,
+  runId: string,
+  conversationId: string,
+) {
+  // Recover only this wake's command receipts; prose cannot attest to acceptance.
+  return store.transaction(() => {
+    if (
+      !validJobWake(scheduled) ||
+      scheduled.conversationId !== conversationId ||
+      store.unknownEffects(conversationId).length
+    )
+      return false;
+    const current = registerCommandOutputs(store, scheduled, runId);
+    const ids = pendingOutputs(store, scheduled)
+      .filter((w) => current.has(w.prompt) && (w.state === 'pending' || w.state === 'ready'))
+      .map((w) => w.prompt);
+    if (!ids.length) return false;
+    store.put('schedule-report', {
+      id: runId,
+      scheduleId: scheduled.id,
+      source: 'host-command-receipts',
+      outcome: 'update',
+      externalJobIds: ids,
+      summary:
+        'Host recovered ' +
+        ids.length +
+        ' current-run queue receipt(s). Output review remains pending.',
+    });
+    return true;
+  });
+}
 export function dependenciesReady(
   store: Store,
   task: Pick<ScheduledWork, 'waitFor' | 'conversationId'>,
@@ -288,6 +321,10 @@ export class ScheduledWorkService {
               });
               continue;
             }
+            if (run.termination?.code === 'SCHEDULE_REPORT_MISSING')
+              throw Error(
+                'No structured report or recoverable receipt for this wake. Inspect the operation ledger before resuming; previously submitted work must not be replayed.',
+              );
             if (run.status !== 'completed')
               throw Error(
                 'Scheduled run ' + run.status + '; inspect its conversation before resuming.',

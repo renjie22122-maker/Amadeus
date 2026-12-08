@@ -72,6 +72,7 @@ export function registerCommandOutputs(store: Store, task: Owner, runId: string)
     rows.flatMap((row) => commandReceipts(String(row.stdout || ''), !!task.externalQueuePort)),
   );
   if (receipts.size) registerOutputs(store, task, [...receipts]);
+  return receipts;
 }
 export function pendingOutputs(store: Store, task: Owner): Watch[] {
   return (

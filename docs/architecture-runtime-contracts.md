@@ -52,3 +52,5 @@ The conversation header reads the latest recorded context check or measured mode
 Local external-output schedules can enable **Submit the next batch after review**. A report must then identify an outstanding output receipt, the verified final delivery, or a specific blocker which pauses the schedule. The host also collects current command receipts. A prose-only finish receives one correction in the same run. A second missing report surfaces an error. Existing time windows, approvals, and duplicate-submission protections apply.
 
 Finalization, cancellation and integration look up direct children by parent run ID. Recovery contracts are read by run ID and personal goals by conversation.
+
+When an output-verification wake ends in prose, the host can recover an update from its own command receipts in the same run and conversation. A watched batch can finish its handoff with recalled lessons still pending. Artifact acceptance and final delivery keep their own checks. Without a receipt or report, the runtime requests one correction and surfaces a blocker.

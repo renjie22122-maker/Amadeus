@@ -15,3 +15,5 @@ node --import tsx benchmarks/approval-eval.ts --live
 ```
 
 This incurs configured-model charges and writes local diagnostics. Running current code does not reproduce the exact historical policy unless its version is pinned. Track false allows, human rate, failures, latency and cost; do not relax guards merely to reduce prompts.
+
+A bounded low- or medium-risk assessment that claims authorization but omits a valid human-message citation gets one independent reassessment. If the evidence still does not support approval, the action stays pending for a person. Previous approvals of similar commands do not grant permission.

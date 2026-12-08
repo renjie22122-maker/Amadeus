@@ -1,3 +1,4 @@
+import { recoverOutputReport, type ScheduledWork } from '../services/scheduled-work.js';
 import { TaskBoard } from '../services/task-board.js';
 import { allocatePreviews } from './attachment-preview.js';
 import { remainingModelTime, canReconnectModel } from './model-recovery.js';
@@ -768,10 +769,7 @@ export class Runtime implements TeamPort {
         if (signal.aborted) throw abortError();
         if (!result.message.calls?.length) {
           const scheduled = run.scheduledTaskId
-            ? this.store.maybe<{ runId?: string; verifyExternalOutputs?: boolean }>(
-                'scheduled-work',
-                run.scheduledTaskId,
-              )
+            ? this.store.maybe<ScheduledWork>('scheduled-work', run.scheduledTaskId)
             : undefined;
           if (
             scheduled?.verifyExternalOutputs &&
@@ -779,20 +777,22 @@ export class Runtime implements TeamPort {
             !this.store.maybe('schedule-report', key)
           ) {
             this.streams.delete(key);
-            assert(
-              !missingScheduleReportReminded,
-              'SCHEDULE_REPORT_MISSING',
-              'The output-verification run ended twice without reporting its work. Inspect before continuing.',
-            );
-            missingScheduleReportReminded = true;
-            run.checkpoints.push(result.message, {
-              role: 'user',
-              contextKind: 'runtime-advice',
-              content:
-                'No report_scheduled_result receipt exists for this run. Inspect current work once. If the request delegates ongoing execution and review passed, take the next authorized step now. If waiting or blocked, identify the actual dependency or blocker. For monitoring-only requests report the observation. Do not repeat an existing submission or re-register prior output IDs. Then call report_scheduled_result.',
-            });
-            this.store.put('run', run);
-            continue;
+            if (!recoverOutputReport(this.store, scheduled, key, run.conversationId)) {
+              assert(
+                !missingScheduleReportReminded,
+                'SCHEDULE_REPORT_MISSING',
+                'No structured report or recoverable current-run queue receipt. Inspect the run and operation ledger before continuing.',
+              );
+              missingScheduleReportReminded = true;
+              run.checkpoints.push(result.message, {
+                role: 'user',
+                contextKind: 'runtime-advice',
+                content:
+                  'No report_scheduled_result receipt exists for this run. Inspect current work once. If the request delegates ongoing execution and review passed, take the next authorized step now. If waiting or blocked, identify the actual dependency or blocker. For monitoring-only requests report the observation. Do not repeat an existing submission or re-register prior output IDs. Then call report_scheduled_result.',
+              });
+              this.store.put('run', run);
+              continue;
+            }
           }
           const contract = this.store.maybe<ResponseContract>('response-contract', run.id);
           const issues = contract ? checkResponse(result.message.content, contract) : [];

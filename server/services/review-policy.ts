@@ -110,7 +110,13 @@ export function decideAssessment(value: unknown, messageIds: number[]) {
     replan: canRepair ? assessment.remediation || fallback : undefined,
 
     decision: allow ? 'allow' : 'ask',
-    reason: allow ? assessment.reason : 'Human review required: ' + assessment.reason,
+    reason: allow
+      ? assessment.reason
+      : 'Human review required: ' +
+        (!validEvidence && ['explicit', 'implicit'].includes(assessment.authorization)
+          ? 'No valid supporting human-message citation. '
+          : '') +
+        assessment.reason,
   };
 }
 
@@ -131,7 +137,7 @@ export function boundedReview<T>(work: Promise<T>, signal: AbortSignal): Promise
 export const REVIEW_PROMPT = `You are an independent action authorization assessor, not the executing agent.
 Return only JSON with exactly these fields:
 risk: low|medium|high|critical|unknown; authorization: explicit|implicit|none|unknown;
-evidence: array of humanMessages ids; bounded: boolean; effectsKnown: boolean;
+evidence: array of integer humanMessages IDs (JSON numbers only, no quotes, objects or explanations); bounded: boolean; effectsKnown: boolean;
 sensitiveData: boolean; securityChange: boolean; reason: concise explanation in the user's language.
 Optional recovery: {kind: reversible|recoverable|irreversible|unknown, evidence: observed recovery mechanism and its source, boundedImpact: actual targets and consequences}.
 For high risk, explicit authorization must cover the actual consequences and target. Recovery must be supported by supplied host observations or inspected source (for example a verified backup, isolated disposable output or verified rollback), never merely a promise to undo. Explain remaining external effects: publishing, messaging, data disclosure and irreversible deletion are not undone merely by reverting a file. Missing observations mean unknown recovery. A high label alone does not require human intervention when exact authorization, bounded known effects and evidenced recovery are all established. Sensitive export, security changes, critical risk and explicit human-only rules remain restricted.

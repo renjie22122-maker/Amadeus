@@ -349,9 +349,12 @@ export function installScheduledTools(registry: ToolRegistry) {
           );
         });
       }
+      let receiptIds = a.externalJobIds;
       if (task.continueBatches) {
         registerCommandOutputs(c.store, task, c.run.id);
         const outstanding = pendingOutputs(c.store, task);
+        if (!receiptIds?.length && outstanding.length)
+          receiptIds = outstanding.map((w) => w.prompt);
         assert(
           a.outcome !== 'complete' || (!outstanding.length && !a.blocker),
           'OUTPUT_PENDING',
@@ -363,7 +366,14 @@ export function installScheduledTools(registry: ToolRegistry) {
           'This schedule delegates further batches. If review passed and work remains, submit the next authorized batch now and register its receipt, or report the concrete blocker.',
         );
       }
-      return text(c.store.put('schedule-report', { id: c.run.id, scheduleId: task.id, ...a }));
+      return text(
+        c.store.put('schedule-report', {
+          id: c.run.id,
+          scheduleId: task.id,
+          ...a,
+          externalJobIds: receiptIds,
+        }),
+      );
     },
   });
 }

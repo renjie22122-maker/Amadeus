@@ -1,3 +1,4 @@
+import { deliveryEvidence } from '../server/services/delivery-evidence.js';
 import { finalizeRun } from '../server/core/finalization.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -39,6 +40,22 @@ test('experience obligations stay pending, scoped and revision-bound; applicabil
     assert.equal(service.list(run)[0].status, 'pending');
     service.register(run, [memory]);
     assert.equal(service.list(run).length, 1);
+    const wake = { ...run, scheduledTaskId: 'sched' };
+    store.put('scheduled-work', { id: 'sched', conversationId: 'c', verifyExternalOutputs: true });
+    const progress = {
+      id: 'r',
+      scheduleId: 'sched',
+      outcome: 'update',
+      externalJobIds: ['receipt'],
+    };
+    store.put('schedule-report', progress);
+    assert.equal(deliveryEvidence(store, wake).blockers.memories.length, 1);
+    store.put('output-watch', { id: 'sched:receipt', conversationId: 'c', state: 'pending' });
+    assert.equal(deliveryEvidence(store, wake).verdict, 'yellow');
+    assert.equal(deliveryEvidence(store, wake).blockers.memories.length, 0);
+    assert.equal(service.list(wake)[0].status, 'pending');
+    store.put('schedule-report', { ...progress, outcome: 'complete' });
+    assert.equal(deliveryEvidence(store, wake).blockers.memories.length, 1);
     await assert.rejects(finalizeRun(store, run, files), /experience checks remain pending/);
     await assert.rejects(
       service.resolve(run, files, service.list(run)[0].id, 'checked', 'history passed', 'missing'),

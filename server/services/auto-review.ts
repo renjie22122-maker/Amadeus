@@ -245,12 +245,28 @@ export class AutoReview {
             JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, '')),
             messages.map((message) => message.id),
           );
-        let parsed;
+        let parsed: ReturnType<typeof decideAssessment>;
         try {
           parsed = parse(result.message.content);
+          const a = parsed.assessment;
+          if (
+            messages.length &&
+            parsed.decision === 'ask' &&
+            !a.clarification &&
+            !a.remediation &&
+            ['low', 'medium'].includes(a.risk) &&
+            ['explicit', 'implicit'].includes(a.authorization) &&
+            a.effectsKnown &&
+            a.bounded &&
+            !a.securityChange &&
+            !a.sensitiveData &&
+            (!a.evidence.length || a.evidence.some((id) => !messages.some((m) => m.id === id)))
+          ) {
+            throw Error('Missing authorization citation');
+          }
         } catch (error) {
           record.validationIssue = reviewValidationIssue(error);
-          // Repair invalid formatting once; never retry a valid negative assessment.
+          // Repair malformed output or a missing authorization citation once.
           record.formatRepairAttempts = 1;
           const repairFlight = this.flights.get(
             signal,
@@ -277,6 +293,7 @@ export class AutoReview {
                             '\nYour previous response did not validate. Return only the exact JSON assessment schema with enum strings and numeric humanMessages IDs. Do not return decision/allow fields. Reassess the same evidence; uncertainty must remain uncertainty.' +
                             '\nValidation issues (no source content): ' +
                             JSON.stringify(record.validationIssue) +
+                            '\nIf you assess explicit or implicit authority, cite the supporting humanMessages numeric IDs. If none actually supports the action, return none or unknown. Never invent a citation.' +
                             '\nRequired JSON Schema: ' +
                             REVIEW_RESPONSE_SCHEMA,
                         },

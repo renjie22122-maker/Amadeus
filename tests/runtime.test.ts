@@ -127,6 +127,50 @@ test('verified schedule gets one same-run chance to advance and report after a p
     f.store.close();
   }
 });
+test('scheduled host recovers only a current submission, independently of final prose', async () => {
+  const id = '12345678-1234-1234-1234-123456789abc';
+  for (const source of ['current', 'previous']) {
+    const f = await setup({ complete: async () => result('All done.') });
+    try {
+      f.store.put('scheduled-work', {
+        id: 'schedule',
+        conversationId: 'chat',
+        runId: 'wake',
+        intervalMs: 60000,
+        maxRuns: 3,
+        verifyExternalOutputs: true,
+        continueBatches: true,
+      });
+      f.store.put('command-job', {
+        id: 'job',
+        conversationId: 'chat',
+        runId: source === 'current' ? 'wake' : 'old',
+        stdout: 'prompt_id ' + id,
+        status: 'completed',
+      });
+      f.runtime.start('chat', 'Continue', 0, {
+        runId: 'wake',
+        scheduledTrigger: { id: 'schedule', name: 'fixture' },
+      });
+      await until(() =>
+        ['completed', 'interrupted', 'failed'].includes(f.store.runHeader('wake').status),
+      );
+      const report = f.store.maybe<any>('schedule-report', 'wake');
+      if (source === 'current') {
+        assert.equal(f.store.runHeader('wake').status, 'completed');
+        assert.equal(report.source, 'host-command-receipts');
+        assert.equal(report.outcome, 'update');
+        assert.deepEqual(report.externalJobIds, [id]);
+      } else {
+        assert.equal(report, undefined);
+        assert.equal(f.store.runHeader('wake').termination?.code, 'SCHEDULE_REPORT_MISSING');
+      }
+    } finally {
+      await f.runtime.shutdown();
+      f.store.close();
+    }
+  }
+});
 test('idle event streams and speculative TCP connections do not hold service shutdown open', async () => {
   const f = await setup({ complete: async () => result('unused') });
   const { app } = await createApp({ directory: f.dir, runtime: f.runtime });
