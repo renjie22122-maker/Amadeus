@@ -133,14 +133,16 @@ test('idle event streams and speculative TCP connections do not hold service shu
   const url = await app.listen({ host: '127.0.0.1', port: 0 });
   const controller = new AbortController();
   const { connect } = await import('node:net');
-  const { once } = await import('node:events');
   const idle = connect(Number(new URL(url).port), '127.0.0.1');
   const guard = setTimeout(() => {
     controller.abort();
     idle.destroy();
   }, 10000);
   try {
-    await once(idle, 'connect');
+    await new Promise<void>((resolve, reject) => {
+      idle.once('connect', resolve);
+      idle.once('error', reject);
+    });
     const boot = await fetch(url + '/api/bootstrap');
     const cookie = boot.headers.get('set-cookie')!.split(';')[0];
     await boot.text();
