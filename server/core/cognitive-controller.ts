@@ -101,7 +101,7 @@ export class CognitiveController {
               checkJobId: r.checkJobId,
               resolved: false,
             })),
-          deliveryEvidence: deliveryEvidence(this.store, run),
+          deliveryEvidence: deliveryEvidence(this.store, run, 'progress'),
           memoryChecks,
           securityReview: automaticSecurityReview(new TaskBoard(this.store).get(run).tasks),
           challenges: new TaskChallenges(this.store)

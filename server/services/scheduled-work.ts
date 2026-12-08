@@ -55,6 +55,7 @@ export const scheduleFields = z.object({
   notifications: z.enum(['all', 'meaningful', 'failures', 'off']).optional(),
 });
 export interface ScheduledWork {
+  idleRecoveryFrom?: string;
   planRecoveryFrom?: string;
   planSourceRunId?: string;
   personalGoalId?: string;
@@ -321,6 +322,39 @@ export class ScheduledWorkService {
               });
               continue;
             }
+            // Only retry a bookkeeping-only wake. A submitted or unknown action needs reconciliation.
+            const idleFailure =
+              run.termination?.code === 'SCHEDULE_REPORT_MISSING' ||
+              (run.status === 'interrupted' && run.termination?.code === 'SERVICE_RESTARTED');
+            if (
+              idleFailure &&
+              task.enabled &&
+              task.continueBatches &&
+              task.intervalMs &&
+              validJobWake(task) &&
+              !task.idleRecoveryFrom &&
+              run.scheduledTaskId === task.id &&
+              run.conversationId === task.conversationId &&
+              !this.store.unknownEffects(task.conversationId).length &&
+              !this.store.db.prepare('SELECT 1 FROM effects WHERE run_id=? LIMIT 1').get(run.id) &&
+              !this.store.db
+                .prepare(
+                  "SELECT 1 FROM events WHERE run_id=? AND type='tool.started' AND coalesce(json_extract(data,'$.name'),'') NOT IN ('resolve_memory_check','report_scheduled_result') LIMIT 1",
+                )
+                .get(run.id)
+            ) {
+              this.store.put('scheduled-work', {
+                ...task,
+                runId: undefined,
+                runConversationId: undefined,
+                startedAt: undefined,
+                lastRunId: run.id,
+                idleRecoveryFrom: run.id,
+                status: 'waiting',
+                dueAt: Math.max(task.dueAt, now) + task.intervalMs,
+              });
+              continue;
+            }
             if (run.termination?.code === 'SCHEDULE_REPORT_MISSING')
               throw Error(
                 'No structured report or recoverable receipt for this wake. Inspect the operation ledger before resuming; previously submitted work must not be replayed.',
@@ -347,6 +381,7 @@ export class ScheduledWorkService {
               ...task,
               lastRunId: run.id,
               watchedJobIds,
+              idleRecoveryFrom: undefined,
               planRecoveryFrom: undefined,
               runId: undefined,
               runConversationId: undefined,
@@ -480,7 +515,7 @@ export class ScheduledWorkService {
           dispatchCount: (task.dispatchCount || 0) + (task.runId ? 0 : 1),
           outputReceipt: outputsReady
             ? outputs.map((w) => ({ prompt: w.prompt, files: w.files || [] }))
-            : task.runId
+            : task.runId || task.idleRecoveryFrom
               ? task.outputReceipt
               : undefined,
           watchedJobIds: batchSettled ? undefined : task.watchedJobIds,
@@ -574,6 +609,9 @@ export class ScheduledWorkService {
               : '') +
             (task.continueBatches
               ? '\n[Batch execution] Review once, then launch the next authorized batch during this wake and report its outstanding receipt. When genuinely blocked, report blocker with a specific reason for attention. Use complete only after the requested deliverable is verified.'
+              : '') +
+            (task.idleRecoveryFrom
+              ? '\n[Recovery] The previous wake performed no external action. Resume from the verified output and operation ledger. Run the next authorized operation or report the specific blocker. Historical memory bookkeeping alone cannot advance this batch.'
               : '') +
             scheduledPlanContext(this.store, task, chatId) +
             goalContinuation(this.store, task.personalGoalId) +

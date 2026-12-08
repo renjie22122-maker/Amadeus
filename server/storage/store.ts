@@ -468,7 +468,13 @@ export class Store {
     const run = this.runHeader(runId);
     checkTransition(run.status, status);
     const { checkpoints: _checkpoints, ...metadata } = run;
-    const next = JSON.stringify({ ...metadata, status, error, updatedAt: Date.now() });
+    const next = JSON.stringify({
+      ...metadata,
+      status,
+      error,
+      termination: { code: 'SERVICE_RESTARTED', category: 'execution', recoverable: true },
+      updatedAt: Date.now(),
+    });
     this.db.prepare("UPDATE records SET data=? WHERE kind='run' AND id=?").run(next, runId);
     this.db.prepare('UPDATE run_metadata SET data=? WHERE id=?').run(next, runId);
     this.runRevisions.set(runId, this.runRevision(runId) + 1);

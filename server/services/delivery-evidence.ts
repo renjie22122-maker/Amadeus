@@ -15,7 +15,11 @@ export interface EvidenceItem {
   next: string;
 }
 /** One read-only projection over existing authorities, not another writable ledger. */
-export function deliveryEvidence(store: Store, run: Run) {
+export function deliveryEvidence(
+  store: Store,
+  run: Run,
+  phase: 'delivery' | 'progress' = 'delivery',
+) {
   const board = new TaskBoard(store).get(run),
     team = new Teams(store).get(run);
   const tasks = board.tasks.filter((t) => (run.id === board.id && !team) || t.owner === run.id);
@@ -45,9 +49,11 @@ export function deliveryEvidence(store: Store, run: Run) {
       )
     : undefined;
   const schedule =
-    wakeReport?.scheduleId === run.scheduledTaskId && run.scheduledTaskId
+    run.scheduledTaskId && (phase === 'progress' || wakeReport?.scheduleId === run.scheduledTaskId)
       ? store.maybe<{
           conversationId: string;
+          runId?: string;
+          continueBatches?: boolean;
           verifyExternalOutputs?: boolean;
           externalQueuePort?: number;
         }>('scheduled-work', run.scheduledTaskId)
@@ -68,6 +74,13 @@ export function deliveryEvidence(store: Store, run: Run) {
         ['pending', 'ready', 'consumed'].includes(watch.state)
       );
     });
+  const deferredExperience =
+    awaitingOutput ||
+    (phase === 'progress' &&
+      schedule?.continueBatches &&
+      schedule.runId === run.id &&
+      schedule.conversationId === run.conversationId &&
+      !wakeReport);
   const effects = store.unknownEffects(run.conversationId);
   const recovery = store
     .recoveryActions(run.id)
@@ -150,7 +163,7 @@ export function deliveryEvidence(store: Store, run: Run) {
       id: c.id,
       kind: 'memory' as const,
       state: c.status,
-      blocking: c.status === 'pending' && !awaitingOutput,
+      blocking: c.status === 'pending' && !deferredExperience,
       next: 'Check applicability and current evidence; non-applicability is a model judgment.',
     })),
     ...effects.map((e) => ({
@@ -186,7 +199,7 @@ export function deliveryEvidence(store: Store, run: Run) {
     });
   const blocking = entries.filter((e) => e.blocking);
   const gaps =
-    (awaitingOutput && memories.some((c) => c.status === 'pending')) ||
+    (deferredExperience && memories.some((c) => c.status === 'pending')) ||
     entries.some((e) =>
       ['declared-done-unverified', 'retained', 'withdrawn', 'research-limits'].includes(e.state),
     ) ||

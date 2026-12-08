@@ -78,7 +78,10 @@ export class RunEnvironment {
       .map((s) => ({ id: s.id, name: s.name, description: s.description }));
     // Scheduling metadata can contain old diagnoses and receipts unrelated to this wake.
     const schedule = run.scheduledTaskId
-      ? this.store.maybe<{ runId?: string; prompt: string }>('scheduled-work', run.scheduledTaskId)
+      ? this.store.maybe<{ runId?: string; prompt: string; continueBatches?: boolean }>(
+          'scheduled-work',
+          run.scheduledTaskId,
+        )
       : undefined;
     const query = [
       ...(schedule?.runId === run.id
@@ -144,16 +147,22 @@ export class RunEnvironment {
         clock: runtimeClock(this.store, run),
         project: ctx.conversation.projectId,
         planningPolicy: planningPolicy(this.store, run),
-        memoryChecks,
+        memoryChecks:
+          schedule?.continueBatches && schedule.runId === run.id
+            ? memoryChecks.filter((check) => check.status !== 'pending')
+            : memoryChecks,
         historyTopics: ctx.conversation.memory
           ? historyOverview(this.store, ctx.conversation.id, query, 4)
           : [],
         historyGuidance: ctx.conversation.memory
           ? 'For references to earlier conversations, discover search_conversation_history, then read_history_summary and read_history_source as needed. Topics are navigation aids, not facts or permissions. Empty search is not evidence of absence. Local ordinary/project domains and each external chat remain separate.'
           : undefined,
-        memoryCheckGuidance: memoryChecks.length
-          ? 'Recalled experience is a historical lesson, not current verification. For applicable pending checks add a verify task containing conditions, counterexample, invariant and regression path. Discover resolve_memory_check to bind current evidence or record why not applicable; never promote confidence merely from recall frequency.'
-          : undefined,
+        memoryCheckGuidance:
+          schedule?.continueBatches && schedule.runId === run.id
+            ? 'Use relevant experience while doing the work. Pending historical checks need resolution at final delivery; they do not prevent starting or reporting the next authorized batch. Do not spend a progress wake marking unrelated lessons not applicable.'
+            : memoryChecks.length
+              ? 'Recalled experience is a historical lesson, not current verification. For applicable pending checks add a verify task containing conditions, counterexample, invariant and regression path. Discover resolve_memory_check to bind current evidence or record why not applicable; never promote confidence merely from recall frequency.'
+              : undefined,
         memoryPolicy: ctx.conversation.memory
           ? {
               enabled: ctx.conversation.memory,

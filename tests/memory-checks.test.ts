@@ -48,6 +48,15 @@ test('experience obligations stay pending, scoped and revision-bound; applicabil
       outcome: 'update',
       externalJobIds: ['receipt'],
     };
+    store.put('scheduled-work', {
+      id: 'sched',
+      runId: 'r',
+      conversationId: 'c',
+      continueBatches: true,
+      verifyExternalOutputs: true,
+    });
+    assert.equal(deliveryEvidence(store, wake, 'progress').blockers.memories.length, 0);
+    assert.equal(deliveryEvidence(store, wake).blockers.memories.length, 1);
     store.put('schedule-report', progress);
     assert.equal(deliveryEvidence(store, wake).blockers.memories.length, 1);
     store.put('output-watch', { id: 'sched:receipt', conversationId: 'c', state: 'pending' });

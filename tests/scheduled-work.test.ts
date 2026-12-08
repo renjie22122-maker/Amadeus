@@ -647,3 +647,33 @@ test('scheduling reconciles only a documented pre-write guard from legacy runs',
   );
   assert.equal(f.calls.length, 0);
 });
+
+test('idle batch failure retains its output and retries once on the authorized cadence', (t) => {
+  const f = fixture(t);
+  f.save({ verifyExternalOutputs: true, continueBatches: true, intervalMs: 60000, maxRuns: 5 });
+  f.scheduler.tick(1);
+  const rid = f.calls[0].runId;
+  const task = f.store.get<any>('scheduled-work', 's');
+  f.store.put('scheduled-work', {
+    ...task,
+    outputReceipt: [{ prompt: 'prior', files: ['output.png'] }],
+  });
+  const fail = (id: string) =>
+    f.store.put('run', {
+      id,
+      conversationId: 'c',
+      scheduledTaskId: 's',
+      status: 'failed',
+      termination: { code: 'SCHEDULE_REPORT_MISSING' },
+    });
+  fail(rid);
+  f.scheduler.tick(2);
+  f.scheduler.tick(60001);
+  assert.equal(f.calls.length, 1);
+  f.scheduler.tick(60002);
+  assert.equal(f.calls.length, 2);
+  assert.match(f.calls[1].prompt, /output.png/);
+  fail(f.calls[1].runId);
+  f.scheduler.tick(60003);
+  assert.equal(f.store.get<any>('scheduled-work', 's').status, 'needs_attention');
+});
