@@ -127,6 +127,35 @@ test('verified schedule gets one same-run chance to advance and report after a p
     f.store.close();
   }
 });
+test('idle event-stream clients do not hold service shutdown open', async () => {
+  const f = await setup({ complete: async () => result('unused') });
+  const { app } = await createApp({ directory: f.dir, runtime: f.runtime });
+  const url = await app.listen({ host: '127.0.0.1', port: 0 });
+  const controller = new AbortController();
+  const guard = setTimeout(() => controller.abort(), 10000);
+  try {
+    const boot = await fetch(url + '/api/bootstrap');
+    const cookie = boot.headers.get('set-cookie')!.split(';')[0];
+    await boot.text();
+    const res = await fetch(url + '/api/events', {
+      headers: { cookie },
+      signal: controller.signal,
+    });
+    assert.equal(res.status, 200);
+    const reader = res.body!.getReader();
+    await reader.read();
+    await app.close();
+    assert.equal(
+      controller.signal.aborted,
+      false,
+      'service should close with the client still subscribed',
+    );
+  } finally {
+    clearTimeout(guard);
+    controller.abort();
+    await app.close();
+  }
+});
 test('MCP background call permits independent reasoning and finalization waits for the original receipt', async () => {
   let calls = 0,
     executions = 0,

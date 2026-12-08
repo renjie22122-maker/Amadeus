@@ -184,12 +184,14 @@ export async function createApp(options: { directory: string; dist?: string; run
   tokenActivityRoutes(app, store.path);
   runtime.media.start();
   const build = buildIdentity();
+  const eventStreams = new Set<import('node:http').ServerResponse>();
   let serving = false;
   app.addHook('onReady', async () => {
     serving = true;
   });
   app.addHook('preClose', async () => {
     serving = false;
+    for (const stream of eventStreams) stream.destroy();
   });
   app.get('/api/health', async (_req, reply) => {
     let ready = false;
@@ -1372,7 +1374,10 @@ export async function createApp(options: { directory: string; dist?: string; run
     return { text: result.message.content, usage: result.usage, model: profile.model };
   });
   app.get('/api/events', async (req, reply) => {
+    if (!serving) return reply.code(503).send();
     reply.hijack();
+    eventStreams.add(reply.raw);
+    reply.raw.once('close', () => eventStreams.delete(reply.raw));
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
