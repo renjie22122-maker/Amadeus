@@ -185,12 +185,27 @@ export async function createApp(options: { directory: string; dist?: string; run
   runtime.media.start();
   const build = buildIdentity();
   const eventStreams = new Set<import('node:http').ServerResponse>();
+  // Chromium can open a TCP connection without sending any HTTP request. Node's
+  // closeIdleConnections handles keep-alive after a response, not these sockets.
+  const preconnected = new Set<import('node:net').Socket>();
+  let draining = false;
+  app.server.on('connection', (socket) => {
+    if (draining) {
+      socket.destroy();
+      return;
+    }
+    preconnected.add(socket);
+    socket.once('close', () => preconnected.delete(socket));
+  });
+  app.server.prependListener('request', (req) => preconnected.delete(req.socket));
   let serving = false;
   app.addHook('onReady', async () => {
     serving = true;
   });
   app.addHook('preClose', async () => {
     serving = false;
+    draining = true;
+    for (const socket of preconnected) socket.destroy();
     for (const stream of eventStreams) stream.destroy();
   });
   app.get('/api/health', async (_req, reply) => {

@@ -127,13 +127,20 @@ test('verified schedule gets one same-run chance to advance and report after a p
     f.store.close();
   }
 });
-test('idle event-stream clients do not hold service shutdown open', async () => {
+test('idle event streams and speculative TCP connections do not hold service shutdown open', async () => {
   const f = await setup({ complete: async () => result('unused') });
   const { app } = await createApp({ directory: f.dir, runtime: f.runtime });
   const url = await app.listen({ host: '127.0.0.1', port: 0 });
   const controller = new AbortController();
-  const guard = setTimeout(() => controller.abort(), 10000);
+  const { connect } = await import('node:net');
+  const { once } = await import('node:events');
+  const idle = connect(Number(new URL(url).port), '127.0.0.1');
+  const guard = setTimeout(() => {
+    controller.abort();
+    idle.destroy();
+  }, 10000);
   try {
+    await once(idle, 'connect');
     const boot = await fetch(url + '/api/bootstrap');
     const cookie = boot.headers.get('set-cookie')!.split(';')[0];
     await boot.text();
@@ -152,6 +159,7 @@ test('idle event-stream clients do not hold service shutdown open', async () => 
     );
   } finally {
     clearTimeout(guard);
+    idle.destroy();
     controller.abort();
     await app.close();
   }
