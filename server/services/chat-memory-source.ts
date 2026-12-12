@@ -1,4 +1,5 @@
 import { chatSenderAllowed } from './chat-access.js';
+import { humanInput } from './message-source.js';
 import { createHash } from 'node:crypto';
 import type { Store } from '../storage/store.js';
 import type { Conversation } from '../../shared/types.js';
@@ -36,7 +37,7 @@ export function chatMemorySources(store: Store, conversationId: string): MemoryS
     .flatMap((e) => {
       const o = origins.get(e.runId);
       if (
-        e.data.scheduledTrigger ||
+        !humanInput(e) ||
         !o?.senderId ||
         o.sourceEventIds?.length ||
         !Array.isArray(o.memoryMessages)
@@ -79,7 +80,7 @@ export function chatMemorySource(
       sender: String(e.data.senderId),
       peerType: e.data.peerType,
     };
-  if (e.type !== 'user.message' || e.data.scheduledTrigger || !e.runId) return;
+  if (!humanInput(e) || !e.runId) return;
   const origin = store
     .eventsForRun(e.runId, ['chat.origin'])
     .filter(

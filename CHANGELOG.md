@@ -4,6 +4,16 @@
 
 Entries below describe repository changes, not a semantic-version release series. Historical test counts belong to their recorded runs.
 
+## 2026-12-12 — Task execution, editing and recovery
+
+- The main window and desktop Dot send explicit attachment selections and reuse request IDs after uncertain delivery. Recovery, internal collaboration and scheduled triggers carry separate origins. Forks copy accepted text history. Reattach any required files in the new conversation.
+- Execution and permissions now includes shared task tree limits for requests, tokens, estimated cost and elapsed time, plus per-endpoint concurrency. Zero disables a limit. Actual usage may exceed reservations. See the [runtime report](docs/RUNTIME-REPORT.md).
+- File verification records evidence per task. Conversation deletion commits logical changes before removing files and retries incomplete cleanup at startup. Update the Android companion and its service together to reconcile paired delivery receipts.
+- Settings are grouped by function. Browser saves send changed fields and retain drafts on version conflicts. The workbench asks before leaving unsaved edits.
+- On startup SQLite adds an index for active runs and retains the existing data format. Stop older processes and back up the data directory before upgrading. Previous local copies and personal skills remain in place for separate archival after verification.
+
+On Node 24, run `pnpm check`, `pnpm test`, `pnpm build` and `node scripts/smoke-server.mjs`. On Windows with Edge, run `pnpm test:ui` and `pnpm test:desktop`. Run `tests/windows-writing.ps1` separately because other foreground windows can interfere with the fixture.
+
 ## 2026-11-06 — Configurable group participation
 
 Group connections can independently configure decision budgets (including unlimited), cooldowns and participation style. Silence remains valid at every level; existing debounce, deduplication and authority boundaries remain.

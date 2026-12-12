@@ -1,7 +1,8 @@
+import { uiStyles } from './ui-styles.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { chromium, expect } from '@playwright/test';
 import { pastedTextFilename } from '../src/composer-paste';
 const require = createRequire(import.meta.url);
@@ -26,6 +27,7 @@ test('draft grows, caps, shrinks and remeasures on preview, restore and width ch
       ...(existsSync(edge) ? { executablePath: edge } : {}),
     });
   } catch (e) {
+    if (process.env.AMADEUS_REQUIRE_BROWSER === '1') throw e;
     t.skip('Browser unavailable: ' + e);
     return;
   }
@@ -50,7 +52,7 @@ test('draft grows, caps, shrinks and remeasures on preview, restore and width ch
     });
     const page = await browser.newPage({ viewport: { width: 800, height: 800 } });
     await page.setContent('<div id="root" style="width:100%"></div>');
-    await page.addStyleTag({ content: readFileSync('src/style.css', 'utf8') });
+    await page.addStyleTag({ content: uiStyles() });
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     const input = page.getByRole('textbox', { name: 'Draft' });
     const height = () => input.evaluate((el) => el.getBoundingClientRect().height);

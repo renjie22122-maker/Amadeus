@@ -1,0 +1,141 @@
+/* Main navigation shares the sidebar scroll area; the original six footer tools stay fixed. */
+.workspace-navigation {
+  margin: 2px 0 20px;
+}
+.workspace-navigation summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  padding: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  list-style: none;
+}
+.workspace-navigation summary::-webkit-details-marker {
+  display: none;
+}
+.workspace-navigation .workspace-chevron {
+  margin-left: auto;
+  transition: transform 0.15s;
+}
+.workspace-navigation[open] .workspace-chevron {
+  transform: rotate(90deg);
+}
+.workspace-navigation button {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 10px 12px;
+  margin: 2px 0;
+  border-radius: 8px;
+  font-size: 14px;
+  text-align: start;
+  color: var(--text);
+}
+.workspace-navigation button svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.workspace-navigation button:hover,
+.workspace-navigation button.selected {
+  background: var(--hover);
+}
+.workspace-navigation button.selected svg {
+  color: var(--accent);
+}
+.workspace-hub {
+  max-width: 1060px;
+  margin: 0 auto;
+  padding: 24px;
+}
+.workspace-hub > p {
+  color: var(--muted);
+}
+.workspace-hub .panel button {
+  margin: 4px;
+}
+.workspace-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 14px;
+  margin: 20px 0;
+}
+.workspace-grid > button {
+  text-align: start;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.workspace-grid > button span {
+  color: var(--muted);
+  font-weight: normal;
+}
+.personal-agent fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.settings-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-block: 1rem;
+}
+.settings-sections button {
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.35rem 0.65rem;
+}
+.markdown-pending {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:root[data-theme='light'] .markdown .hljs {
+  background: #f6f8fa;
+  color: #24292f;
+}
+:root[data-theme='light'] .markdown :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal) {
+  color: #9a2443;
+}
+:root[data-theme='light'] .markdown :is(.hljs-string, .hljs-regexp, .hljs-attr) {
+  color: #075173;
+}
+:root[data-theme='light'] .markdown :is(.hljs-title, .hljs-built_in, .hljs-type) {
+  color: #6639a2;
+}
+:root[data-theme='light'] .markdown :is(.hljs-comment, .hljs-quote) {
+  color: #56616b;
+}
+:root[data-theme='light'] .markdown :is(.hljs-number, .hljs-symbol, .hljs-variable) {
+  color: #804300;
+}
+
+dialog.modal-backdrop {
+  border: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  color: var(--text);
+  background: transparent;
+  backdrop-filter: none;
+}
+dialog.modal-backdrop:not([open]) {
+  display: none;
+}
+dialog.modal-backdrop::backdrop {
+  background: #0007;
+  backdrop-filter: blur(5px);
+}
+dialog.modal-backdrop .modal {
+  max-height: 100%;
+  overflow: auto;
+}

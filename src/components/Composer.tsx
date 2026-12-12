@@ -3,14 +3,15 @@ import { ModelControl } from './ModelControl';
 import { AttachmentPreview } from './AttachmentPreview';
 import { useState, useRef, useEffect } from 'react';
 import { DraftPreview } from './DraftPreview';
-import { shouldAttachPaste, hasMarkdown, insertPaste, pastedTextFilename } from '../composer-paste';
+import { shouldAttachPaste, hasMarkdown, insertPaste } from '../composer-paste';
 import { TaskProgress } from './TaskProgress';
 import { SecurityControl } from './SecurityControl';
 import { VoiceInput } from './VoiceInput';
 import { TeamAutomationControls } from './TeamAutomationControls';
 import { DelegationControl } from './DelegationControl';
 import { ReasoningSlider } from './ReasoningSlider';
-import { ArrowDown, ArrowUp, LoaderCircle, Plus, Square, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, LoaderCircle, Plus, SlidersHorizontal, Square, X } from 'lucide-react';
+import type { PendingMessage } from '../message-submission';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import type { Conversation, Project, PublicProfile } from '../../shared/types';
 import { api } from '../api';
@@ -42,6 +43,19 @@ interface ComposerProps {
   stick: RefObject<boolean>;
   bottom: RefObject<HTMLDivElement | null>;
   sending: boolean;
+  ready: boolean;
+  openVoice: () => Promise<void>;
+  startVoice: boolean;
+  voiceStarted: () => void;
+  uploading: boolean;
+  pending: PendingMessage | null;
+  retrySend: () => void;
+  dismissPending: () => void;
+  attachmentIssue?: { message: string; needsRefresh: boolean };
+  resolveAttachmentIssue: () => void;
+  pasteFailure?: { text: string; error: string };
+  attachText: (text: string) => Promise<void>;
+  restorePaste: () => void;
 }
 export function Composer({
   ensureConversation,
@@ -68,13 +82,26 @@ export function Composer({
   t,
   stick,
   bottom,
+  attachmentIssue,
+  resolveAttachmentIssue,
   sending,
+  ready,
+  startVoice,
+  openVoice,
+  voiceStarted,
+  uploading,
+  pending,
+  retrySend,
+  dismissPending,
+  pasteFailure,
+  attachText,
+  restorePaste,
 }: ComposerProps) {
   const modelBusy = useRef(false);
   const [modelSaving, setModelSaving] = useState(false);
   const [preview, setPreview] = useState(false);
   useComposerHeight(draftRef, draft, preview);
-  const [pasting, setPasting] = useState(false);
+  const [more, setMore] = useState(false);
   useEffect(() => {
     if (!draft) setPreview(false);
   }, [draft]);
@@ -93,7 +120,8 @@ export function Composer({
     !sending &&
     !preview &&
     !composing &&
-    !pasting &&
+    !uploading &&
+    !pending &&
     run?.status === 'completed';
   const visibleCandidate =
     suggestEnabled && eligible && candidate?.key === suggestionKey ? candidate.text : '';
@@ -121,27 +149,15 @@ export function Composer({
       controller.abort();
     };
   }, [suggestEnabled, eligible, suggestionKey, conversation?.id, draft]);
-  const pasteBusy = useRef(false);
-  const [pasteFailure, setPasteFailure] = useState('');
-  const [pasteError, setPasteError] = useState('');
-  async function attachText(text: string) {
-    if (pasteBusy.current) return;
-    pasteBusy.current = true;
-    setPasting(true);
-    setPasteError('');
-    setPasteFailure('');
-    try {
-      await addFiles([new File([text], pastedTextFilename(text), { type: 'text/markdown' })]);
-    } catch (error) {
-      setPasteFailure(text);
-      setPasteError(error instanceof Error ? error.message : String(error));
-    } finally {
-      pasteBusy.current = false;
-      setPasting(false);
-    }
-  }
-  const sendReady = (text?: string) => {
-    if (!pasteBusy.current && !modelBusy.current) void send(text);
+  const blocked = !ready || sending || uploading || modelSaving || !!pending;
+  const canSend =
+    !blocked &&
+    !attachmentIssue &&
+    !pasteFailure &&
+    !!state.settings.profiles.length &&
+    (!!draft.trim() || detail?.attachments.some((a) => !a.messageEventId));
+  const sendReady = () => {
+    if (canSend && !modelBusy.current) void send();
   };
   return (
     <div className="composer-area">
@@ -164,10 +180,34 @@ export function Composer({
             }}
           />
         )}
+        {pending && (
+          <div className="submission-pending" role="alert">
+            <span>
+              {zh
+                ? '上一条消息尚未确认，请先核对对话记录。'
+                : 'Last submission unconfirmed. Check the conversation first.'}
+            </span>
+            <details>
+              <summary>{zh ? '查看原请求' : 'View original request'}</summary>
+              <pre>{pending.body.text}</pre>
+              {!!pending.body.attachmentIds.length && (
+                <span>
+                  {t('attachments')} · {pending.body.attachmentIds.length}
+                </span>
+              )}
+            </details>
+            <button disabled={sending || uploading || !ready} onClick={retrySend}>
+              {zh ? '重试原请求' : 'Retry original request'}
+            </button>
+            <button onClick={dismissPending}>
+              {zh ? '不再重试，保留草稿' : 'Dismiss and keep draft'}
+            </button>
+          </div>
+        )}
         {run && ['interrupted', 'failed'].includes(run.status) && (
           <button
             className="resume-button"
-            disabled={sending || pasting || modelSaving}
+            disabled={blocked}
             onClick={() =>
               void send(
                 'Continue the unfinished task. Inspect existing results first. Do not replay completed or unknown side effects.',
@@ -211,7 +251,7 @@ export function Composer({
                     <AttachmentPreview attachment={a} compact />
                     <button
                       type="button"
-                      disabled={sending || pasting || modelSaving}
+                      disabled={blocked}
                       aria-label={(!zh ? 'Remove attachment: ' : '删除附件：') + a.name}
                       onClick={() => void action(() => removeAttachment(a.id))}
                     >
@@ -221,7 +261,7 @@ export function Composer({
                 ))}
             </div>
           )}
-          {(draft.length > 0 || preview || pasting) && (
+          {(draft.length > 0 || preview || uploading) && (
             <div className="draft-mode" role="group" aria-label={zh ? '草稿显示' : 'Draft display'}>
               <button
                 type="button"
@@ -236,29 +276,46 @@ export function Composer({
               <button type="button" aria-pressed={preview} onClick={() => setPreview(true)}>
                 {zh ? '预览' : 'Preview'}
               </button>
-              {pasting && (
-                <span role="status">{zh ? '正在保存粘贴文本…' : 'Saving pasted text…'}</span>
+              {uploading && (
+                <span role="status">{zh ? '正在处理附件…' : 'Updating attachments…'}</span>
               )}
+            </div>
+          )}
+          {attachmentIssue && (
+            <div role="alert" className="draft-paste-error">
+              <p>{attachmentIssue.message}</p>
+              <button
+                type="button"
+                disabled={uploading || sending}
+                onClick={resolveAttachmentIssue}
+              >
+                {attachmentIssue.needsRefresh
+                  ? zh
+                    ? '重新加载附件清单'
+                    : 'Reload attachment list'
+                  : zh
+                    ? '已核对，保留现有附件'
+                    : 'Keep the files shown above'}
+              </button>
             </div>
           )}
           {pasteFailure && (
             <div className="draft-paste-error" role="alert">
               <p>
                 {zh ? '附件保存失败，原文已保留：' : 'Attachment failed; original text retained: '}
-                {pasteError}
+                {pasteFailure.error}
               </p>
               <button
                 type="button"
-                disabled={pasting}
-                onClick={() => void attachText(pasteFailure)}
+                disabled={blocked}
+                onClick={() => void attachText(pasteFailure.text)}
               >
                 {zh ? '重试' : 'Retry'}
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  setDraft((d) => d + pasteFailure);
-                  setPasteFailure('');
+                  restorePaste();
                   setPreview(false);
                 }}
               >
@@ -266,7 +323,7 @@ export function Composer({
               </button>
               <details>
                 <summary>{zh ? '查看原文' : 'View original'}</summary>
-                <pre>{pasteFailure}</pre>
+                <pre>{pasteFailure.text}</pre>
               </details>
             </div>
           )}
@@ -279,11 +336,16 @@ export function Composer({
           <textarea
             hidden={preview}
             ref={draftRef}
-            aria-label="Message"
+            readOnly={sending}
+            aria-label={zh ? '消息' : 'Message'}
             value={draft}
             placeholder={running ? t('draft') : t('ask')}
             onChange={(e) => setDraft(e.target.value)}
             onPaste={(e) => {
+              if (sending) {
+                e.preventDefault();
+                return;
+              }
               const images = Array.from(e.clipboardData.files);
               if (images.length) {
                 e.preventDefault();
@@ -293,7 +355,7 @@ export function Composer({
               const text = e.clipboardData.getData('text/plain');
               if (shouldAttachPaste(text)) {
                 e.preventDefault();
-                if (pasteBusy.current) {
+                if (uploading || pasteFailure) {
                   setDraft((d) => d + text);
                   return;
                 }
@@ -338,26 +400,13 @@ export function Composer({
               }
             }}
           />
-          <div className="composer-controls">
-            <div className="row minzero">
-              <button
-                className="icon"
-                title={t('attachments')}
-                onClick={() => upload.current?.click()}
-              >
-                <Plus size={20} />
-              </button>
-              <input
-                hidden
-                multiple
-                ref={upload}
-                type="file"
-                onChange={(e) => {
-                  if (e.target.files) void action(() => addFiles(e.target.files!));
-                  e.target.value = '';
-                }}
-              />
-
+          {more && (
+            <div
+              id="composer-options"
+              className="composer-options"
+              role="group"
+              aria-label={zh ? '更多输入选项' : 'More message options'}
+            >
               <button
                 type="button"
                 aria-pressed={suggestEnabled}
@@ -374,23 +423,7 @@ export function Composer({
               >
                 {zh ? '输入建议' : 'Suggestions'}
               </button>
-              <ModelControl
-                key={conversation?.id || 'new'}
-                profiles={state.settings.profiles}
-                profileId={conversation?.profileId || state.settings.defaultProfileId}
-                policy={conversation?.subagentModels}
-                locked={!!running || sending}
-                zh={zh}
-                onConfigure={onConfigureModels}
-                onBusy={(busy) => {
-                  modelBusy.current = busy;
-                  setModelSaving(busy);
-                }}
-                onSave={async (patch) => {
-                  const id = await ensureConversation();
-                  await update(patch, id);
-                }}
-              />
+
               {conversation && (
                 <>
                   <ReasoningSlider
@@ -424,6 +457,50 @@ export function Composer({
                     total={state.settings.maxChildren}
                     parallel={state.settings.maxParallelRuns}
                   />
+                </>
+              )}
+            </div>
+          )}
+          <div className="composer-controls">
+            <div className="row minzero">
+              <button
+                className="icon"
+                disabled={blocked}
+                title={t('attachments')}
+                onClick={() => upload.current?.click()}
+              >
+                <Plus size={20} />
+              </button>
+              <input
+                hidden
+                multiple
+                ref={upload}
+                type="file"
+                onChange={(e) => {
+                  if (e.target.files) void action(() => addFiles(e.target.files!));
+                  e.target.value = '';
+                }}
+              />
+
+              <ModelControl
+                key={conversation?.id || 'new'}
+                profiles={state.settings.profiles}
+                profileId={conversation?.profileId || state.settings.defaultProfileId}
+                policy={conversation?.subagentModels}
+                locked={!!running || sending}
+                zh={zh}
+                onConfigure={onConfigureModels}
+                onBusy={(busy) => {
+                  modelBusy.current = busy;
+                  setModelSaving(busy);
+                }}
+                onSave={async (patch) => {
+                  const id = await ensureConversation();
+                  await update(patch, id);
+                }}
+              />
+              {conversation && (
+                <>
                   <SecurityControl
                     conversation={conversation}
                     settings={state.settings as any}
@@ -433,8 +510,19 @@ export function Composer({
                   />
                 </>
               )}
+              <button
+                type="button"
+                className="icon"
+                aria-label={zh ? '更多输入选项' : 'More message options'}
+                title={zh ? '输入建议、推理与协作' : 'Suggestions, reasoning and delegation'}
+                aria-expanded={more}
+                aria-controls="composer-options"
+                onClick={() => setMore((v) => !v)}
+              >
+                <SlidersHorizontal size={16} />
+              </button>
             </div>
-            <div className="row">
+            <div className="row composer-actions">
               {running && run && detail?.teamSpace && (
                 <button
                   onClick={() => void action(() => api('/runs/' + run.id + '/stop-member', {}))}
@@ -454,7 +542,9 @@ export function Composer({
               <VoiceInput
                 key={conversation?.id || 'new'}
                 conversationId={conversation?.id}
-                ensureConversation={ensureConversation}
+                prepare={openVoice}
+                autoStart={startVoice}
+                onStart={voiceStarted}
                 enabled={!!state.settings.media?.transcriptionId}
                 zh={zh}
                 onText={(text: string) => setDraft((d) => d + (d ? '\n' : '') + text)}
@@ -464,14 +554,8 @@ export function Composer({
                 aria-label={sending ? (!zh ? 'Sending' : '正在发送') : t('send')}
                 aria-busy={sending}
                 title={sending ? (!zh ? 'Sending' : '正在发送') : t('send')}
-                disabled={
-                  sending ||
-                  pasting ||
-                  (!draft.trim() && !detail?.attachments.some((a) => !a.messageEventId)) ||
-                  modelSaving ||
-                  !state.settings.profiles.length
-                }
-                onClick={() => sendReady()}
+                disabled={!canSend}
+                onClick={sendReady}
               >
                 {sending ? (
                   <LoaderCircle size={19} className="send-progress-icon" />
@@ -488,7 +572,7 @@ export function Composer({
               ? t('draft')
               : project
                 ? project.folders.length +
-                  ' folder(s) · ' +
+                  (zh ? ' 个文件夹 · ' : ' folder(s) · ') +
                   t(
                     conversation?.permission === 'auto'
                       ? zh
@@ -503,7 +587,7 @@ export function Composer({
                 : t('artifacts')}
           </span>
           <button
-            title="Latest message"
+            title={zh ? '最新消息' : 'Latest message'}
             onClick={() => {
               stick.current = true;
               bottom.current?.scrollIntoView({ behavior: 'smooth' });

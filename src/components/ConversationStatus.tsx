@@ -48,7 +48,7 @@ export function ConversationStatus({
         ' / ' +
         capacity.toLocaleString() +
         ' tokens；压缩 ' +
-        (data?.compactionCount ?? data?.compactions.length ?? 0) +
+        (data?.compactionCount ?? data?.compactions?.length ?? 0) +
         ' 次；当前压缩触发阈值为 ' +
         (data?.compressionThresholdTokens?.toLocaleString() || '—') +
         ' tokens。'
@@ -57,13 +57,20 @@ export function ConversationStatus({
         ' / ' +
         capacity.toLocaleString() +
         ' tokens; ' +
-        (data?.compactionCount ?? data?.compactions.length ?? 0) +
+        (data?.compactionCount ?? data?.compactions?.length ?? 0) +
         ' compactions. Compression uses the same token estimate.');
   return (
     <div className="conversation-status">
-      <span className={'status-label ' + (live ? 'active' : '')}>
+      <span
+        role="status"
+        aria-live="polite"
+        data-status={status}
+        className={'status-label ' + (live ? 'active' : '')}
+      >
         <i />
-        {zh ? labels[status] || status : status.replaceAll('_', ' ')}
+        {zh
+          ? labels[status] || status
+          : status.replaceAll('_', ' ').replace(/^./, (s) => s.toUpperCase())}
       </span>
       <button
         className="context-chip"

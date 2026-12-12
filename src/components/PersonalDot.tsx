@@ -6,6 +6,9 @@ const BrowserVoiceChat = lazy(() =>
 import { DotWritingPanel } from './DotWritingPanel';
 import { writingTools, type WritingMode } from '../../shared/dot-writing';
 import { api, bootstrap } from '../api';
+import { createSubmission, readPending, type PendingMessage } from '../message-submission';
+
+const pendingKey = (id: string) => 'amadeus.pending.dot.' + id;
 export function PersonalDot() {
   const [snapshot, setSnapshot] = useState<any>(),
     [error, setError] = useState('');
@@ -63,7 +66,17 @@ export function PersonalDot() {
   const [suggestion, setSuggestion] = useState<{ draft: string; value: string } | null>(null);
   const [assistError, setAssistError] = useState('');
   const dismissed = useRef('');
-  const conversationId = snapshot?.identity?.conversationId;
+  const conversationId: string | undefined = snapshot?.identity?.conversationId;
+  const [pending, setPending] = useState<PendingMessage | null>(null);
+  const dispatching = useRef(false);
+  const scope = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    scope.current = conversationId;
+    const saved = conversationId ? readPending('dot.' + conversationId) : null;
+    setPending(saved);
+    setText(saved?.draft ?? '');
+    setScreen(null);
+  }, [conversationId]);
   useEffect(() => {
     setSuggestion(null);
     setAssistError('');
@@ -73,6 +86,7 @@ export function PersonalDot() {
       compact ||
       voice ||
       sending ||
+      pending ||
       composing ||
       binding ||
       choices ||
@@ -102,7 +116,19 @@ export function PersonalDot() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [mode, assist, compact, voice, sending, composing, binding, choices, conversationId, text]);
+  }, [
+    mode,
+    assist,
+    compact,
+    voice,
+    sending,
+    pending,
+    composing,
+    binding,
+    choices,
+    conversationId,
+    text,
+  ]);
   useEffect(() => {
     if (compact) return;
     const controller = new AbortController();
@@ -143,36 +169,70 @@ export function PersonalDot() {
       const desktop = (
         window as Window & { amadeusDesktop?: { captureContext?: () => Promise<string | null> } }
       ).amadeusDesktop;
-      setScreen((await desktop?.captureContext?.()) || null);
+      const image = await desktop?.captureContext?.();
+      if (scope.current === conversationId) setScreen(image || null);
     } catch {
       setError('截图失败，可重试或直接打开助手');
     } finally {
       setCapturing(false);
     }
   }
-  async function send() {
-    if (!text.trim() || sending || !snapshot?.identity) return;
+  function dismissPending() {
+    if (!conversationId || dispatching.current) return;
+    sessionStorage.removeItem(pendingKey(conversationId));
+    setPending(null);
+    setError('');
+  }
+  async function send(retry = false) {
+    if (
+      dispatching.current ||
+      capturing ||
+      binding ||
+      choices ||
+      !conversationId ||
+      scope.current !== conversationId ||
+      (pending && !retry) ||
+      (!retry && !text.trim())
+    )
+      return;
+    const id = conversationId;
+    dispatching.current = true;
     setSending(true);
     setError('');
     try {
-      if (screen) {
-        const blob = await (await fetch(screen)).blob();
-        const form = new FormData();
-        form.append('file', blob, 'screen-context.png');
-        await api(
-          '/upload?conversationId=' + encodeURIComponent(snapshot.identity.conversationId),
-          form,
-        );
-        setScreen(null);
+      let request = retry ? pending : null;
+      if (!request) {
+        let uploaded: { id: string } | undefined;
+        if (screen) {
+          const blob = await (await fetch(screen)).blob();
+          const form = new FormData();
+          form.append('file', blob, 'screen-context.png');
+          uploaded = await api<{ id: string }>(
+            '/upload?conversationId=' + encodeURIComponent(id),
+            form,
+          );
+          if (!uploaded?.id) throw new Error('未收到截图上传回执，请核对原会话。');
+        }
+        // The Dot and main window can share a conversation, never a draft.
+        const body = createSubmission(text, uploaded ? [uploaded] : [], true);
+        if (!body) return;
+        request = { body, draft: text };
+        sessionStorage.setItem(pendingKey(id), JSON.stringify(request));
+        if (scope.current === id) {
+          setPending(request);
+          setScreen(null);
+        }
       }
-      await api(
-        '/conversations/' + encodeURIComponent(snapshot.identity.conversationId) + '/message',
-        { text },
-      );
-      setText('');
+      await api('/conversations/' + encodeURIComponent(id) + '/message', request.body);
+      sessionStorage.removeItem(pendingKey(id));
+      if (scope.current === id) {
+        setPending(null);
+        setText('');
+      }
     } catch (e) {
-      setError(e instanceof Error ? e.message : '发送失败');
+      if (scope.current === id) setError(e instanceof Error ? e.message : '发送失败');
     } finally {
+      dispatching.current = false;
       setSending(false);
     }
   }
@@ -326,11 +386,15 @@ export function PersonalDot() {
                   alt="待发送的屏幕截图"
                   style={{ maxWidth: '100%', maxHeight: 120 }}
                 />
-                <button onClick={() => setScreen(null)}>移除截图</button>
+                <button disabled={sending} onClick={() => setScreen(null)}>
+                  移除截图
+                </button>
               </div>
             )}
             <button
-              disabled={!snapshot?.identity || capturing || sending || binding || !!choices}
+              disabled={
+                !snapshot?.identity || capturing || sending || binding || !!choices || !!pending
+              }
               onClick={() => void capture()}
             >
               {capturing ? '选择中…' : '选择屏幕或窗口截图'}
@@ -360,6 +424,14 @@ export function PersonalDot() {
                 <small>Tab 采纳 · Esc 忽略</small>
               </aside>
             )}
+            {pending && !sending && (
+              <div role="alert">
+                上次发送未确认{pending.body.attachmentIds.length ? '，含一张已上传截图' : ''}
+                。请先核对会话记录。
+                <button onClick={() => void send(true)}>重试原请求</button>
+                <button onClick={dismissPending}>保留文字，不再重试</button>
+              </div>
+            )}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -371,7 +443,7 @@ export function PersonalDot() {
                 aria-label="发送消息"
                 value={text}
                 maxLength={10000}
-                disabled={!snapshot?.identity || sending || binding || !!choices}
+                disabled={!snapshot?.identity || sending || binding || !!choices || !!pending}
                 onChange={(e) => setText(e.target.value)}
                 spellCheck
                 onCompositionStart={() => setComposing(true)}
@@ -406,7 +478,17 @@ export function PersonalDot() {
                 }}
                 placeholder={mode === '聊天' ? '说点什么…' : '粘贴材料或输入要求…'}
               />
-              <button disabled={sending || !text.trim() || !snapshot?.identity}>
+              <button
+                disabled={
+                  sending ||
+                  capturing ||
+                  binding ||
+                  !!choices ||
+                  !!pending ||
+                  !text.trim() ||
+                  !snapshot?.identity
+                }
+              >
                 {sending ? '发送中' : '发送'}
               </button>
             </form>

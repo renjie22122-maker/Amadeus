@@ -1,6 +1,6 @@
 import { assert } from '../foundation/errors.js';
 import { join } from 'node:path';
-import type { Conversation, Profile } from '../../shared/types.js';
+import type { Conversation, Profile, Run } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
 import type { Configuration } from '../services/settings.js';
 import type { FileScope } from '../services/paths.js';
@@ -17,7 +17,7 @@ export function createRuntimeServices(
   store: Store,
   config: Configuration,
   directory: string,
-  resolveProvider: (p: Profile) => ModelProvider,
+  resolveProvider: (p: Profile, run: Run) => ModelProvider,
   filesForConversation: (c: Conversation) => Promise<FileScope>,
 ) {
   const mcp = new McpHub(join(directory, 'browser-sessions'), store);

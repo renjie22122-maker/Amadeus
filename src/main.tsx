@@ -1,5 +1,6 @@
 import React, { lazy, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
+import { AppBoundary } from './components/AppBoundary';
 import './style.css';
 import './desktop.css';
 const App = lazy(() => import('./App').then((m) => ({ default: m.App })));
@@ -11,8 +12,10 @@ const dot =
 if ('amadeusDesktop' in window) document.documentElement.dataset.desktop = 'true';
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <Suspense fallback={<div role="status">Loading...</div>}>
-      {dot ? <PersonalDot /> : <App />}
-    </Suspense>
+    <AppBoundary>
+      <Suspense fallback={<div role="status">Loading...</div>}>
+        {dot ? <PersonalDot /> : <App />}
+      </Suspense>
+    </AppBoundary>
   </React.StrictMode>,
 );

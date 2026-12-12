@@ -189,6 +189,7 @@ namespace AmadeusWriting
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly Native.WinEvent focusChanged; IntPtr foregroundHook, focusHook;
         Sample observed, offered; string proposed, csrf; DateTime changed, expires; bool requested, working, reading;
+        internal bool HasObservedEditor { get { return observed != null; } }
         CancellationTokenSource pending;
         void ClearOffer() { if (offered != null) Native.UnregisterHotKey(Handle, 1); offered = null; proposed = null; hint.Hide(); }
         void Reset() { ClearOffer(); if (pending != null) pending.Cancel(); observed = null; requested = false; }

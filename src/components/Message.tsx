@@ -22,6 +22,7 @@ export function Message({
   zh,
   t,
   onBranch,
+  completed,
   notify,
   onPreviewResult,
 }: {
@@ -30,6 +31,7 @@ export function Message({
   zh: boolean;
   t: (s: string) => string;
   onBranch: (id: number) => void;
+  completed: boolean;
   notify: (s: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -78,9 +80,11 @@ export function Message({
           </button>
           {!user && (
             <>
-              <button title={t('branch')} onClick={() => onBranch(event.id)}>
-                <GitBranch size={14} />
-              </button>
+              {completed && event.data.final === true && !event.data.incomplete && (
+                <button title={t('branch')} onClick={() => onBranch(event.id)}>
+                  <GitBranch size={14} />
+                </button>
+              )}
               {['up', 'down'].map((r) => (
                 <button
                   key={r}
@@ -287,7 +291,7 @@ export function Activity({
     </details>
   );
 }
-export function InputCard({ input, zh, t, refresh, notify }: any) {
+export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
   const [answer, setAnswer] = useState('');
   const [sending, setSending] = useState(false);
   const pending = input.status === 'pending';
@@ -336,7 +340,7 @@ export function InputCard({ input, zh, t, refresh, notify }: any) {
         <span className="pill">{input.status}</span>
       </summary>
       <div className="input-content">
-        {input.status === 'cancelled' && (
+        {input.status === 'cancelled' && resume && (
           <div className="review-question">
             <p>
               {zh
@@ -348,13 +352,11 @@ export function InputCard({ input, zh, t, refresh, notify }: any) {
               onClick={async () => {
                 setSending(true);
                 try {
-                  await api('/conversations/' + input.conversationId + '/message', {
-                    text:
-                      'Continue the unfinished task. First inspect existing results and interrupted approval ' +
+                  await resume(
+                    'Continue the unfinished task. First inspect existing results and interrupted approval ' +
                       input.id +
                       '. Reassess any unapproved action using current scope. Do not replay completed or unknown side effects.',
-                  });
-                  await refresh();
+                  );
                 } catch (e: any) {
                   notify(e.message);
                 } finally {

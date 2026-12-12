@@ -1,7 +1,7 @@
 import { randomBytes, createHash } from 'node:crypto';
 import { z } from 'zod';
 import { Store, id } from '../storage/store.js';
-import { assert } from '../foundation/errors.js';
+import { AppError, assert } from '../foundation/errors.js';
 import type { Runtime } from '../core/runtime.js';
 import type { Conversation } from '../../shared/types.js';
 import type { ScheduledWork } from './scheduled-work.js';
@@ -148,13 +148,11 @@ export class PersonalAgent {
       identity: identity || null,
       now: Date.now(),
       hostRequired: true,
-      goals: this.store
-        .list<any>('personal-goal')
-        .map((g) => ({
-          ...g,
-          task: this.store.maybe('scheduled-work', g.scheduleId),
-          progress: this.store.maybe('personal-goal-progress', g.id),
-        })),
+      goals: this.store.list<any>('personal-goal').map((g) => ({
+        ...g,
+        task: this.store.maybe('scheduled-work', g.scheduleId),
+        progress: this.store.maybe('personal-goal-progress', g.id),
+      })),
       devices: this.devices(),
     };
   }
@@ -397,8 +395,25 @@ export class PersonalAgent {
       this.runtime.start(conversationId, text, 0, { runId: receipt.runId, attachmentIds });
       return this.store.put('device-request', { ...receipt, status: 'accepted' });
     } catch (e) {
+      // A validation failure before a run exists is editable. Once admission
+      // may have happened, a client must check its original request ID.
+      if (
+        e instanceof AppError &&
+        e.status >= 400 &&
+        e.status < 500 &&
+        !this.store.maybeRunHeader(receipt.runId)
+      ) {
+        this.store.remove('device-request', key);
+        throw e;
+      }
       // Never automatically replay a reserved request after an uncertain failure.
       this.store.put('device-request', { ...receipt, status: 'needs_attention' });
+      if (e instanceof AppError && e.status < 500)
+        throw new AppError(
+          'DELIVERY_UNKNOWN',
+          'Check the original message receipt before retrying.',
+          503,
+        );
       throw e;
     }
   }

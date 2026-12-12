@@ -1,5 +1,14 @@
+import { projectHistory } from './history-projector.js';
+import {
+  acceptOnce,
+  recordInput,
+  recordNotification,
+  type MessageOptions,
+  type StartOptions,
+} from './message-inbox.js';
+import { TaskBudget, timeLimitError } from './task-budget.js';
 import { recoverOutputReport, type ScheduledWork } from '../services/scheduled-work.js';
-import { TaskBoard } from '../services/task-board.js';
+import { rootRun, TaskBoard } from '../services/task-board.js';
 import { allocatePreviews } from './attachment-preview.js';
 import { remainingModelTime, canReconnectModel } from './model-recovery.js';
 import { modelStepBudget } from '../services/model-step-budget.js';
@@ -70,16 +79,16 @@ export class Runtime implements TeamPort {
   readonly memories: MemoryIndex;
   readonly registry = tools();
   private modelPool: ModelPool;
+  private budget: TaskBudget;
   private contextManager: ContextManager;
   private toolExecutor: ToolExecutor;
   private delegation: DelegationManager;
   private teamCoordinator: TeamCoordinator;
   private environment: RunEnvironment;
   private execution: RunPump;
-  private steering = new Map<string, { content: string; attachmentIds: string[] }[]>();
   private scheduling = false;
   private schedulingTask: Promise<void> = Promise.resolve();
-  private reschedule = false;
+  private pendingTeams = new Set<string>();
   private shuttingDown = false;
   readonly streams = new Map<string, { conversationId: string; messageId: string; text: string }>();
   constructor(
@@ -88,14 +97,18 @@ export class Runtime implements TeamPort {
     readonly directory: string,
     private resolveProvider: (p: Profile) => ModelProvider = providerFor,
   ) {
-    this.titles = new ConversationTitles(store, (key) => config.profile(key), this.resolveProvider);
+    this.budget = new TaskBudget(store, () => config.get());
+    const auxiliaryProvider = (profile: Profile, run: Run): ModelProvider => ({
+      complete: (req) =>
+        this.budget.complete(run, req, (input) => this.resolveProvider(profile).complete(input)),
+    });
+    this.titles = new ConversationTitles(store, (key) => config.profile(key), auxiliaryProvider);
     this.execution = new RunPump({
-      scope: (key) => this.executionScope(store.get<Run>('run', key)),
-      status: (key) => store.get<Run>('run', key).status,
+      scope: (key) => this.executionScope(store.runHeader(key)),
+      status: (key) => store.runHeader(key).status,
       limit: () => config.get().maxParallelRuns,
       execute: (key, signal) => this.execute(key, signal),
       finished: (key) => {
-        this.steering.delete(key);
         this.streams.delete(key);
         this.bus.emit('finished', key);
         if (!this.shuttingDown) this.titles.finish(key);
@@ -104,7 +117,7 @@ export class Runtime implements TeamPort {
     this.teamCoordinator = new TeamCoordinator(store, {
       events: this.bus,
       filesForConversation: (c) => this.filesForConversation(c),
-      steer: (id, text) => this.steer(id, text),
+      notify: (key, text) => this.notify(key, text, 'automation'),
       pump: () => this.pump(),
     });
     this.modelPool = new ModelPool(() => config.get().maxParallelRuns);
@@ -133,7 +146,7 @@ export class Runtime implements TeamPort {
       start: (...args) => this.start(...args),
       signal: (key) => this.execution.signal(key),
       pump: () => this.pump(),
-      steer: (...args) => this.steer(...args),
+      notify: (key, text, sender) => this.notify(key, text, 'team', sender),
     });
     this.teamAutomation = new TeamAutomation(store, {
       resume: (old, newId, prompt) =>
@@ -154,11 +167,11 @@ export class Runtime implements TeamPort {
         ),
       notify: (key, text) => {
         const r = this.store.get<Run>('run', key);
-        if (!terminal(r.status)) this.steer(r.conversationId, text);
+        if (!terminal(r.status)) this.notify(key, text, 'automation');
       },
       stop: (key) => this.stop(key, false),
     });
-    const services = createRuntimeServices(store, config, directory, this.resolveProvider, (c) =>
+    const services = createRuntimeServices(store, config, directory, auxiliaryProvider, (c) =>
       this.filesForConversation(c),
     );
     this.mcp = services.mcp;
@@ -170,42 +183,43 @@ export class Runtime implements TeamPort {
     this.environment = new RunEnvironment(store, config, directory, this.memories);
     store.onEvent = (e) => {
       this.bus.emit('event', e);
-      if (['tool.completed', 'team.lifecycle'].includes(e.type)) this.scheduleTeams();
+      if (e.runId && ['tool.completed', 'team.lifecycle'].includes(e.type))
+        this.scheduleTeams(e.runId);
     };
-    this.bus.on('finished', () => this.scheduleTeams());
+    this.bus.on('finished', (key) => this.scheduleTeams(key));
     this.bus.setMaxListeners(200);
   }
   active(conversationId: string) {
     return this.store.runMetadata(conversationId).find((r) => !terminal(r.status));
   }
-  start(
+  submitMessage(conversationId: string, text: string, options: MessageOptions = {}) {
+    return acceptOnce(this.store, conversationId, text, options, () => {
+      const active = this.active(conversationId);
+      if (active)
+        return {
+          run: active,
+          eventId: this.enqueueInput(active, text, options),
+          queued: true,
+        };
+      return {
+        ...this.createRun(conversationId, text, options.maxSteps || 0, options),
+        queued: false,
+      };
+    });
+  }
+  start(conversationId: string, message: string, maxSteps = 0, options: StartOptions = {}): Run {
+    return this.store.transaction(
+      () => this.createRun(conversationId, message, maxSteps, options).run,
+    );
+  }
+  private createRun(
     conversationId: string,
     message: string,
-    maxSteps = 0,
-    options: {
-      parentRunId?: string;
-      depth?: number;
-      fresh?: boolean;
-      runId?: string;
-      recoveredFrom?: string;
-      controlTicket?: string;
-      scheduledTrigger?: { id: string; name: string };
-      attachmentIds?: string[];
-      /** Host-projected remote context, replaced each turn rather than protected as user text. */
-      chatContext?: string;
-    } = {},
-  ): Run {
+    maxSteps: number,
+    options: StartOptions,
+  ) {
+    assert(!this.shuttingDown, 'SHUTDOWN', 'The runtime is shutting down.', 503);
     const c = this.store.get<Conversation>('conversation', conversationId);
-    if (options.attachmentIds)
-      for (const attachmentId of options.attachmentIds) {
-        const attachment = this.store.get<Attachment>('attachment', attachmentId);
-        assert(
-          attachment.conversationId === conversationId && !attachment.messageEventId,
-          'ATTACHMENT_SCOPE',
-          'Attachment is unavailable or belongs to another message.',
-        );
-      }
-
     assert(
       !c.projectId || !this.store.get<Project>('project', c.projectId).removedAt,
       'PROJECT_REMOVED',
@@ -254,6 +268,7 @@ export class Runtime implements TeamPort {
       };
     // A different protocol cannot safely replay provider-specific thinking/signature blocks.
     if (
+      !options.fresh &&
       previous &&
       (previous.profileId !== run.profileId ||
         (previous.providerFingerprint && previous.providerFingerprint !== run.providerFingerprint))
@@ -282,65 +297,58 @@ export class Runtime implements TeamPort {
       updatedAt: now,
     });
     this.store.put('run', run);
-    const queued = this.recordUserMessage(
-      conversationId,
-      run.id,
-      message,
-      false,
-      options.scheduledTrigger,
-      options.attachmentIds,
-    );
-    this.steering.set(run.id, [queued]);
-    this.execution.enqueue(run.id);
-    this.pump();
-    return this.store.get('run', run.id);
+    this.budget.initialize(run);
+    const eventId = options.parentRunId
+      ? recordNotification(
+          this.store,
+          run,
+          message,
+          options.recoveredFrom ? 'automation' : 'team',
+          options.parentRunId,
+        )
+      : recordInput(this.store, run, message, false, options);
+    this.store.afterCommit(() => {
+      if (terminal(this.store.runHeader(run.id).status)) return;
+      this.execution.enqueue(run.id);
+      this.pump();
+    });
+    return { run, eventId };
   }
   steer(conversationId: string, message: string) {
-    const run = this.active(conversationId);
-    assert(run, 'NO_ACTIVE_RUN', 'No running task.', 409);
-    const queued = this.recordUserMessage(conversationId, run.id, message, true);
+    this.store.transaction(() => {
+      const run = this.active(conversationId);
+      assert(run, 'NO_ACTIVE_RUN', 'No running task.', 409);
+      this.enqueueInput(run, message, {});
+    });
+  }
+  private enqueueInput(run: Run, message: string, options: MessageOptions) {
+    assert(
+      !this.shuttingDown && !this.execution.signal(run.id)?.aborted,
+      'RUN_STOPPING',
+      'This task is stopping. Retry after it stops.',
+      409,
+    );
+    const eventId = recordInput(this.store, run, message, true, options);
+    this.store.afterCommit(() => this.wake(run.conversationId));
+    return eventId;
+  }
+  private notify(key: string, text: string, origin: 'team' | 'automation', sender?: string) {
+    this.store.transaction(() => {
+      const run = this.store.runHeader(key);
+      assert(!terminal(run.status), 'TASK_FINISHED', 'Task already finished.');
+      recordNotification(this.store, run, text, origin, sender);
+      this.store.afterCommit(() => this.wake(run.conversationId));
+    });
+  }
+  private wake(conversationId: string) {
     this.background.wake(conversationId);
     this.mcp.jobs?.wake(conversationId);
-    this.steering.set(run.id, [...(this.steering.get(run.id) || []), queued]);
   }
-  private recordUserMessage(
-    conversationId: string,
-    runId: string,
-    content: string,
-    steering = false,
-    scheduledTrigger?: { id: string; name: string },
-    attachmentIds?: string[],
-  ) {
-    return this.store.transaction(() => {
-      const attachments = scheduledTrigger
-        ? []
-        : this.store
-            .forConversation<Attachment>('attachment', conversationId)
-            .filter(
-              (a) =>
-                !a.messageEventId &&
-                (attachmentIds === undefined
-                  ? !(a as any).remoteInboxId
-                  : attachmentIds.includes(a.id)),
-            );
-      const event = this.store.event(conversationId, runId, 'user.message', {
-        text: content,
-        scheduledTrigger,
-        steering,
-        attachments: attachments.map(({ id, name, mime, size }) => ({ id, name, mime, size })),
-      });
-      for (const a of attachments) this.store.put('attachment', { ...a, messageEventId: event.id });
-      const queued = { content, attachmentIds: attachments.map((a) => a.id) };
-      this.store.put('user-inbox', {
-        id: String(event.id),
-        conversationId,
-        runId,
-        state: 'pending',
-        steering,
-        ...queued,
-      });
-      return queued;
-    });
+  private hasPending(key: string) {
+    return (
+      this.store.hasPendingInbox('user-inbox', key) ||
+      this.store.hasPendingInbox('runtime-inbox', key)
+    );
   }
   startTeamMaintenance() {
     if (this.maintenanceTimer || this.shuttingDown) return;
@@ -351,7 +359,10 @@ export class Runtime implements TeamPort {
     if (this.shuttingDown || this.maintenanceTask) return;
     this.maintenanceTask = this.teamAutomation
       .tick()
-      .then(() => this.scheduleTeams())
+      .then(() => {
+        // Newly enrolled workers may change the capacity of their tree.
+        for (const key of this.execution.keys()) this.scheduleTeams(key);
+      })
       .catch((error) => {
         this.store.put('team-control-error', {
           id: 'latest',
@@ -399,7 +410,7 @@ export class Runtime implements TeamPort {
     while (run.parentRunId) {
       assert(!seen.has(run.id), 'RUN_ANCESTRY', 'Cyclic run ancestry.');
       seen.add(run.id);
-      run = this.store.get<Run>('run', run.parentRunId);
+      run = this.store.runHeader(run.parentRunId);
     }
     return run.conversationId;
   }
@@ -407,12 +418,15 @@ export class Runtime implements TeamPort {
     this.execution.pump();
   }
   private history(conversationId: string): ModelMessage[] {
-    return this.store
-      .selectedEvents(conversationId, ['user.message', 'assistant.message'])
-      .map((e) => ({
-        role: e.type === 'user.message' ? 'user' : 'assistant',
-        content: e.data.text,
-      }));
+    return projectHistory(
+      this.store.selectedEvents(conversationId, ['user.message', 'assistant.message']),
+      this.store.runMetadata(conversationId),
+      undefined,
+      this.store.pendingUserInbox(conversationId),
+    ).map((e) => ({
+      role: e.type === 'user.message' ? 'user' : 'assistant',
+      content: e.data.text,
+    }));
   }
   filesForConversation(c: Conversation): Promise<FileScope> {
     return this.environment.filesForConversation(c);
@@ -433,10 +447,10 @@ export class Runtime implements TeamPort {
         ]
       : [];
     if (c.knowledge && run.parentRunId) {
-      let parent = this.store.get<Run>('run', run.parentRunId);
+      let parent = this.store.runHeader(run.parentRunId);
       scopes.push('session:' + parent.conversationId);
       while (parent.parentRunId) {
-        parent = this.store.get<Run>('run', parent.parentRunId);
+        parent = this.store.runHeader(parent.parentRunId);
         scopes.push('session:' + parent.conversationId);
       }
     }
@@ -454,33 +468,45 @@ export class Runtime implements TeamPort {
       mcp: this.mcp,
       signal: this.execution.signal(run.id) || new AbortController().signal,
       scopes,
-      auxiliary: (fn) =>
-        this.modelPool.run(
-          this.execution.signal(run.id) || new AbortController().signal,
-          fn,
+      auxiliary: (fn, endpoint) => {
+        const signal = this.execution.signal(run.id) || new AbortController().signal;
+        return this.modelPool.run(
+          signal,
+          () => (endpoint ? this.budget.endpoint(endpoint, signal, fn) : fn()),
           this.executionScope(run),
-        ),
+        );
+      },
+      reserveSearch: (profile, query) => this.budget.reserveSearch(run, profile, query),
       accountWeb: (usage, profile) => this.account(run, usage, profile, id()),
     };
   }
   private system(run: Run, ctx: ToolContext, profile: Profile) {
-    return this.environment.system(
-      run,
-      ctx,
-      profile,
-      (this.steering.get(run.id) || []).map((m) => m.content),
-    );
+    return this.environment.system(run, ctx, profile, [
+      ...this.store.pendingRuntimeInbox(run.id).map((m) => m.content),
+      ...this.store.pendingUserInbox(run.conversationId).map((m) => m.content),
+    ]);
   }
   private complete(run: Run, input: ModelRequest) {
-    return completeModel(this.store, this.resolveProvider, run, input);
+    return this.budget.complete(run, input, (req) =>
+      completeModel(this.store, this.resolveProvider, run, req),
+    );
   }
   private account(run: Run, usage: Usage, profile: Profile, requestId: string) {
     return accountModelUsage(this.store, run, usage, profile, requestId);
   }
   private async execute(key: string, signal: AbortSignal) {
     let run = this.store.get<Run>('run', key);
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       run = this.store.transition(key, 'running');
+      signal.throwIfAborted();
+      const deadline = this.budget.deadline(run);
+      if (deadline) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw timeLimitError();
+        deadlineTimer = setTimeout(() => this.execution.cancel(key, timeLimitError()), remaining);
+        deadlineTimer.unref();
+      }
       const ctx = await this.context(run);
       await prepareResume(this.store, run, ctx.files);
       ctx.signal = signal;
@@ -507,15 +533,17 @@ export class Runtime implements TeamPort {
         if (feedback.length)
           this.store.transaction(() => {
             for (const item of feedback) {
-              run.checkpoints.push({ role: 'user', content: item.content });
+              run.checkpoints.push({
+                role: 'user',
+                contextKind: 'runtime-advice',
+                content: item.content,
+              });
               this.store.put('runtime-inbox', { ...item, state: 'delivered' });
             }
             this.store.put('run', run);
           });
         const pending = this.store.pendingUserInbox(run.conversationId);
-        const messages = pending;
-        this.steering.set(key, []);
-        if (messages.length) {
+        if (pending.some((m) => !m.origin || m.origin === 'user')) {
           this.store.remove('response-contract', run.id);
           formatRepairs = 0;
           cognitive.reset(run);
@@ -525,13 +553,19 @@ export class Runtime implements TeamPort {
               'New user input is being delivered. Reassess the current task plan. For changed multi-step scope, inspect_plan and extend_plan with new acceptance checks; preserve completed work and evidence. A question or status request does not require adding tasks. Do not claim the plan was updated until its tool succeeds.',
           });
         }
-        const attached = messages.map((m) =>
+        const attached = pending.map((m) =>
           (m.attachmentIds as string[]).map((id) => this.store.get<Attachment>('attachment', id)),
         );
         const previewLengths = allocatePreviews(attached.flat().map((a) => a.text.length));
         let previewIndex = 0;
-        for (const [messageIndex, message] of messages.entries()) {
-          const last: Run['checkpoints'][number] = { role: 'user', content: message.content };
+        for (const [messageIndex, message] of pending.entries()) {
+          const last: Run['checkpoints'][number] = {
+            role: 'user',
+            content: message.content,
+            ...(message.origin && message.origin !== 'user'
+              ? { contextKind: 'runtime-advice' as const }
+              : {}),
+          };
           run.checkpoints.push(last);
           const attachments = attached[messageIndex];
           if (attachments.length) {
@@ -564,7 +598,7 @@ export class Runtime implements TeamPort {
             }
           }
         }
-        if (pending.some((m) => m.steering)) {
+        if (pending.some((m) => m.steering && (!m.origin || m.origin === 'user'))) {
           const relevantSkills = await discoverTaskSkills(
             this.store,
             run.id,
@@ -643,11 +677,13 @@ export class Runtime implements TeamPort {
                 signal,
                 onText: (text) => {
                   const stream = this.streams.get(key);
+                  const offset = stream?.text.length || 0;
                   if (stream) stream.text += text;
                   this.bus.emit('delta', {
                     conversationId: run.conversationId,
                     runId: key,
                     messageId,
+                    offset,
                     text,
                   });
                 },
@@ -710,6 +746,7 @@ export class Runtime implements TeamPort {
             });
             run.checkpoints.push({
               role: 'user',
+              contextKind: 'runtime-advice',
               content:
                 (lengthRepairs === 2
                   ? 'This is the last output-length repair for this step. Reduce the next response to the smallest useful complete action; avoid repeating analysis or bundling changes. '
@@ -751,6 +788,7 @@ export class Runtime implements TeamPort {
             });
             run.checkpoints.push({
               role: 'user',
+              contextKind: 'runtime-advice',
               content:
                 (error instanceof ToolArgumentError ? error.message + ' ' : '') +
                 (error.code === 'INVALID_ARGUMENTS' && protocolRepairs === 2
@@ -848,15 +886,7 @@ export class Runtime implements TeamPort {
             continue;
           }
         }
-        run.checkpoints.push(result.message);
-        this.store.put('run', run);
         this.streams.delete(key);
-        if (result.message.content)
-          this.store.event(run.conversationId, key, 'assistant.message', {
-            messageId,
-            text: result.message.content,
-            final: !result.message.calls?.length,
-          });
         if (!result.message.calls?.length) {
           await this.dispatchTeam(run);
           assert(
@@ -864,34 +894,33 @@ export class Runtime implements TeamPort {
             'EMPTY_ANSWER',
             'Model returned neither an answer nor tool calls.',
           );
-          if (
-            (this.steering.get(key) || []).length ||
-            this.store.hasPendingInbox('runtime-inbox', key)
-          )
-            continue;
+          if (this.hasPending(key)) continue;
           // Finish children before reporting the task terminal; never abandon live descendants.
           const children = this.store.childRuns(key).filter((r) => !terminal(r.status));
           if (children.length && !new Teams(this.store).get(run)) {
-            const reports = await this.wait(
-              run,
-              children.map((c) => c.id),
-              signal,
-            );
+            // A wait timeout is a heartbeat. Do not spend another model request
+            // or present an unfinished member's draft as a completed deliverable.
+            const ids = children.map((c) => c.id);
+            let reports;
+            do {
+              reports = await this.delegation.wait(run, ids, signal);
+              signal.throwIfAborted();
+            } while (reports.some((r) => r.waitReason === 'timeout') && !this.hasPending(key));
             run.status = 'running';
-            run.checkpoints.push({
-              role: 'user',
-              content:
-                'Delegated work has finished. Incorporate relevant results before your final answer:\n' +
-                JSON.stringify(reports),
-            });
+            if (reports.every((r) => terminal(r.status))) {
+              run.checkpoints.push({
+                role: 'user',
+                contextKind: 'runtime-advice',
+                content:
+                  'Delegated work reached terminal states. Incorporate completed results and report any failures:\n' +
+                  JSON.stringify(reports),
+              });
+            }
             continue;
           }
           const jobs = this.background.running(run.id);
           if (jobs.length) {
-            while (
-              this.background.running(run.id).length &&
-              !(this.steering.get(key) || []).length
-            ) {
+            while (this.background.running(run.id).length && !this.hasPending(key)) {
               await Promise.all(
                 this.background
                   .running(run.id)
@@ -912,7 +941,12 @@ export class Runtime implements TeamPort {
           }
           await toolHooks(ctx, 'beforeTaskComplete', 'task');
           try {
-            await finalizeRun(this.store, run, ctx.files);
+            const delivery = await finalizeRun(this.store, run, ctx.files, {
+              signal,
+              message: result.message,
+              messageId,
+            });
+            if (delivery === 'input_pending') continue;
           } catch (error) {
             if (error instanceof AppError && error.code === 'PLAN_INCOMPLETE') {
               const board = new TaskBoard(this.store).get(run);
@@ -948,10 +982,18 @@ export class Runtime implements TeamPort {
             }
             throw error;
           }
-          if (this.store.get<Run>('run', run.id).status === 'completed')
+          if (this.store.runHeader(run.id).status === 'completed')
             await toolHooks(ctx, 'afterTaskComplete', 'task');
           return;
         }
+        run.checkpoints.push(result.message);
+        this.store.put('run', run);
+        if (result.message.content)
+          this.store.event(run.conversationId, key, 'assistant.message', {
+            messageId,
+            text: result.message.content,
+            final: false,
+          });
         const outputs = await this.toolExecutor.batch(run, result.message.calls, ctx);
         const decision = cognitive.observe(
           run,
@@ -982,31 +1024,43 @@ export class Runtime implements TeamPort {
       await this.background.stopRun(key);
       const current = this.store.get<Run>('run', key);
       if (!terminal(current.status)) {
-        const reason = termination(error, signal.aborted);
+        const expired =
+          signal.reason instanceof AppError && signal.reason.code === 'TASK_BUDGET_TIME';
+        const cause = expired ? signal.reason : error;
+        const reason = termination(cause, signal.aborted && !expired);
         this.store.put('run', { ...current, termination: reason });
         this.store.transition(
           key,
           reason.recoverable ? 'interrupted' : 'failed',
-          errorMessage(error),
+          errorMessage(cause),
         );
         this.store.event(run.conversationId, key, 'run.termination', reason);
       }
       if (!new Teams(this.store).get(current))
         for (const child of this.store.childRuns(key).filter((c) => !terminal(c.status)))
           this.stop(child.id);
+    } finally {
+      clearTimeout(deadlineTimer);
     }
   }
-  private scheduleTeams() {
+  private scheduleTeams(key: string) {
     if (this.shuttingDown) return;
-    this.reschedule = true;
+    const source = this.store.maybeRunHeader(key);
+    if (!source) return;
+    const root = rootRun(this.store, source);
+    if (!this.store.maybe<{ enabled: boolean }>('team-scheduling', root)?.enabled) return;
+    if (this.store.maybe<{ mode: string }>('team-space', root)?.mode !== 'host') return;
+    this.pendingTeams.add(root);
     if (this.scheduling) return;
     this.scheduling = true;
     this.schedulingTask = Promise.resolve().then(async () => {
       try {
-        while (this.reschedule && !this.shuttingDown) {
-          this.reschedule = false;
-          for (const t of this.store.list<any>('team-space').filter((t) => t.mode === 'host')) {
-            const run = this.store.get<Run>('run', t.id);
+        while (this.pendingTeams.size && !this.shuttingDown) {
+          const roots = [...this.pendingTeams];
+          this.pendingTeams.clear();
+          for (const id of roots) {
+            const run = this.store.maybeRunHeader(id);
+            if (!run) continue;
             try {
               await this.dispatchTeam(run);
             } catch (error) {

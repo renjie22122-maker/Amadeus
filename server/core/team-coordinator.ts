@@ -10,7 +10,7 @@ import { assert, abortError } from '../foundation/errors.js';
 export interface TeamCoordinatorPort {
   events: Pick<EventEmitter, 'on' | 'off'>;
   filesForConversation(c: Conversation): Promise<FileScope>;
-  steer(conversationId: string, text: string): unknown;
+  notify(runId: string, text: string): unknown;
   pump(): void;
 }
 /** Coordinates team work through explicit capabilities; never receives the Runtime object. */
@@ -23,7 +23,7 @@ export class TeamCoordinator {
     const root = rootRun(this.store, run);
     const policy = this.store.maybe<{ enabled: boolean }>('team-scheduling', root);
     if (!policy?.enabled) return;
-    const lead = this.store.get<Run>('run', root);
+    const lead = this.store.runHeader(root);
     await new Verification(this.store).refresh(
       lead,
       await this.port.filesForConversation(
@@ -31,20 +31,21 @@ export class TeamCoordinator {
       ),
     );
 
-    for (const assignment of new TeamScheduler(this.store).dispatch(run)) {
-      const target = this.store.get<Run>('run', assignment.runId);
-      this.port.steer(
-        target.conversationId,
-        '[Automatic team assignment] Task ' +
-          assignment.taskId +
-          ': ' +
-          assignment.title +
-          '. Acceptance: ' +
-          assignment.acceptance +
-          '. Inspect the latest plan, complete only this assigned task, cite actual evidence, and update its status before finishing. Existing permissions are unchanged.',
-      );
-      this.store.event(run.conversationId, run.id, 'team.assigned', assignment);
-    }
+    this.store.transaction(() => {
+      for (const assignment of new TeamScheduler(this.store).dispatch(run)) {
+        this.port.notify(
+          assignment.runId,
+          '[Automatic team assignment] Task ' +
+            assignment.taskId +
+            ': ' +
+            assignment.title +
+            '. Acceptance: ' +
+            assignment.acceptance +
+            '. Inspect the latest plan, complete only this assigned task, cite actual evidence, and update its status before finishing. Existing permissions are unchanged.',
+        );
+        this.store.event(run.conversationId, run.id, 'team.assigned', assignment);
+      }
+    });
   }
   async awaitDiscussion(run: Run, signal: AbortSignal, afterId?: string, seconds = 60) {
     signal.throwIfAborted();
@@ -58,7 +59,10 @@ export class TeamCoordinator {
           signal.removeEventListener('abort', abort);
         };
         const check = () => {
-          if (this.store.hasPendingInbox('user-inbox', run.id)) {
+          if (
+            this.store.hasPendingInbox('user-inbox', run.id) ||
+            this.store.hasPendingInbox('runtime-inbox', run.id)
+          ) {
             clean();
             resolve({ status: 'input_pending', messages: [] });
             return;
@@ -123,6 +127,11 @@ export class TeamCoordinator {
           }
           const board = new TaskBoard(this.store).get(run);
           const assigned = board.tasks.filter((t) => t.owner === run.id && t.status === 'running');
+          if (!assigned.length && this.store.hasPendingInbox('runtime-inbox', run.id)) {
+            cleanup();
+            resolve({ status: 'input_pending', tasks: [] });
+            return;
+          }
           if (
             assigned.length ||
             (board.tasks.length > 0 && board.tasks.every((t) => t.status === 'done'))

@@ -2,6 +2,7 @@ import './VideoAccountSettings.css';
 import { useEffect, useState, useRef, useImperativeHandle, forwardRef } from 'react';
 import { api } from '../api';
 export interface VideoAccountSettingsHandle {
+  isDirty: () => boolean;
   save: () => Promise<void>;
 }
 export const VideoAccountSettings = forwardRef<
@@ -92,7 +93,10 @@ export const VideoAccountSettings = forwardRef<
       saving.current = null;
     }
   }
-  useImperativeHandle(ref, () => ({ save: () => save() }));
+  useImperativeHandle(ref, () => ({
+    save: () => save(),
+    isDirty: () => Boolean(current.current?.accounts.some(dirty)),
+  }));
   return (
     <section className="panel video-account-settings">
       <h2>{zh ? '视频读取 · 登录账号使用范围' : 'Video reading · account access'}</h2>

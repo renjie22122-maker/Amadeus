@@ -71,6 +71,7 @@ export interface MediaJob {
   createdAt: number;
   updatedAt: number;
   nextPollAt?: number;
+  resultAttempts?: number;
   error?: string;
   text?: string;
   estimatedUsd: number | null;

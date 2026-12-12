@@ -510,3 +510,83 @@ test('restart resumes only undispatched speech and never replays an uncertain su
     f.store.close();
   }
 });
+
+test('shutdown during remote speech acceptance never replays the POST on restart', async () => {
+  const f = await fixture();
+  const c = connection('replicate', 'speech');
+  f.config.save({ ...f.config.get(), media: { ...f.config.get().media, connections: [c] } });
+  let enter!: () => void, accept!: (value: Response) => void;
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const receipt = new Promise<Response>((resolve) => {
+    accept = resolve;
+  });
+  const methods: string[] = [];
+  const first = new MediaService(f.store, f.config, f.dir, async (_url, init) => {
+    methods.push(init.method!);
+    enter();
+    return receipt;
+  });
+  const job = await first.submit({
+    connectionId: c.id,
+    conversationId: 'chat',
+    prompt: 'speak',
+    operationKey: 'remote',
+  });
+  await entered;
+  const closing = first.close();
+  accept(response({ id: 'remote-id' }));
+  await closing;
+  assert.equal(f.store.maybe('speech-dispatch', job.id), undefined);
+  assert.equal(first.get(job.id, 'chat').remoteId, 'remote-id');
+  // Legacy databases may still have both records.
+  f.store.put('speech-dispatch', { id: job.id, enqueuedAt: 1, options: {} });
+  const restored = new MediaService(f.store, f.config, f.dir, async (_url, init) => {
+    methods.push(init.method!);
+    return response({ status: 'processing' });
+  });
+  try {
+    restored.start();
+    await restored.close();
+    assert.deepEqual(methods, ['POST', 'GET']);
+    assert.equal(restored.get(job.id, 'chat').status, 'running');
+  } finally {
+    f.store.close();
+  }
+});
+
+test('invalid provider output is terminal and saved results have bounded local retries', async () => {
+  const f = await fixture();
+  let submissions = 0;
+  try {
+    const media = new MediaService(f.store, f.config, f.dir, async () => {
+      submissions++;
+      return response({ data: [] });
+    });
+    const job = await media.submit({
+      connectionId: 'service',
+      conversationId: 'chat',
+      prompt: 'draw',
+      operationKey: 'empty',
+    });
+    await media.close();
+    const invalid = media.get(job.id, 'chat');
+    assert.equal(invalid.status, 'failed');
+    assert.equal(invalid.resultAttempts, 1);
+    assert.ok(f.store.maybe('media-result', job.id));
+    f.store.put('media-job', { ...invalid, id: 'missing', status: 'running', resultAttempts: 4 });
+    f.store.put('media-result', { id: 'missing', data: { localBinary: true, mime: 'audio/wav' } });
+    const restarted = new MediaService(f.store, f.config, f.dir, async () => {
+      submissions++;
+      throw Error('must not resubmit');
+    });
+    restarted.start();
+    await restarted.close();
+    assert.equal(restarted.get('missing', 'chat').status, 'failed');
+    assert.equal(restarted.get('missing', 'chat').resultAttempts, 5);
+    assert.equal(submissions, 1);
+  } finally {
+    f.store.close();
+  }
+});

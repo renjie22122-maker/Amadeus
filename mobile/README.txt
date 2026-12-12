@@ -33,7 +33,9 @@ Capabilities and boundaries
 - Email sorting uses a separately authorized email MCP/provider on the computer, or user-selected exported email files. The app does not read another email app's private data or contain mailbox credentials.
 - Screen read/tap/swipe/back/home requires explicitly enabled Android accessibility AND a running user-started session. The locked screen is not controlled. Text nodes marked as passwords are omitted. All actions remain subject to agent approval.
 - Pairing tokens are hashed on the computer and encrypted with Android Keystore on the phone. Revoking a device stops new requests; already executing operations cannot always be recalled.
-- Phone actions are delivered at most once. A lost response is reported as uncertain; do not resend an action merely because it is waiting. Mobile outgoing chat requests persist their request ID for retry.
+- Phone actions are delivered at most once. Check the computer when a response is lost.
+- Paired chat accepts up to 10,000 UTF-16 units and four attachments per message. A rejected message stays editable. Pending requests are stored separately by pairing and conversation.
+- If delivery is uncertain, tap the notice above the composer to check the computer's receipt. A missing receipt lets you retry the original payload with its original request ID. For an uncertain or legacy request, inspect the task on the computer before dismissing the notice. Dismissal keeps your current draft and does not stop the task.
 
 Extension points
 server/services/personal-agent.ts: identity, goals, pairing and idempotent remote messages.

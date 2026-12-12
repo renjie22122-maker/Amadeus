@@ -9,7 +9,10 @@ import {
   type SetStateAction,
 } from 'react';
 import type { AgentEvent } from '../../shared/types';
+import { decodeFrame } from '../../shared/live-events';
 import { bootstrap } from '../api';
+import { appendDelta, type StreamDelta, type Stream } from '../stream-merge';
+import { workspaceView } from './useWorkspaceRefresh';
 import { connectLive } from '../live';
 import type { ConversationDetail } from '../types';
 
@@ -38,59 +41,72 @@ export function useLiveEvents({
 }: LiveOptions) {
   const load = useEffectEvent(loadConversation);
   const hasTeamRun = useEffectEvent(conversationHasRun);
-  const [streams, setStreams] = useState<Record<string, ConversationDetail['streams'][number]>>({});
+  const [streams, publish] = useState<Record<string, Stream>>({});
+  const active = useRef<Record<string, Stream>>({});
+  const setStreams = useCallback((next: Record<string, Stream>) => {
+    active.current = next;
+    publish(next);
+  }, []);
   const [connection, setConnection] = useState('Connecting');
   const reconnect = useRef<() => void>(() => {});
   const finishedMessages = useRef(new Set<string>());
-  const reconcileStreams = useCallback((snapshot: ConversationDetail['streams']) => {
-    setStreams((old) =>
-      Object.fromEntries(
-        snapshot
-          .filter((s) => !finishedMessages.current.has(s.messageId))
-          .map((s) => [
-            s.runId,
-            old[s.runId]?.messageId === s.messageId && old[s.runId].text.length > s.text.length
-              ? old[s.runId]
-              : s,
-          ]),
-      ),
-    );
-  }, []);
+  const reconcileStreams = useCallback(
+    (snapshot: ConversationDetail['streams']) => {
+      const old = active.current;
+      setStreams(
+        Object.fromEntries(
+          snapshot
+            .filter((s) => !finishedMessages.current.has(s.messageId))
+            .map((s) => [
+              s.runId,
+              old[s.runId]?.messageId === s.messageId && old[s.runId].text.length > s.text.length
+                ? old[s.runId]
+                : s,
+            ]),
+        ),
+      );
+    },
+    [setStreams],
+  );
   useEffect(() => {
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
-    const chunks = new Map<string, { event: any; parts: string[] }>();
+    const chunks: StreamDelta[] = [];
     const flush = () => {
       flushTimer = undefined;
-      const pending = [...chunks.values()];
-      chunks.clear();
-      setStreams((old) => {
-        let next = old;
-        for (const { event: e, parts } of pending) {
-          if (e.conversationId !== selectedRef.current || finishedMessages.current.has(e.messageId))
-            continue;
-          if (next === old) next = { ...old };
-          next[e.runId] = {
-            ...e,
-            text:
-              (next[e.runId]?.messageId === e.messageId ? next[e.runId].text : '') + parts.join(''),
-          };
+      const next = { ...active.current };
+      let gap = false;
+      for (const e of chunks.splice(0)) {
+        if (e.conversationId !== selectedRef.current || finishedMessages.current.has(e.messageId))
+          continue;
+        const base = next[e.runId]?.messageId === e.messageId ? next[e.runId].text : '';
+        const text = appendDelta(base, e);
+        if (text === null) {
+          gap = true;
+          continue;
         }
-        return next;
-      });
+        next[e.runId] = { ...e, text };
+      }
+      setStreams(next);
+      const id = selectedRef.current;
+      if (gap && id) void load(id).catch((error) => notify(error.message));
     };
     const live = connectLive(
       '/api/events',
       {
         agent: (event) => {
-          const e = JSON.parse((event as MessageEvent).data) as AgentEvent;
+          const frame = decodeFrame('agent', event.data);
+          if (frame?.kind !== 'agent') throw new Error('Invalid event');
+          const e = frame.value;
           if (e.type === 'conversation.title' && e.conversationId === selectedRef.current) {
             setDetail((d: any) =>
-              d ? { ...d, conversation: { ...d.conversation, title: e.data.title } } : d,
+              d?.conversation.id === e.conversationId
+                ? { ...d, conversation: { ...d.conversation, title: e.data.title } }
+                : d,
             );
           }
           if (e.conversationId === selectedRef.current) {
             setDetail((d: any) =>
-              d
+              d?.conversation.id === e.conversationId
                 ? {
                     ...d,
                     events: d.events.some((x: AgentEvent) => x.id === e.id)
@@ -99,13 +115,15 @@ export function useLiveEvents({
                   }
                 : d,
             );
-            if (e.type === 'assistant.message') {
+            if (e.type === 'assistant.message' && typeof e.data.messageId === 'string') {
               finishedMessages.current.add(e.data.messageId);
-              setStreams((s) => {
-                const copy = { ...s };
-                delete copy[e.runId!];
-                return copy;
-              });
+              if (finishedMessages.current.size > 512)
+                finishedMessages.current.delete(finishedMessages.current.values().next().value!);
+              if (e.runId && active.current[e.runId]?.messageId === e.data.messageId) {
+                const copy = { ...active.current };
+                delete copy[e.runId];
+                setStreams(copy);
+              }
             }
             if (
               [
@@ -151,18 +169,16 @@ export function useLiveEvents({
             void refresh().catch(() => {});
         },
         delta: (event) => {
-          const e = JSON.parse((event as MessageEvent).data);
+          const frame = decodeFrame('delta', event.data);
+          if (frame?.kind !== 'delta') throw new Error('Invalid stream chunk');
+          const e = frame.value;
           if (e.conversationId !== selectedRef.current || finishedMessages.current.has(e.messageId))
             return;
-          const batch = chunks.get(e.messageId) || { event: e, parts: [] };
-          batch.parts.push(e.text);
-          chunks.set(e.messageId, batch);
+          chunks.push(e);
           if (!flushTimer) flushTimer = setTimeout(flush, 80);
         },
         heartbeat: (event) => {
-          const view = ['knowledge', 'memory', 'memories'].includes(pageRef.current)
-            ? 'full'
-            : 'shell';
+          const view = workspaceView(pageRef.current);
           let revision;
           try {
             revision = JSON.parse(event.data)?.revisions?.[view];
@@ -188,8 +204,17 @@ export function useLiveEvents({
     return () => {
       live.close();
       if (flushTimer) clearTimeout(flushTimer);
-      chunks.clear();
+      chunks.length = 0;
     };
-  }, [refresh, notify, selectedRef, pageRef, authenticated, loadedRevisions, setDetail]);
+  }, [
+    refresh,
+    notify,
+    selectedRef,
+    pageRef,
+    authenticated,
+    loadedRevisions,
+    setDetail,
+    setStreams,
+  ]);
   return { streams, setStreams, reconcileStreams, connection, reconnect };
 }

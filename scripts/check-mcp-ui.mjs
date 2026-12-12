@@ -68,6 +68,7 @@ try {
     .locator('.sidebar-tools')
     .getByRole('button', { name: 'Settings', exact: true })
     .click();
+  await page.locator('button[aria-controls="settings-mcp"]').click();
   await page.getByRole('button', { name: 'Check sign-in', exact: true }).click();
   await page.getByText(/Signed out · Callback:/).waitFor();
   assert.equal(
@@ -83,6 +84,7 @@ try {
       .evaluateAll((nodes) => nodes.some((n) => n.value === 'Fetch')),
     true,
   );
+  page.once('dialog', (dialog) => dialog.accept());
   await page
     .locator('.sidebar-tools')
     .getByRole('button', { name: /Background/ })

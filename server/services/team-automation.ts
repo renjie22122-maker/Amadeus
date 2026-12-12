@@ -25,6 +25,7 @@ interface Host {
   notify?(key: string, text: string): void;
 }
 export class TeamAutomation {
+  private coordinationCursor?: number;
   constructor(
     private store: Store,
     private host: Host,
@@ -91,7 +92,7 @@ export class TeamAutomation {
       ...pending
         .filter((e) => !safeReads.includes(e.data.name) && !known(e))
         .map((e) => 'Unsettled tool: ' + e.data.name),
-      ...(this.store.runMetadata().some((r) => r.parentRunId === run.id && !terminal(r.status))
+      ...(this.store.childRuns(run.id).some((r) => !terminal(r.status))
         ? ['Active descendants']
         : []),
     ];
@@ -218,8 +219,8 @@ export class TeamAutomation {
         t = new Teams(this.store).get(source);
       if (!t) continue;
       const candidates = this.store
-        .runMetadata()
-        .filter((r) => rootRun(this.store, r) === op.root && r.controlTicket === op.id);
+        .descendantRuns([op.root])
+        .filter((r) => r.controlTicket === op.id);
       if (candidates.length === 1) {
         const child = candidates[0];
         if (!t.members.includes(child.id)) {
@@ -274,8 +275,26 @@ export class TeamAutomation {
       return { next: winner.id, term: t.term };
     });
   }
+  private reconcileFinishedRuns() {
+    // Reconcile historical unfinished receipts at startup. Subsequent ticks only
+    // examine new terminal transitions, using the event primary key as a cursor.
+    const cursor = Number(this.store.db.prepare('SELECT max(id) AS id FROM events').get()?.id || 0);
+    if (this.coordinationCursor === undefined) reconcileCoordination(this.store);
+    else if (cursor > this.coordinationCursor) {
+      const rows = this.store.db
+        .prepare(
+          "SELECT DISTINCT run_id FROM events WHERE id>? AND id<=? AND type='run.status' AND run_id IS NOT NULL AND json_extract(data,'$.status') IN ('completed','interrupted','failed')",
+        )
+        .all(this.coordinationCursor, cursor);
+      for (const { run_id } of rows) {
+        const run = this.store.maybeRunHeader(String(run_id));
+        if (run) reconcileCoordination(this.store, run);
+      }
+    }
+    this.coordinationCursor = cursor;
+  }
   async tick() {
-    reconcileCoordination(this.store);
+    this.reconcileFinishedRuns();
     this.reconcile();
     this.reconcileScaling();
     for (const policy of this.store
@@ -291,7 +310,7 @@ export class TeamAutomation {
           .some((o) => o.root === t!.id && o.state === 'reserved')
       )
         continue;
-      const runs = this.store.runMetadata().filter((r) => rootRun(this.store, r) === t!.id);
+      const runs = [origin, ...this.store.descendantRuns([origin.id])];
       if (policy.autoElect) {
         const elected = this.elect(origin);
         if (elected)
@@ -375,7 +394,7 @@ export class TeamAutomation {
         created.length < policy.maxNewWorkers &&
         t.members.length < 32
       ) {
-        const before = new Set(this.store.runMetadata().map((r) => r.id));
+        const before = new Set(runs.map((r) => r.id));
         const op = { id: id(), root: t.id, kind: 'scale', state: 'reserved', at: this.clock() };
         this.store.put('team-control-operation', op);
         try {
@@ -386,7 +405,7 @@ export class TeamAutomation {
             op.id,
           );
           t = teams.get(origin)!;
-          t.members.push(key);
+          if (!t.members.includes(key)) t.members.push(key);
           t.revision++;
           this.store.put('team-space', t);
           const current = this.store.get<any>('team-scheduling', t.id);
@@ -396,11 +415,7 @@ export class TeamAutomation {
           this.store.put('team-control-operation', { ...op, state: 'completed', next: key });
           this.record(t.id, 'scaled-up', { worker: key });
         } catch (error) {
-          if (
-            !this.store
-              .runMetadata()
-              .some((r) => !before.has(r.id) && rootRun(this.store, r) === t!.id)
-          )
+          if (!this.store.descendantRuns([t.id]).some((r) => !before.has(r.id)))
             this.store.put('team-control-operation', { ...op, state: 'not_started' });
           this.record(t.id, 'scale-uncertain', { operation: op.id, error: String(error) });
         }

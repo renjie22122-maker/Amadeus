@@ -70,7 +70,16 @@ export interface ToolContext {
   commitCoordination?: (result: ToolResult) => void;
   bindEffect?: (protocol: 'media-job', jobId: string) => void;
   beforeExecution?: (expectation?: { path: string; sha256: string }) => void;
-  auxiliary?: (fn: () => Promise<unknown>) => Promise<unknown>;
+  auxiliary?: (fn: () => Promise<unknown>, endpoint?: string) => Promise<unknown>;
+  reserveSearch?: (
+    profile: Profile,
+    query: string,
+  ) =>
+    | {
+        maxOutputTokens: number;
+        settle(usage: Usage): void;
+      }
+    | undefined;
   accountWeb?: (usage: Usage, profile: Profile) => void;
   run: Run;
   conversation: Conversation;

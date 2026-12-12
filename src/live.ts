@@ -36,26 +36,34 @@ export function connectLive(
         cursor ? url + (url.includes('?') ? '&' : '?') + 'after=' + cursor : url,
       );
       last = Date.now();
-      source.onerror = failed;
+      source.onerror = () => {
+        if (version === generation) failed();
+      };
       for (const [name, handler] of Object.entries(handlers))
         source.addEventListener(name, (e) => {
+          if (stopped || version !== generation) return;
           const event = e as MessageEvent;
-          if (name === 'agent' && event.lastEventId) {
-            const id = Number(event.lastEventId);
-            if (Number.isSafeInteger(id)) {
-              if (id <= cursor) return;
-              cursor = id;
-            }
+          const id = name === 'agent' && event.lastEventId ? Number(event.lastEventId) : undefined;
+          if (id !== undefined && Number.isSafeInteger(id) && id <= cursor) return;
+          try {
+            handler(event);
+          } catch {
+            // Restart from a fresh snapshot rather than replaying malformed data indefinitely.
+            cursor = 0;
+            failed();
+            return;
           }
           last = Date.now();
-          handler(event);
+          if (id !== undefined && Number.isSafeInteger(id)) cursor = id;
         });
       source.addEventListener('heartbeat', () => {
+        if (stopped || version !== generation) return;
         last = Date.now();
         failures = 0;
         status('Connected');
       });
       source.addEventListener('ready', (event) => {
+        if (stopped || version !== generation) return;
         try {
           const data = JSON.parse((event as MessageEvent).data);
           if (Number.isSafeInteger(data.cursor)) cursor = data.cursor;

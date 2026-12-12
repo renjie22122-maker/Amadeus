@@ -50,7 +50,7 @@ export class TeamScheduler {
       'Choose distinct team members.',
     );
     for (const id of workers) {
-      const run = this.store.get<Run>('run', id);
+      const run = this.store.runHeader(id);
       assert(
         id !== root && rootRun(this.store, run) === root && !terminal(run.status),
         'TEAM_SCOPE',
@@ -76,7 +76,7 @@ export class TeamScheduler {
     const root = rootRun(this.store, caller);
     return this.store.transaction(() => {
       const policy = this.store.maybe<SchedulingPolicy>('team-scheduling', root);
-      const lead = this.store.get<Run>('run', root);
+      const lead = this.store.runHeader(root);
       if (
         !policy?.enabled ||
         (terminal(lead.status) && new Teams(this.store).get(lead)?.mode !== 'host') ||
@@ -92,7 +92,7 @@ export class TeamScheduler {
           routing?: unknown;
         }[] = [];
       const candidates = policy.workers
-        .map((id) => this.store.get<Run>('run', id))
+        .map((id) => this.store.runHeader(id))
         .filter(
           (r) =>
             (['queued', 'running'].includes(r.status) ||
@@ -157,7 +157,7 @@ export class TeamScheduler {
           );
           const empirical = adaptiveRouting(
             this.store,
-            this.store.get<Run>('run', id),
+            this.store.runHeader(id),
             task,
             Date.now(),
             policy.expertise?.find((p) => p.runId === id),

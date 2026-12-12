@@ -1,4 +1,5 @@
 import type { FilePort } from '../contracts/ports.js';
+import { replaceOnce } from '../foundation/literal-edit.js';
 import { diffLines } from 'diff';
 import { createHash } from 'node:crypto';
 import { NotStartedError } from '../foundation/errors.js';
@@ -27,9 +28,11 @@ export async function prepareFileReview(files: FilePort, name: string, args: Rec
       if (name === 'apply_patch' && hash(before) !== row.expectedSha256)
         throw new NotStartedError('PATCH_STALE', 'File changed before review');
       for (const edit of name === 'apply_patch' ? row.edits : [row]) {
-        if (!edit.oldText || after.split(edit.oldText).length !== 2)
-          throw new NotStartedError('EDIT_CONFLICT', 'Expected exactly one match before review');
-        after = after.replace(edit.oldText, edit.newText);
+        after = replaceOnce(
+          after,
+          edit,
+          name === 'apply_patch' ? 'PATCH_CONFLICT' : 'EDIT_CONFLICT',
+        );
       }
     }
     snapshots.push({ path: row.path, before, after });

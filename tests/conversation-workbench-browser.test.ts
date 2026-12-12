@@ -39,6 +39,7 @@ test(
         memory: false,
       };
       created.store.put('conversation', c);
+      created.store.put('conversation', { ...c, id: 'workbench-other', title: 'Another chat' });
       created.store.put('run', {
         id: 'r',
         conversationId: c.id,
@@ -277,6 +278,17 @@ test(
         await page.getByRole('textbox', { name: 'Edit file content' }).inputValue(),
         '<h1>User revised page</h1>',
       );
+      for (const target of [
+        page.locator('.sidebar-tools').getByRole('button', { name: 'Settings', exact: true }),
+        page.locator('[data-conversation-id="workbench-other"] .chat-select'),
+      ]) {
+        page.once('dialog', (dialog) => dialog.dismiss());
+        await target.click();
+        assert.equal(
+          await page.getByRole('textbox', { name: 'Edit file content' }).inputValue(),
+          '<h1>User revised page</h1>',
+        );
+      }
       await page.getByRole('button', { name: 'Save new version' }).click();
       await htmlFrame.getByRole('heading', { name: 'User revised page' }).waitFor();
       const revisions = created.store.list<any>('attachment-revision');
@@ -340,6 +352,31 @@ test(
       await page.setViewportSize({ width: 390, height: 844 });
       await page.getByRole('button', { name: 'Close panel', exact: true }).click();
       assert.equal(await page.locator('.workbench').count(), 0);
+      const open = page.getByRole('button', { name: 'Open sidebar' });
+      await open.click();
+      await page.keyboard.press('Escape');
+      await open.waitFor();
+      await open.click();
+      await page.locator('[data-conversation-id="workbench-other"] .chat-select').click();
+      await page.locator('.welcome').waitFor();
+      assert.equal(await page.locator('.sidebar').count(), 0);
+      await open.click();
+      await page
+        .locator('.sidebar-tools')
+        .getByRole('button', { name: 'Settings', exact: true })
+        .click();
+      await page.getByRole('button', { name: 'Assistant name', exact: true }).click();
+      const assistantName = page.locator('#settings-general input');
+      await assistantName.fill('Unsaved test name');
+      await page.getByText('Unsaved changes', { exact: true }).waitFor();
+      await open.click();
+      const firstChat = page.locator('[data-conversation-id="workbench"] .chat-select');
+      page.once('dialog', (dialog) => dialog.dismiss());
+      await firstChat.click();
+      assert.equal(await assistantName.inputValue(), 'Unsaved test name');
+      page.once('dialog', (dialog) => dialog.accept());
+      await firstChat.click();
+      await page.getByText('Final report ready', { exact: true }).waitFor();
       assert.deepEqual(errors, []);
       console.log(
         'PASS workbench collapse/expand, Markdown/source, safe HTML, capture view, mobile close; synthetic screenshot only.',

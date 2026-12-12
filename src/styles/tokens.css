@@ -1,0 +1,42 @@
+:root {
+  font-family:
+    'DM Sans',
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    'Microsoft YaHei',
+    sans-serif;
+  color-scheme: dark;
+  --bg: #131419;
+  --side: #101115;
+  --surface: #1a1b22;
+  --surface2: #20212a;
+  --hover: #262731;
+  --border: #2b2c36;
+  --text: #ececf2;
+  --muted: #9595a8;
+  --dim: #646579;
+  --accent: #b8a3ff;
+  --accentbg: #332b48;
+  --green: #81c9aa;
+  --shadow: 0 14px 55px #0003;
+  --ui-font-size: clamp(14px, calc(12px + 0.208vw), 18px);
+  --toolbar-h: 2.25rem;
+  font-size: var(--ui-font-size);
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #faf9fc;
+  --side: #f1eff5;
+  --surface: #fff;
+  --surface2: #f6f4f9;
+  --hover: #eae6f2;
+  --border: #e2ddeb;
+  --text: #252334;
+  --muted: #706981;
+  --dim: #928a9f;
+  --accent: #7456ba;
+  --accentbg: #ebe3fa;
+  --green: #267c5c;
+  --shadow: 0 14px 55px #33224412;
+}

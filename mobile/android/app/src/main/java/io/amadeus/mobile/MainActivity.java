@@ -37,7 +37,7 @@ public class MainActivity extends Activity {
   LinearLayout root, messages, composer;
   ScrollView scroll;
   EditText input;
-  TextView title, model, status, attachment, reasoningChip, searchChip;
+  TextView title, model, status, attachment, outboxNotice, reasoningChip, searchChip;
   TextToSpeech speech;
   JSONObject state = new JSONObject(), index = new JSONObject();
   String conversationId = "", renderKey = "";
@@ -155,6 +155,11 @@ public class MainActivity extends Activity {
     root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
     LinearLayout bottom = vertical();
     bottom.setPadding(dp(12), dp(6), dp(12), dp(10));
+    outboxNotice = label("上一条消息结果待确认 · 点击核对", 14, accent);
+    outboxNotice.setPadding(dp(14), dp(12), dp(14), dp(12));
+    outboxNotice.setVisibility(View.GONE);
+    outboxNotice.setOnClickListener(v -> reviewPending());
+    bottom.addView(outboxNotice);
     attachment = label("", 12, accent);
     attachment.setPadding(dp(14), dp(4), dp(14), dp(4));
     attachment.setVisibility(View.GONE);
@@ -621,7 +626,13 @@ public class MainActivity extends Activity {
                       state = next;
                       JSONObject chat = next.optJSONObject("conversation");
                       if (chat != null) {
-                        conversationId = chat.optString("id");
+                        String resolved = chat.optString("id");
+                        if (!conversationId.equals(resolved)) {
+                          conversationId = resolved;
+                          if (input.length() == 0)
+                            input.setText(getSharedPreferences("chat-drafts", 0).getString(resolved, ""));
+                          updateAttachments();
+                        }
                         title.setText("Amadeus · 连接电脑");
                         getSharedPreferences("chat-ui", 0)
                             .edit()
@@ -895,77 +906,202 @@ public class MainActivity extends Activity {
       sendLocal();
       return;
     }
-    var prefs = getSharedPreferences("outbox", 0);
-    String pending = prefs.getString("pending", null);
+    if (conversationId.isEmpty()) {
+      notice("请先加载电脑会话，再发送消息。");
+      refresh();
+      return;
+    }
+    if (pendingKey() != null) {
+      reviewPending();
+      return;
+    }
     try {
-      if (pending == null) {
-        String value = input.getText().toString().trim();
-        JSONArray selectedFiles =
-            new JSONArray(
-                getSharedPreferences("chat-attachments", 0).getString(conversationId, "[]"));
-        if (value.isEmpty() && selectedFiles.length() == 0) return;
-        if (value.isEmpty()) value = "请分析我上传的附件。";
-        JSONArray attachmentIds = new JSONArray();
-        for (int i = 0; i < selectedFiles.length(); i++)
-          attachmentIds.put(selectedFiles.getJSONObject(i).getString("id"));
-        pending =
-            new JSONObject()
-                .put("requestId", UUID.randomUUID().toString())
-                .put("conversationId", conversationId.isEmpty() ? JSONObject.NULL : conversationId)
-                .put("text", value)
-                .put("attachmentIds", attachmentIds)
-                .toString();
-        if (conversationId.isEmpty()) {
-          JSONObject payload = new JSONObject(pending);
-          payload.remove("conversationId");
-          pending = payload.toString();
-        }
-        if (!prefs.edit().putString("pending", pending).commit()) throw new Exception("无法保存待发送消息");
-      }
-      JSONObject payload = new JSONObject(pending);
-      if (payload.has("conversationId")
-          && !payload.isNull("conversationId")
-          && !payload.getString("conversationId").equals(conversationId)) {
-        status.setText("上一条消息尚待确认，请返回原会话重试，避免发到错误会话。");
+      String value = input.getText().toString().trim();
+      JSONArray files = new JSONArray(
+          getSharedPreferences("chat-attachments", 0).getString(conversationId, "[]"));
+      if (value.isEmpty() && files.length() == 0) return;
+      if (value.isEmpty()) value = "请分析我上传的附件。";
+      String invalid = PairedOutbox.validation(value, files.length());
+      if (invalid != null) {
+        input.setError(invalid);
         return;
       }
-      String sendingConversation = payload.optString("conversationId", conversationId);
-      sending = true;
-      input.setEnabled(false);
-      status.setText("正在发送…");
-      work(
-          () -> {
-            try {
-              JSONObject receipt = new AgentClient(this).call("/v1/message", payload);
-              if (!"accepted".equals(receipt.optString("status")))
-                throw new Exception("请求结果尚不确定，请检查电脑任务；不会重复执行。");
-              prefs.edit().remove("pending").commit();
-              var filePrefs = getSharedPreferences("chat-attachments", 0);
-              JSONArray remaining = new JSONArray(filePrefs.getString(sendingConversation, "[]")),
-                  sent = payload.optJSONArray("attachmentIds");
-              if (sent != null)
-                for (int i = remaining.length() - 1; i >= 0; i--)
-                  for (int j = 0; j < sent.length(); j++)
-                    if (remaining.getJSONObject(i).getString("id").equals(sent.getString(j))) {
-                      remaining.remove(i);
-                      break;
-                    }
-              filePrefs.edit().putString(sendingConversation, remaining.toString()).commit();
-              getSharedPreferences("chat-drafts", 0).edit().remove(sendingConversation).apply();
-              runOnUiThread(
-                  () -> {
-                    if (conversationId.equals(sendingConversation)) input.setText("");
-                    updateAttachments();
-                    status.setText("已发送");
-                    refresh();
-                  });
-            } finally {
-              sending = false;
-              runOnUiThread(() -> input.setEnabled(true));
-            }
-          });
+      JSONArray ids = new JSONArray();
+      for (int i = 0; i < files.length(); i++) ids.put(files.getJSONObject(i).getString("id"));
+      String raw = new JSONObject()
+          .put("requestId", UUID.randomUUID().toString())
+          .put("conversationId", conversationId)
+          .put("text", value)
+          .put("attachmentIds", ids)
+          .toString();
+      String slot = outboxKey();
+      if (!getSharedPreferences("outbox", 0).edit().putString(slot, raw).commit())
+        throw new Exception("无法保存待发送消息，请检查手机存储。");
+      dispatchPending(slot, raw, false);
     } catch (Exception e) {
-      status.setText(e.getMessage());
+      notice(e.getMessage());
+      updateOutbox();
+    }
+  }
+
+  void notice(String message) {
+    status.setVisibility(View.VISIBLE);
+    status.setText(message);
+    Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+  }
+
+  String outboxKey() {
+    SharedPreferences pair = getSharedPreferences("pair", 0);
+    return PairedOutbox.key(pair.getString("url", ""), pair.getString("token", ""), conversationId);
+  }
+
+  String pendingKey() {
+    if (localMode) return null;
+    SharedPreferences prefs = getSharedPreferences("outbox", 0);
+    String key = outboxKey();
+    if (prefs.contains(key)) return key;
+    // Older builds did not record the paired device. Never transmit that payload.
+    String legacy = prefs.getString("pending", null);
+    if (legacy == null) return null;
+    try {
+      String original = new JSONObject(legacy).optString("conversationId", "");
+      if (!original.isEmpty() && !original.equals(conversationId)) return null;
+    } catch (JSONException ignored) {
+      // A malformed record can still be explicitly dismissed.
+    }
+    return "pending";
+  }
+
+  void updateOutbox() {
+    outboxNotice.setVisibility(!sending && pendingKey() != null ? View.VISIBLE : View.GONE);
+  }
+
+  void reviewPending() {
+    String slot = pendingKey();
+    if (slot == null || sending) return;
+    String raw = getSharedPreferences("outbox", 0).getString(slot, null);
+    if (raw == null) return;
+    String detail;
+    boolean canCheck = !"pending".equals(slot);
+    try {
+      JSONObject payload = new JSONObject(raw);
+      UUID.fromString(payload.getString("requestId"));
+      detail = payload.getString("text") + "\n\n请求编号 " + payload.getString("requestId");
+    } catch (Exception e) {
+      detail = "原记录格式已损坏，请先检查电脑上的聊天记录。";
+      canCheck = false;
+    }
+    AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+        .setTitle("确认消息是否已送达")
+        .setMessage(detail + "\n\n核对前不会重发。移出待确认列表会保留当前草稿。")
+        .setNegativeButton("稍后", null)
+        .setNeutralButton("已核对，移出列表", (d, w) -> releasePending(slot, raw));
+    if (canCheck) dialog.setPositiveButton("查询电脑回执", (d, w) -> dispatchPending(slot, raw, true));
+    dialog.show();
+  }
+
+  void releasePending(String slot, String raw) {
+    SharedPreferences prefs = getSharedPreferences("outbox", 0);
+    if (raw.equals(prefs.getString(slot, null)) && !prefs.edit().remove(slot).commit())
+      notice("无法保存处理结果，请检查手机存储。");
+    updateOutbox();
+  }
+
+  void dispatchPending(String slot, String raw, boolean checking) {
+    if (sending || localMode || !slot.equals(outboxKey())
+        || !raw.equals(getSharedPreferences("outbox", 0).getString(slot, null))) return;
+    try {
+      JSONObject payload = new JSONObject(raw);
+      String selected = payload.getString("conversationId");
+      if (!selected.equals(conversationId)) return;
+      String requestId = UUID.fromString(payload.getString("requestId")).toString();
+      AgentClient client = new AgentClient(this).freeze();
+      if (!slot.equals(PairedOutbox.key(client.frozenBase, client.frozenPair, selected))) return;
+      sending = true;
+      updateOutbox();
+      input.setEnabled(false);
+      status.setVisibility(View.VISIBLE);
+      status.setText(checking ? "正在查询回执…" : "正在发送…");
+      work(() -> {
+        JSONObject reply = null;
+        Exception problem = null;
+        try {
+          reply = checking
+              ? client.call("/v1/message/" + requestId, null)
+              : client.call("/v1/message", payload);
+        } catch (Exception e) {
+          problem = e;
+        }
+        final JSONObject result = reply;
+        final Exception error = problem;
+        runOnUiThread(() -> {
+          if (isDestroyed()) return;
+          sending = false;
+          input.setEnabled(true);
+          updateOutbox();
+          if (!client.matchesCurrent() || !raw.equals(
+              getSharedPreferences("outbox", 0).getString(slot, null))) return;
+          boolean current = !localMode && selected.equals(conversationId);
+          if (!checking && error instanceof AgentClient.HttpFailure failure
+              && PairedOutbox.rejected(failure.status, failure.code)) {
+            releasePending(slot, raw);
+            if (current) notice("电脑未接收消息，草稿已保留。 " + failure.getMessage());
+            return;
+          }
+          String outcome = result == null ? "" : result.optString("status");
+          if ("accepted".equals(outcome)) {
+            try {
+              acknowledgePending(slot, raw, payload, selected, current);
+            } catch (Exception e) {
+              notice("电脑已接收，请核对草稿和附件。");
+            }
+          } else if (current && checking && PairedOutbox.mayRetry(slot, outboxKey(), outcome)) {
+            new AlertDialog.Builder(this)
+                .setTitle("电脑未查到此请求")
+                .setMessage("将使用原请求编号和原内容重试。新编辑的草稿不会被发送。")
+                .setPositiveButton("重试原消息", (d,w) -> dispatchPending(slot, raw, false))
+                .setNegativeButton("稍后", null)
+                .setNeutralButton("保留草稿，移出列表", (d,w) -> releasePending(slot, raw))
+                .show();
+          } else if (current) {
+            notice(error == null
+                ? "电脑尚未确认结果，请在电脑上检查本次任务。"
+                : "无法确认消息是否送达。请点击待确认消息查询回执。");
+          }
+        });
+      });
+    } catch (Exception e) {
+      sending = false;
+      input.setEnabled(true);
+      notice("连接或待发送记录不可用，请核对配对信息。");
+      updateOutbox();
+    }
+  }
+
+  void acknowledgePending(String slot, String raw, JSONObject payload, String selected,
+      boolean current) throws Exception {
+    SharedPreferences filePrefs = getSharedPreferences("chat-attachments", 0);
+    JSONArray remaining = new JSONArray(filePrefs.getString(selected, "[]"));
+    JSONArray sent = payload.optJSONArray("attachmentIds");
+    if (sent != null)
+      for (int i = remaining.length() - 1; i >= 0; i--)
+        for (int j = 0; j < sent.length(); j++)
+          if (remaining.getJSONObject(i).getString("id").equals(sent.getString(j))) {
+            remaining.remove(i);
+            break;
+          }
+    if (!filePrefs.edit().putString(selected, remaining.toString()).commit())
+      throw new Exception("无法保存附件状态");
+    SharedPreferences drafts = getSharedPreferences("chat-drafts", 0);
+    if (PairedOutbox.sameDraft(drafts.getString(selected, ""), payload.getString("text"))) {
+      drafts.edit().remove(selected).apply();
+      if (current) input.setText("");
+    }
+    releasePending(slot, raw);
+    if (current) {
+      updateAttachments();
+      status.setText("已发送");
+      refresh();
     }
   }
 
@@ -1641,6 +1777,7 @@ public class MainActivity extends Activity {
       };
 
   void updateAttachments() {
+    updateOutbox();
     try {
       JSONArray files =
           new JSONArray(
@@ -1681,11 +1818,6 @@ public class MainActivity extends Activity {
     updateAttachments();
     handler.post(poll);
     if (localMode || getSharedPreferences("pair", 0).contains("token")) loadIndex(null);
-    String pending = getSharedPreferences("outbox", 0).getString("pending", null);
-    if (pending != null) {
-      attachment.setText("有待发送内容 · 点击发送可安全重试");
-      attachment.setVisibility(View.VISIBLE);
-    }
   }
 
   @Override

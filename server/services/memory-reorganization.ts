@@ -1,3 +1,4 @@
+import { humanInput } from './message-source.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Conversation, Memory, Profile } from '../../shared/types.js';
@@ -59,7 +60,7 @@ export async function reorganizeMemories(
       ? chatMemorySources(store, c.id)
       : store
           .events(c.id, 0, 'user.message')
-          .filter((e) => !e.data.scheduledTrigger)
+          .filter((e) => humanInput(e))
           .map((e) => ({
             id: e.id,
             at: e.createdAt,

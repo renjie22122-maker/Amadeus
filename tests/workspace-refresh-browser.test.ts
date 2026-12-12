@@ -61,7 +61,8 @@ test(
       waitUntil: 'domcontentloaded',
     });
     await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
-    await page.locator('summary').filter({ hasText: 'Running service' }).click();
+    await page.getByRole('button', { name: 'Service status', exact: true }).click();
+    await page.locator('summary').filter({ hasText: 'Running service' }).waitFor();
     await page.getByText('Notebook sweep failures', { exact: false }).first().waitFor();
     await page.getByRole('button', { name: 'Knowledge', exact: true }).first().click();
     const box = page.getByPlaceholder(/Test retrieval/);

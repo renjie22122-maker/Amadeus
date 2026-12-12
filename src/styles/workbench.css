@@ -1,0 +1,190 @@
+.workbench-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.workbench-toggle {
+  align-self: flex-end;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 0.8rem;
+  margin: 4px 12px;
+}
+.workbench-layout {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.workbench-chat {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.workbench {
+  width: var(--workbench-width, 48%);
+  min-width: 320px;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+}
+.workbench-divider {
+  flex: 0 0 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.workbench-divider:hover,
+.workbench-divider:focus-visible {
+  background: var(--accent, #4490ab);
+}
+@media (max-width: 900px) {
+  .workbench-divider {
+    display: none;
+  }
+}
+.workbench header {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.workbench header strong {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.workbench-body {
+  padding: 16px;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+.workbench-body pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.workbench-image,
+.workbench video {
+  width: 100%;
+  object-fit: contain;
+}
+.workbench iframe {
+  width: 100%;
+  height: 75vh;
+  border: 0;
+}
+.workbench-actions {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.workbench-actions a {
+  display: flex;
+  gap: 6px;
+}
+.attachment-open {
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 900px) {
+  .workbench {
+    position: fixed;
+    inset: 60px 0 0;
+    z-index: 40;
+    width: 100%;
+    min-width: 0;
+    background: var(--bg, #15171c);
+  }
+}
+
+.file-open-card {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding-right: 12px;
+  gap: 8px;
+}
+.file-open-card .file-download-card {
+  border: 0;
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+.file-open-card > a {
+  padding: 8px;
+  flex-shrink: 0;
+}
+
+/* Flex items must be allowed to shrink even for unbroken paths/tool payloads. */
+.workbench-shell,
+.workbench-layout,
+.chat-layout,
+.conversation-scroll {
+  min-width: 0;
+  max-width: 100%;
+}
+.chat-layout {
+  width: 100%;
+}
+.conversation-width,
+.composer-width {
+  width: 100%;
+  box-sizing: border-box;
+}
+.activity-quiet:not([open]) > .activity-preview {
+  display: none;
+}
+.completed-process {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.process-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+}
+.process-segment {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.diagram-error {
+  padding: 16px;
+}
+.diagram-error pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow: auto;
+}
+
+/* Compact pending files; full media previews stay in the conversation/workbench. */
+.draft-attachment .file-download-info strong,
+.draft-attachment .file-download-info small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.draft-attachment .local-media-attachment {
+  width: 220px;
+}
+
+.workbench-editor {
+  width: 100%;
+  min-height: 60vh;
+  resize: vertical;
+  font-family: monospace;
+  box-sizing: border-box;
+}
+.workbench-actions {
+  flex-wrap: wrap;
+}

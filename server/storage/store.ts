@@ -27,6 +27,12 @@ export class Store {
   }
   private transactionDepth = 0;
   private pendingEvents: AgentEvent[] = [];
+  private commitCallbacks: Array<() => void> = [];
+  /** Run side effects only after the outer transaction has durably committed. */
+  afterCommit(fn: () => void) {
+    if (this.transactionDepth) this.commitCallbacks.push(fn);
+    else fn();
+  }
   onEvent: (event: AgentEvent) => void = () => {};
   constructor(readonly path: string) {
     mkdirSync(dirname(path), { recursive: true });
@@ -58,6 +64,9 @@ export class Store {
       CREATE TABLE IF NOT EXISTS run_metadata(id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL,created_at INTEGER NOT NULL,data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS run_metadata_parent ON run_metadata(json_extract(data,'$.parentRunId'));
       CREATE INDEX IF NOT EXISTS run_metadata_conversation ON run_metadata(conversation_id,created_at);
+      CREATE INDEX IF NOT EXISTS run_metadata_active ON run_metadata(id)
+        WHERE json_extract(data,'$.status') NOT IN ('completed','failed','interrupted','cancelled');
+      INSERT OR IGNORE INTO schema_migrations VALUES(2,unixepoch()*1000);
       INSERT OR IGNORE INTO run_metadata SELECT id,COALESCE(json_extract(data,'$.conversationId'),''),COALESCE(json_extract(data,'$.createdAt'),0),json_remove(data,'$.checkpoints') FROM records WHERE kind='run';
       CREATE INDEX IF NOT EXISTS records_conversation_scope ON records(kind,CASE WHEN json_valid(data) THEN json_extract(data,'$.conversationId') END);
       CREATE INDEX IF NOT EXISTS records_memory_scope ON records(CASE WHEN json_valid(data) THEN json_extract(data,'$.scope') END,id) WHERE kind='memory';
@@ -106,6 +115,32 @@ export class Store {
           .all(conversationId)
       : this.db.prepare('SELECT data FROM run_metadata ORDER BY created_at').all();
     return (rows as { data: string }[]).map((r) => ({ ...JSON.parse(r.data), checkpoints: [] }));
+  }
+  /** Select the latest and unfinished run trees before decoding any JSON in JS. */
+  shellRunMetadata(): Run[] {
+    return this.db
+      .prepare(
+        `
+      WITH RECURSIVE latest(id) AS (
+        SELECT (SELECT r.id FROM run_metadata r WHERE r.conversation_id = c.conversation_id
+          ORDER BY created_at DESC, rowid DESC LIMIT 1)
+        FROM (SELECT DISTINCT conversation_id FROM run_metadata) c
+      ), ancestors(id) AS (
+        SELECT id FROM latest
+        UNION SELECT id FROM run_metadata WHERE json_extract(data,'$.status')
+          NOT IN ('completed','failed','interrupted','cancelled')
+        UNION SELECT json_extract(r.data,'$.parentRunId') FROM ancestors a
+          JOIN run_metadata r ON r.id=a.id WHERE json_extract(r.data,'$.parentRunId') IS NOT NULL
+      ), tree(id) AS (
+        SELECT id FROM ancestors
+        UNION SELECT r.id FROM tree t CROSS JOIN run_metadata r
+          WHERE json_extract(r.data,'$.parentRunId')=t.id
+      )
+      SELECT r.id,r.data FROM tree t JOIN run_metadata r ON r.id=t.id ORDER BY r.created_at,r.rowid
+    `,
+      )
+      .all()
+      .map((row) => ({ ...parseStored(String(row.data), 'run', String(row.id)), checkpoints: [] }));
   }
   descendantRuns(rootIds: string[]): Run[] {
     if (!rootIds.length) return [];
@@ -398,6 +433,7 @@ export class Store {
   }
   transaction<T>(fn: () => T): T {
     const depth = this.transactionDepth,
+      callbackMark = this.commitCallbacks.length,
       mark = this.pendingEvents.length;
     const savepoint = 'nested_' + depth;
     this.db.exec(depth ? 'SAVEPOINT ' + savepoint : 'BEGIN IMMEDIATE');
@@ -410,6 +446,7 @@ export class Store {
       this.db.exec(depth ? 'RELEASE ' + savepoint : 'COMMIT');
     } catch (error) {
       this.pendingEvents.length = mark;
+      this.commitCallbacks.length = callbackMark;
       this.db.exec(depth ? 'ROLLBACK TO ' + savepoint + '; RELEASE ' + savepoint : 'ROLLBACK');
       throw error;
     } finally {
@@ -417,7 +454,12 @@ export class Store {
     }
     if (!depth) {
       const events = this.pendingEvents.splice(0);
-      for (const event of events) this.onEvent(event);
+      const callbacks = this.commitCallbacks.splice(0);
+      try {
+        for (const event of events) this.onEvent(event);
+      } finally {
+        for (const callback of callbacks) callback();
+      }
     }
     return value;
   }

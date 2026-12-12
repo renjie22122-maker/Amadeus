@@ -1,3 +1,4 @@
+import { humanInput } from './message-source.js';
 import { chatMemorySources } from './chat-memory-source.js';
 import type { Memory } from '../../shared/types.js';
 import { memoryConversation } from '../../shared/memory-scope.js';
@@ -17,7 +18,7 @@ export function memoryActivity(store: Store, memories: Memory[], at = Date.now()
             .filter((e) => e.createdAt <= at)
         : store
             .events(chat, 0, 'user.message')
-            .filter((e) => !e.data.scheduledTrigger)
+            .filter((e) => humanInput(e))
             .filter((e) => e.createdAt <= at);
       cache.set(chat, events);
     }

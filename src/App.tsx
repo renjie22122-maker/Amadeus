@@ -11,8 +11,11 @@ const PersonalPage = lazy(() =>
 );
 import { workspacePages, workspaceNavigation } from './workspace-navigation';
 import { runDescendants } from './run-descendants';
-import brandMark from '../desktop/brand.svg';
-import { mergeState } from './state-refresh';
+import { ChatWelcome } from './components/ChatWelcome';
+import { canNavigate, useNavigation } from './hooks/useNavigation';
+import { useComposerActions } from './hooks/useComposerActions';
+import './chat-ux.css';
+import { useWorkspaceRefresh } from './hooks/useWorkspaceRefresh';
 const ChatConnectionsPage = lazy(() =>
   import('./pages/ChatConnections').then((m) => ({ default: m.ChatConnectionsPage })),
 );
@@ -36,8 +39,6 @@ import { Attention } from './components/Attention';
 import { Elapsed } from './components/Elapsed';
 import { DiffGroup } from './components/Diff';
 import {
-  BookOpen,
-  Folder,
   GitBranch,
   MessageSquare,
   MoreHorizontal,
@@ -61,13 +62,23 @@ const Library = lazy(() => import('./pages/Library').then((m) => ({ default: m.L
 const SettingsPage = lazy(() =>
   import('./pages/Settings').then((m) => ({ default: m.SettingsPage })),
 );
-import type { ConversationDetail, UiState, RunView } from './types';
+import type { ConversationDetail, RunView } from './types';
 const ended = (s: string) => ['completed', 'failed', 'interrupted'].includes(s);
 export function App() {
-  const [state, setState] = useState<UiState | null>(null),
-    [selected, setSelected] = useState<string | null>(() => localStorage.getItem('agentdemo.chat')),
-    [detail, setDetail] = useState<ConversationDetail | null>(null),
-    [page, setPage] = useState('chat');
+  const [snapshot, setDetail] = useState<ConversationDetail | null>(null);
+  const {
+    selected,
+    page,
+    navigate,
+    setPage,
+    sidebar,
+    setSidebar,
+    drawerOpen,
+    opener,
+    anchor,
+    setAnchor,
+  } = useNavigation();
+  const detail = snapshot?.conversation.id === selected ? snapshot : null;
   const [language, setLanguage] = useState<Language>(
       () => (localStorage.getItem('agentdemo.language') as Language) || 'en',
     ),
@@ -77,28 +88,27 @@ export function App() {
   const [deleting, setDeleting] = useState(false);
   const [copying, setCopying] = useState<string | null>(null);
   const [copyFallback, setCopyFallback] = useState<string | null>(null);
-  const [sidebar, setSidebar] = useState(() => window.innerWidth > 760),
-    [inspector, setInspector] = useState(false),
+  const [inspector, setInspector] = useState(false),
     [inspectorTab, setInspectorTab] = useState<'settings' | 'context' | 'files'>('settings'),
     [query, setQuery] = useState(''),
-    [archived, setArchived] = useState(false),
-    [draft, setDraft] = useState(''),
-    [sending, setSending] = useState(false);
+    [archived, setArchived] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [projectDialog, setProjectDialog] = useState(false),
     [projectName, setProjectName] = useState(''),
     [projectFolders, setProjectFolders] = useState(''),
     [menu, setMenu] = useState<string | null>(null),
     [drag, setDrag] = useState(false);
-  const [anchor, setAnchor] = useState('');
   const [visibleTurns, setVisibleTurns] = useState(6);
   const [expandedProcesses, setExpandedProcesses] = useState<Record<string, boolean>>({});
-  const jump = useCallback((conversation: string, input: string) => {
-    stick.current = false;
-    setPage('chat');
-    setSelected(conversation);
-    setAnchor('input-' + input);
-  }, []);
+  const jump = useCallback(
+    (conversation: string, input: string) => {
+      if (!navigate('chat', conversation)) return;
+      stick.current = false;
+      setVisibleTurns(Number.MAX_SAFE_INTEGER);
+      setAnchor('input-' + input);
+    },
+    [navigate, setAnchor],
+  );
   useEffect(() => {
     if (!anchor) return;
     const target = document.getElementById(anchor);
@@ -119,43 +129,16 @@ export function App() {
     stick = useRef(true),
     upload = useRef<HTMLInputElement>(null),
     draftRef = useRef<HTMLTextAreaElement>(null);
+  const { toast, setToast, notify, clearToastTimer, scheduleToastDismissal } = useToast();
+  useScheduleNotifications(notify, language === 'zh');
+  const { state, setState, refresh, loadedRevisions, pageRef } = useWorkspaceRefresh(page, notify);
   const translate = translator(language);
   const agentName = state?.settings.agentName || 'Amadeus';
   const t = (key: string) => (key === 'Amadeus' ? agentName : translate(key));
   useEffect(() => {
     document.title = agentName;
   }, [agentName]);
-  const { toast, setToast, notify, clearToastTimer, scheduleToastDismissal } = useToast();
-  useScheduleNotifications(notify, language === 'zh');
-  const pageRef = useRef(page);
-  pageRef.current = page;
-  const loadedRevisions = useRef<Record<string, string | undefined>>({});
-  const refreshPending = useRef(new Map<string, Promise<any>>());
-  const refresh = useCallback(() => {
-    const view = ['knowledge', 'memory', 'memories'].includes(pageRef.current) ? 'full' : 'shell';
-    let pending = refreshPending.current.get(view);
-    if (!pending) {
-      pending = api('/state?view=' + view)
-        .then((value) => {
-          loadedRevisions.current[view] = value.viewRevision;
-          setState((old) =>
-            old ? mergeState(old, value) : { memories: [], documents: [], ...value },
-          );
-          return value;
-        })
-        .finally(() => {
-          refreshPending.current.delete(view);
-        });
-      refreshPending.current.set(view, pending);
-    }
-    return pending;
-  }, []);
-  useEffect(() => {
-    if (['knowledge', 'memory', 'memories'].includes(page))
-      void refresh().catch((e) => notify(e.message));
-  }, [page, refresh, notify]);
   const authenticated = useRef(false);
-  const sendingRef = useRef(false);
   const { streams, setStreams, reconcileStreams, connection, reconnect } = useLiveEvents({
     selectedRef,
     pageRef,
@@ -164,12 +147,14 @@ export function App() {
     setDetail,
     refresh,
     notify,
-    loadConversation: (id) => load(id),
+    loadConversation: (id) => load(id, true),
     conversationHasRun: (id, runId) =>
       !!detailCache.current.get(id)?.teamMembers?.some((m) => m.runId === runId),
   });
   const {
     detailCache,
+    commitAttachments,
+    invalidateConversation,
     load,
     update,
     updateQueue,
@@ -202,12 +187,12 @@ export function App() {
     setDetail(selected ? detailCache.current.get(selected) || null : null);
     setStreams({});
     stick.current = !anchor;
-    setDraft(localStorage.getItem('agentdemo.draft.' + selected) || '');
     if (selected && authenticated.current) void load(selected).catch((e) => notify(e.message));
   }, [selected, load, notify]);
   useEffect(() => {
-    localStorage.setItem('agentdemo.draft.' + selected, draft);
-  }, [draft, selected]);
+    if (anchor.startsWith('input-') && selected && authenticated.current)
+      void load(selected).catch((e) => notify(e.message));
+  }, [anchor, selected, load, notify]);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem('agentdemo.theme', theme);
@@ -227,21 +212,29 @@ export function App() {
     }
   }
   async function newChat(projectId: string | null = null) {
+    if (!canNavigate())
+      throw new Error(language === 'zh' ? '已留在当前页面' : 'Stayed on this page');
     const c = await api('/conversations', { projectId });
-    setSelected(c.id);
-    setPage('chat');
+    if (selectedRef.current === selected && pageRef.current === page) navigate('chat', c.id, true);
     void refresh().catch((e) => notify(e.message));
     return c.id;
   }
   const conversation = detail?.conversation as Conversation | undefined;
-  const currentRuns = [
-      ...new Map<string, RunView>(
-        [
-          ...(detail?.runs?.filter((r) => r.conversationId === selected) || []),
-          ...(state?.runs.filter((r: any) => r.conversationId === selected) || []),
-        ].map((r: any) => [r.id, r] as [string, RunView]),
-      ).values(),
-    ].sort((a, b) => a.createdAt - b.createdAt),
+  const currentRuns = useMemo(() => {
+      const byId = new Map<string, RunView>();
+      for (const item of [...(detail?.runs || []), ...(state?.runs || [])]) {
+        if (item.conversationId !== selected) continue;
+        const prior = byId.get(item.id);
+        if (
+          !prior ||
+          item.updatedAt > prior.updatedAt ||
+          (item.updatedAt === prior.updatedAt && (!ended(prior.status) || ended(item.status)))
+        ) {
+          byId.set(item.id, item);
+        }
+      }
+      return [...byId.values()].sort((a, b) => a.createdAt - b.createdAt);
+    }, [selected, detail?.runs, state?.runs]),
     run = currentRuns.at(-1),
     running = run && !ended(run.status);
   const descendants = useMemo(
@@ -269,58 +262,19 @@ export function App() {
     : undefined;
   const project = state?.projects.find((p: any) => p.id === conversation?.projectId),
     profile = state?.settings.profiles.find((p: any) => p.id === conversation?.profileId);
-  async function send(text = draft) {
-    if (sendingRef.current) return;
-    if (!text.trim() && !detail?.attachments.some((a) => !a.messageEventId)) return;
-    if (!text.trim())
-      text = language !== 'zh' ? 'Please examine the attached files.' : '请查看附件。';
-    sendingRef.current = true;
-    setSending(true);
-    const originalDraft = draft;
-    let key = selected;
-    setDraft('');
-    localStorage.removeItem('agentdemo.draft.' + key);
-    stick.current = true;
-    let accepted = false;
-    try {
-      key = key || String(await newChat());
-      await updateQueue.current;
-      await api('/conversations/' + key + '/message', { text });
-      accepted = true;
-      // Acknowledgement ends submission; timeline refresh is independent work.
-      void Promise.all([refresh(), load(key)]).catch((e) => notify(e.message));
-    } catch (e: any) {
-      if (!accepted) {
-        if (selectedRef.current === key) setDraft((current) => current || originalDraft);
-        else localStorage.setItem('agentdemo.draft.' + key, originalDraft);
-      }
-      notify(e.message);
-    } finally {
-      sendingRef.current = false;
-      setSending(false);
-    }
-  }
-  async function removeAttachment(id: string) {
-    const key = selected;
-    await api('/attachments/' + id, undefined, 'DELETE');
-    if (key) await load(key);
-  }
-  async function addFiles(files: FileList | File[]) {
-    const pendingFiles = Array.from(files);
-    const key = selected || (await newChat());
-    const failures: string[] = [];
-    for (const file of pendingFiles) {
-      const form = new FormData();
-      form.append('file', file);
-      try {
-        await api('/upload?conversationId=' + key, form);
-      } catch (error) {
-        failures.push(file.name + ': ' + (error instanceof Error ? error.message : String(error)));
-      }
-    }
-    await load(key);
-    notify(failures.length ? failures.join('\n') : t('attachments') + ' ✓');
-  }
+  const composer = useComposerActions({
+    selected,
+    detail,
+    newChat,
+    load,
+    refresh,
+    updateQueue,
+    stick,
+    zh: language === 'zh',
+    notify,
+    commitAttachments,
+  });
+  const { draft, setDraft, send } = composer;
   async function copyConversation(id: string) {
     if (copying) return;
     setCopying(id);
@@ -355,8 +309,7 @@ export function App() {
         <button
           className="chat-select"
           onClick={() => {
-            setSelected(c.id);
-            setPage('chat');
+            if (!navigate('chat', c.id)) return;
             setMenu(null);
           }}
         >
@@ -467,6 +420,14 @@ export function App() {
       }
     };
     const mediaAt = mediaTimeline(all);
+    const finals = new Map(
+      all
+        .filter(
+          (e) => e.runId && e.type === 'assistant.message' && e.data.final && !e.data.incomplete,
+        )
+        .map((e) => [e.runId, e.id]),
+    );
+    const complete = new Set(currentRuns.filter((r) => r.status === 'completed').map((r) => r.id));
     const lastByRun = new Map(all.filter((e) => e.runId).map((e) => [e.runId, e.id]));
     if (hasOlder)
       nodes.push(
@@ -512,12 +473,19 @@ export function App() {
             }}
             t={t}
             notify={notify}
+            completed={!e.runId || (complete.has(e.runId) && finals.get(e.runId) === e.id)}
             onBranch={(eventId) =>
               void action(async () => {
+                if (!canNavigate()) return;
                 const fork = await api('/conversations/' + selected + '/fork', { eventId });
-                setSelected(fork.id);
+                if (selectedRef.current === selected && pageRef.current === page)
+                  navigate('chat', fork.id, true);
                 await refresh();
-                notify('Conversation branched. Project files are shared.');
+                notify(
+                  language === 'zh'
+                    ? '已创建会话分支，仍共享项目文件。'
+                    : 'Conversation branched. Project files are shared.',
+                );
               })
             }
           />,
@@ -568,6 +536,7 @@ export function App() {
             zh={language === 'zh'}
             key={e.id}
             input={input}
+            resume={send}
             t={t}
             notify={notify}
             refresh={() => load(selected!)}
@@ -817,7 +786,7 @@ export function App() {
           </span>
         </div>
       )}
-      <div className="live-toolbar">
+      <div className="live-toolbar" inert={drawerOpen}>
         <DisplaySettings zh={language === 'zh'} />
         <span role="status">
           {language === 'zh'
@@ -835,8 +804,12 @@ export function App() {
           zh={language === 'zh'}
         />
       </div>
+      {drawerOpen && (
+        <div className="drawer-shade" aria-hidden="true" onClick={() => setSidebar(false)} />
+      )}
       {sidebar && (
         <Sidebar
+          drawerOpen={drawerOpen}
           selected={selected || ''}
           editProject={(p) => {
             setEditingProject(p);
@@ -871,11 +844,18 @@ export function App() {
           }}
         />
       )}
-      <main className="main">
+      <main className="main" inert={drawerOpen}>
         <header className="topbar">
           <div className="row minzero">
             {!sidebar && (
-              <button className="icon" onClick={() => setSidebar(true)}>
+              <button
+                ref={opener}
+                className="icon"
+                aria-label={language === 'zh' ? '展开侧栏' : 'Open sidebar'}
+                aria-controls="workspace-sidebar"
+                aria-expanded={sidebar}
+                onClick={() => setSidebar(true)}
+              >
                 <PanelLeft size={18} />
               </button>
             )}
@@ -896,7 +876,7 @@ export function App() {
             <div className="row">
               <select
                 className="jump-select"
-                aria-label="Jump to turn"
+                aria-label={language === 'zh' ? '跳转到对话轮次' : 'Jump to turn'}
                 defaultValue=""
                 onChange={(e) => {
                   stick.current = false;
@@ -904,7 +884,7 @@ export function App() {
                   setAnchor('event-' + e.target.value);
                 }}
               >
-                <option value="">↳ Turns</option>
+                <option value="">{language === 'zh' ? '↳ 轮次' : '↳ Turns'}</option>
                 {detail?.events
                   .filter((e: any) => e.type === 'user.message')
                   .map((e: any, i: number) => (
@@ -966,8 +946,7 @@ export function App() {
                 zh={language === 'zh'}
                 notify={notify}
                 openChat={(id) => {
-                  setSelected(id);
-                  setPage('chat');
+                  navigate('chat', id);
                 }}
               />
             </Suspense>
@@ -991,8 +970,7 @@ export function App() {
                       language === 'zh'
                         ? '请审查当前项目的未提交改动。先确认工作区与差异范围，再检查正确性、回归和安全问题。给出有证据的发现、文件位置、影响与验证建议；如果没有发现也明确说明。不要修改文件或提交代码。'
                         : 'Review the uncommitted changes in this project. Confirm the workspace and diff scope first. Check correctness, regressions and security. Report evidence, file locations, impact and verification suggestions. Explicitly state if no issues are found. Do not edit files or commit code.';
-                    localStorage.setItem('agentdemo.draft.' + chat, prompt);
-                    setDraft(prompt);
+                    composer.saveDraft(chat, prompt);
                   })
                 }
               />
@@ -1008,8 +986,7 @@ export function App() {
                 zh={language === 'zh'}
                 notify={notify}
                 openConversation={(id: string) => {
-                  setSelected(id);
-                  setPage('chat');
+                  if (!navigate('chat', id)) return;
                   void refresh();
                 }}
               />
@@ -1023,8 +1000,7 @@ export function App() {
                 zh={language === 'zh'}
                 notify={notify}
                 openConversation={(id) => {
-                  setSelected(id);
-                  setPage('chat');
+                  if (!navigate('chat', id)) return;
                   void refresh();
                 }}
               />
@@ -1079,44 +1055,16 @@ export function App() {
                 >
                   <div className="conversation-width">
                     {!detail?.events.length ? (
-                      <section className="welcome">
-                        <div className="welcome-icon">
-                          <img src={brandMark} width="48" height="48" alt="" />
-                        </div>
-                        <div className="eyebrow">{t('A LITTLE SPACE FOR BIG IDEAS')}</div>
-                        <h1>{t('welcome')}</h1>
-                        <p>{t('welcomeSub')}</p>
-                        <div className="suggestions">
-                          {[
-                            [Folder, 'Explore a project', 'Understand code, plan a change'],
-                            [BookOpen, 'Work with documents', 'Find answers grounded in sources'],
-                            [Sparkles, 'Start with a question', 'Think through something together'],
-                          ].map(([Icon, title, sub]: any) => (
-                            <button
-                              key={title}
-                              onClick={() => {
-                                setDraft(
-                                  title === 'Explore a project'
-                                    ? 'Help me understand this project.'
-                                    : title === 'Work with documents'
-                                      ? 'Help me analyze the documents I attach.'
-                                      : 'Help me think through an idea.',
-                                );
-                                draftRef.current?.focus();
-                              }}
-                            >
-                              <Icon size={19} />
-                              <strong>{t(title)}</strong>
-                              <span>{t(sub)}</span>
-                            </button>
-                          ))}
-                        </div>
-                        {!state.settings.profiles.length && (
-                          <button className="primary" onClick={() => setPage('settings')}>
-                            {t('noModel')}
-                          </button>
-                        )}
-                      </section>
+                      <ChatWelcome
+                        zh={language === 'zh'}
+                        t={t}
+                        configured={!!state.settings.profiles.length}
+                        configure={() => setPage('settings')}
+                        insert={(text) => {
+                          setDraft((current) => (current ? current + '\n' + text : text));
+                          draftRef.current?.focus();
+                        }}
+                      />
                     ) : (
                       timeline()
                     )}
@@ -1128,13 +1076,14 @@ export function App() {
                         zh={language === 'zh'}
                         notify={notify}
                         openConversation={(id: string) => {
-                          setSelected(id);
+                          if (!navigate('chat', id)) return;
                           void refresh();
                         }}
                       />
                     )}
                     {Object.entries(streams).map(
                       ([key, s]: any) =>
+                        s.conversationId === selected &&
                         s.text && (
                           <article className="message assistant streaming" key={key}>
                             <div className="message-heading">
@@ -1477,19 +1426,15 @@ export function App() {
                   <Composer
                     zh={language === 'zh'}
                     onConfigureModels={() => setPage('settings')}
-                    ensureConversation={async () => selected || (await newChat())}
+                    {...composer}
+                    ready={!selected || detail?.conversation.id === selected}
                     {...{
                       run,
                       running,
                       detail,
-                      send,
-                      draft,
-                      setDraft,
                       drag,
                       setDrag,
                       action,
-                      addFiles,
-                      removeAttachment,
                       draftRef,
                       upload,
                       profile,
@@ -1500,7 +1445,6 @@ export function App() {
                       t,
                       stick,
                       bottom,
-                      sending,
                     }}
                   />
                 </>
@@ -1562,6 +1506,11 @@ export function App() {
               disabled={deleting || deleteTitle !== deleteTarget.title}
               onClick={() =>
                 void action(async () => {
+                  const parentIds = new Map(state.conversations.map((c) => [c.id, c.parentId]));
+                  for (let id = selected; id; id = parentIds.get(id) || null) {
+                    if (deleteTarget.id === id && !canNavigate()) return;
+                    parentIds.delete(id);
+                  }
                   setDeleting(true);
                   try {
                     const result = await api(
@@ -1569,9 +1518,18 @@ export function App() {
                       { confirmTitle: deleteTitle, permanent: true },
                       'DELETE',
                     );
-                    for (const id of result.deleted) detailCache.current.delete(id);
+                    for (const id of result.deleted) {
+                      invalidateConversation(id);
+                      composer.clearConversation(id);
+                    }
+                    if (result.cleanupPending)
+                      notify(
+                        language === 'zh'
+                          ? '对话已删除，部分文件仍被占用，服务重启后将重试清理。'
+                          : 'Conversation deleted. Some files are still in use. Cleanup will retry when the service restarts.',
+                      );
                     if (selected && result.deleted.includes(selected)) {
-                      setSelected(null);
+                      navigate(page, null, true);
                       setDetail(null);
                       localStorage.removeItem('agentdemo.chat');
                     }

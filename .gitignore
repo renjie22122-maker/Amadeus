@@ -54,6 +54,8 @@ build/
 
 !/scripts/rag_resources.py
 !/scripts/run-tests.mjs
+!/scripts/run-ui-tests.mjs
+!/scripts/runtime-report.mjs
 !/scripts/check-mcp-example.ts
 !/scripts/check-mcp-ui.mjs
 

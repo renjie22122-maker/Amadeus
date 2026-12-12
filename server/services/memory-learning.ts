@@ -1,3 +1,4 @@
+import { humanInput } from './message-source.js';
 import { reorganizeMemories } from './memory-reorganization.js';
 import { terms } from './memory-retrieval.js';
 import { experienceOutcome } from './memory-experience.js';
@@ -162,7 +163,7 @@ export class MemoryLearning {
       .events(c.id, 0, 'user.message')
       .filter(
         (e) =>
-          !e.data.scheduledTrigger &&
+          humanInput(e) &&
           (e.runId
             ? !!runs.get(e.runId) &&
               (terminal(runs.get(e.runId)!.status) ||

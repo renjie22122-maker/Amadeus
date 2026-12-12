@@ -22,10 +22,10 @@ export class RunPump {
   keys() {
     return [...new Set([...this.controllers.keys(), ...this.queue])];
   }
-  cancel(key: string) {
+  cancel(key: string, reason?: Error) {
     const c = this.controllers.get(key);
     if (c) {
-      c.abort();
+      c.abort(reason);
       return true;
     }
     this.queue = this.queue.filter((k) => k !== key);

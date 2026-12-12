@@ -1,7 +1,8 @@
+import { uiStyles } from './ui-styles.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 const require = createRequire(import.meta.url);
 test('composer model menu switches main profile, saves child APIs and locks active runs', async (t) => {
@@ -13,6 +14,7 @@ test('composer model menu switches main profile, saves child APIs and locks acti
       ...(existsSync(edge) ? { executablePath: edge } : {}),
     });
   } catch (e) {
+    if (process.env.AMADEUS_REQUIRE_BROWSER === '1') throw e;
     t.skip('Browser unavailable: ' + e);
     return;
   }
@@ -38,7 +40,7 @@ test('composer model menu switches main profile, saves child APIs and locks acti
     });
     const page = await browser.newPage({ viewport: { width: 700, height: 800 } });
     await page.setContent('<div id="root" style="position:absolute;bottom:20px"></div>');
-    await page.addStyleTag({ content: readFileSync('src/style.css', 'utf8') });
+    await page.addStyleTag({ content: uiStyles() });
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     await page.getByRole('button', { name: 'Fast API', exact: true }).click();
     await page.getByRole('textbox', { name: 'Search models' }).fill('pro');

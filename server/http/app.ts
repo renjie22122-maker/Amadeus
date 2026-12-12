@@ -1,4 +1,6 @@
 import { projectRoutes } from './project-routes.js';
+import { messageRoutes } from './message-routes.js';
+import { decodePreview } from '../services/text-decoding.js';
 import { settingsRoutes } from './settings-routes.js';
 import { textPreviewName } from '../../shared/attachment-preview.js';
 import { officeProcess } from '../services/office-process.js';
@@ -31,7 +33,7 @@ import { SkillPackages } from '../services/skill-packages.js';
 import { inheritedMemory } from '../services/memory-policy.js';
 import { closeLocalEmbedding } from '../services/local-embedding.js';
 import { FileScope } from '../services/paths.js';
-import { deleteConversation } from '../services/conversation-delete.js';
+import { deleteConversation, retryConversationCleanup } from '../services/conversation-delete.js';
 import { mediaRoutes } from './media.js';
 import { normalizeImage } from '../services/images.js';
 import { automationInput } from '../services/team-automation.js';
@@ -44,7 +46,7 @@ import multipart from '@fastify/multipart';
 import staticPlugin from '@fastify/static';
 import Fastify from 'fastify';
 import { randomBytes, createHash } from 'node:crypto';
-import { revisionState, stateRun, shellRuns } from './state-response.js';
+import { revisionState, stateRun } from './state-response.js';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, mkdtemp, rm, open, rename } from 'node:fs/promises';
 import { basename, join, resolve, extname } from 'node:path';
@@ -68,6 +70,7 @@ export async function createApp(options: { directory: string; dist?: string; run
   const config = options.runtime?.config || new Configuration(join(directory, 'settings.json'));
   const store = options.runtime?.store || new Store(join(directory, 'agent.sqlite'));
   if (!options.runtime) store.recover();
+  retryConversationCleanup(store, directory);
   const runtime = options.runtime || new Runtime(store, config, directory),
     skills = new Skills(store);
   const chatConnections = new ChatConnections(store, runtime, directory);
@@ -247,7 +250,7 @@ export async function createApp(options: { directory: string; dist?: string; run
     })),
     conversations: store.conversations(),
     projects: store.list('project'),
-    runs: (shell ? shellRuns(store.runMetadata()) : store.runMetadata()).map((run) =>
+    runs: (shell ? store.shellRunMetadata() : store.runMetadata()).map((run) =>
       stateRun(run, shell),
     ),
     skills: store.list<Skill>('skill').map(({ content, source, ...s }) => ({
@@ -349,7 +352,7 @@ export async function createApp(options: { directory: string; dist?: string; run
             path: env.path,
           }),
         0,
-        { runId },
+        { runId, origin: 'resume', attachmentIds: [] },
       );
       store.put('environment-repair', {
         id: ticket,
@@ -486,80 +489,11 @@ export async function createApp(options: { directory: string; dist?: string; run
   });
   app.delete<{ Params: { id: string } }>('/api/conversations/:id', async (req) => {
     const data = z.object({ confirmTitle: z.string(), permanent: z.literal(true) }).parse(req.body);
-    const before = store.conversations().map((c) => c.id);
     const result = deleteConversation(store, directory, req.params.id, data.confirmTitle);
-    for (const key of before)
-      if (!store.maybe('conversation', key)) await runtime.mcp.closeScope(key);
+    for (const key of result.deleted) await runtime.mcp.closeScope(key);
     return result;
   });
-  app.post<{ Params: { id: string } }>('/api/conversations/:id/fork', async (req) => {
-    const c = store.get<Conversation>('conversation', req.params.id),
-      { eventId } = z.object({ eventId: z.number().int().min(1) }).parse(req.body);
-    const events = store.events(c.id);
-    assert(
-      events.some((e) => e.id === eventId && e.type === 'assistant.message'),
-      'FORK_BOUNDARY',
-      'Choose a completed assistant message.',
-    );
-    const now = Date.now(),
-      fork = {
-        ...c,
-        id: id(),
-        title: c.title + ' 路 branch',
-        parentId: c.id,
-        forkEvent: eventId,
-        pinned: false,
-        archived: false,
-        createdAt: now,
-        updatedAt: now,
-      };
-    store.put('conversation', fork);
-    const messages = [];
-    for (const e of events.filter(
-      (e) => e.id <= eventId && ['user.message', 'assistant.message'].includes(e.type),
-    )) {
-      store.event(fork.id, null, e.type, e.data);
-      messages.push({
-        role: e.type === 'user.message' ? 'user' : 'assistant',
-        content: e.data.text,
-      });
-    }
-    const template = store.latestRun(c.id);
-    if (template)
-      store.put('run', {
-        ...template,
-        id: id(),
-        conversationId: fork.id,
-        parentRunId: null,
-        depth: 0,
-        status: 'completed',
-        checkpoints: messages,
-        createdAt: now,
-        updatedAt: now,
-        inputTokens: 0,
-        outputTokens: 0,
-        cachedTokens: 0,
-        modelCalls: 0,
-        estimatedUsd: null,
-      });
-    // Chat branches share project files; they are not Git worktrees or file snapshots.
-    return fork;
-  });
-  app.post<{ Params: { id: string } }>('/api/conversations/:id/message', async (req) => {
-    const data = z
-      .object({
-        text: z.string().trim().min(1).max(100000),
-        maxSteps: z.number().int().min(0).max(10000).default(0),
-      })
-      .parse(req.body);
-    if (runtime.active(req.params.id)) {
-      runtime.steer(req.params.id, data.text);
-      return { queued: true };
-    }
-    const started = runtime.start(req.params.id, data.text, data.maxSteps);
-    const { checkpoints: _checkpoints, ...receipt } = started;
-    return receipt;
-  });
+  messageRoutes(app, runtime);
   app.get<{ Params: { conversationId: string; runId: string } }>(
     '/api/conversations/:conversationId/runs/:runId/receipt',
     async (req) => runReceipt(store, req.params.conversationId, req.params.runId),
@@ -1090,10 +1024,11 @@ export async function createApp(options: { directory: string; dist?: string; run
     );
     const current = await readFile(original.path);
     assert(
-      !current.includes(0) && createHash('sha256').update(current).digest('hex') === body.sha256,
+      createHash('sha256').update(current).digest('hex') === body.sha256,
       'ATTACHMENT_CHANGED',
       'The original bytes changed; reload before saving.',
     );
+    decodePreview(current, false);
     // A user revision is a new local artifact, never a model delivery or a workspace overwrite.
     const saved = await deliverFile(store, original.conversationId, null, original.name, [
       Buffer.from(body.text),
@@ -1166,9 +1101,12 @@ export async function createApp(options: { directory: string; dist?: string; run
       try {
         const buffer = Buffer.alloc(256 * 1024);
         const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-        const text = buffer.subarray(0, bytesRead).toString('utf8');
-        assert(!text.includes('\0'), 'BINARY_FILE', 'Binary content cannot be previewed as text.');
-        return { text, truncated: (await handle.stat()).size > bytesRead, sha256: a.sha256 };
+        const truncated = (await handle.stat()).size > bytesRead;
+        return {
+          ...decodePreview(buffer.subarray(0, bytesRead), truncated),
+          truncated,
+          sha256: a.sha256,
+        };
       } finally {
         await handle.close();
       }

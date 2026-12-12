@@ -1243,6 +1243,68 @@ test('media catalog passes exact conversation scope and paginates without prompt
   assert.equal(next.nextOffset, null);
 });
 
+test('real read batches verify independent tasks even before another output exists', async (t) => {
+  const f = fixture(t),
+    board = new TaskBoard(f.store),
+    verify = new Verification(f.store);
+  const executor = new ToolExecutor(f.store, f.registry, f.dir);
+  board.create(
+    f.run,
+    ['a', 'b'].map((id) => ({
+      id,
+      title: id,
+      kind: 'inspect' as const,
+      acceptance: 'file checked',
+      dependsOn: [],
+      artifacts: [id + '.txt'],
+    })),
+    0,
+  );
+  for (const id of ['a', 'b']) {
+    writeFileSync(join(f.dir, id + '.txt'), id);
+    await executor.batch(
+      f.run,
+      [{ id, name: 'read_file', arguments: { path: id + '.txt' } }],
+      f.ctx,
+    );
+    const event = f.store.eventsForRun('r', ['tool.completed']).at(-1)!;
+    const revision = board.get(f.run).revision;
+    board.update(f.run, id, revision, 'done', [event.id], 'checked');
+    await verify.record(f.run, f.ctx.files, id, revision + 1, event.id);
+  }
+  assert.deepEqual(
+    board.get(f.run).tasks.map((task) => task.verification?.status),
+    ['checked', 'checked'],
+  );
+  writeFileSync(join(f.dir, 'b.txt'), 'changed');
+  assert.deepEqual(
+    (await verify.refresh(f.run, f.ctx.files)).tasks.map((task) => task.verification?.status),
+    ['checked', 'stale'],
+  );
+});
+
+test('literal edits and patches preserve dollar sequences in the review and the written file', async (t) => {
+  const f = fixture(t);
+  const { prepareFileReview } = await import('../server/services/file-review.js');
+  const { textHash } = await import('../server/tools/patch.js');
+  const path = 'literal.txt',
+    oldText = 'OLD',
+    newText = "$& $$ $' $` $1";
+  const original = 'a OLD b',
+    expected = 'a ' + newText + ' b';
+  for (const name of ['edit_file', 'apply_patch']) {
+    writeFileSync(join(f.dir, path), original);
+    const args =
+      name === 'edit_file'
+        ? { path, oldText, newText }
+        : { files: [{ path, expectedSha256: textHash(original), edits: [{ oldText, newText }] }] };
+    const preview = await prepareFileReview(f.ctx.files, name, args);
+    assert.equal(preview!.evidence[0].after, expected);
+    await f.registry.invoke(name, args, f.ctx);
+    assert.equal(await f.ctx.files.read(path), expected);
+  }
+});
+
 test('tool completion invalidates changed checked artifacts before cognitive observation', async (t) => {
   const f = fixture(t),
     board = new TaskBoard(f.store),

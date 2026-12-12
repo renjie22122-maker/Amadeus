@@ -1,3 +1,4 @@
+import { uiStyles } from './ui-styles.js';
 import test from 'node:test';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -22,7 +23,7 @@ test(
         viewport: { width: 390, height: 700 },
         acceptDownloads: true,
       });
-      const css = await readFile('src/style.css', 'utf8');
+      const css = uiStyles();
       const name = '通用文档交付_中文文件名_非常长的名称_版本一.docx';
       const card = renderToStaticMarkup(
         createElement(AttachmentPreview, {

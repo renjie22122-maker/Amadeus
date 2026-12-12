@@ -8,12 +8,14 @@ export async function evaluateRetrieval(store: Store, knowledge: Knowledge, scop
     .sort((a, b) => a.id.localeCompare(b.id))
     .slice(0, 40);
   const docs = store.list<any>('document').filter((d) => d.scope === scope && d.validUntil == null);
+  const fingerprint = knowledge.evaluationFingerprint?.();
   const key = createHash('sha256')
     .update(
       JSON.stringify([
         cases,
+        fingerprint,
         docs.map((d) => [d.id, d.hash]),
-        store.db.prepare('SELECT version FROM vector_revision WHERE id=1').get(),
+        store.db.prepare('SELECT version FROM vector_scope_revision WHERE scope=?').get(scope),
       ]),
     )
     .digest('hex');
@@ -52,7 +54,12 @@ export async function evaluateRetrieval(store: Store, knowledge: Knowledge, scop
     at: Date.now(),
     status: rows.length < 15 ? 'needs_more_labels' : 'evaluated',
   };
-  store.put('retrieval-evaluation', value);
-  if (promote) store.put('retrieval-policy', { id: scope, mode: candidate, evidenceKey: key });
+  store.transaction(() => {
+    store.put('retrieval-evaluation', value);
+    if (promote)
+      store.put('retrieval-policy', { id: scope, mode: candidate, evidenceKey: key, fingerprint });
+    else if (store.maybe<{ evidenceKey: string }>('retrieval-policy', scope)?.evidenceKey)
+      store.remove('retrieval-policy', scope);
+  });
   return value;
 }

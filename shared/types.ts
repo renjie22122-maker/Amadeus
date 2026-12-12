@@ -128,6 +128,15 @@ export interface Settings {
   profiles: Profile[];
   defaultProfileId: string;
   maxParallelRuns: number;
+  /** Concurrent model requests across all conversations at the same endpoint. */
+  maxEndpointRequests?: number;
+  /** Per root run and all its descendants. Zero or omitted means no cap. */
+  taskBudget?: {
+    maxRequests?: number;
+    maxTokens?: number;
+    maxUsd?: number;
+    maxSeconds?: number;
+  };
   maxAgentDepth: number;
   maxChildren: number;
   compactionRatio: number;

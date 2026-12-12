@@ -1,3 +1,4 @@
+import { humanInput } from './message-source.js';
 import { chatMemorySources } from './chat-memory-source.js';
 import { conversationMemoryScope } from '../../shared/memory-scope.js';
 import { createHash } from 'node:crypto';
@@ -80,10 +81,7 @@ export async function learnMemoryGraph(
         return source ? [{ m, original: source.text }] : [];
       }
       const candidate = m.sourceEventId ? store.eventById(c.id, m.sourceEventId) : undefined;
-      const event =
-        candidate?.type === 'user.message' && !candidate.data.scheduledTrigger
-          ? candidate
-          : undefined;
+      const event = candidate && humanInput(candidate) ? candidate : undefined;
       return event ? [{ m, original: String(event.data.content || event.data.text || '') }] : [];
     });
   if (!batch.length) return;

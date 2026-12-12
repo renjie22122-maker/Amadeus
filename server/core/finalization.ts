@@ -1,18 +1,30 @@
 import type { FilePort } from '../contracts/ports.js';
 import { deliveryEvidence } from '../services/delivery-evidence.js';
-import type { Run } from '../../shared/types.js';
+import type { Run, ModelMessage } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
 import { Verification } from '../services/verification.js';
 import { assert } from '../foundation/errors.js';
 // Host completion authority. No model calls, scheduling or command execution.
-export async function finalizeRun(store: Store, run: Run, files: FilePort) {
+export async function finalizeRun(
+  store: Store,
+  run: Run,
+  files: FilePort,
+  candidate?: { signal: AbortSignal; message: ModelMessage; messageId: string },
+): Promise<'completed' | 'input_pending' | 'interrupted'> {
+  const pending = () => {
+    candidate?.signal.throwIfAborted();
+    return (
+      store.hasPendingInbox('user-inbox', run.id) || store.hasPendingInbox('runtime-inbox', run.id)
+    );
+  };
+  if (pending()) return 'input_pending';
   if (run.recoveryOnly && store.unknownEffects(run.conversationId).length) {
     store.transition(
       run.id,
       'interrupted',
       'Read-only inspection finished. Some operation outcomes remain unresolved; no side effects were replayed.',
     );
-    return;
+    return 'interrupted';
   }
   assert(
     !store.unknownEffects(run.conversationId).length,
@@ -27,8 +39,20 @@ export async function finalizeRun(store: Store, run: Run, files: FilePort) {
     'Recovery is pending or unknown. Inspect its recorded job and continue the same contract; do not replay.',
   );
   await new Verification(store).refresh(run, files);
+  if (pending()) return 'input_pending';
   const report = deliveryEvidence(store, run);
   store.event(run.conversationId, run.id, 'delivery.assessed', report);
+  if (pending()) return 'input_pending';
+  assert(
+    !report.blockers.effects.length,
+    'OUTCOME_UNKNOWN',
+    'Operation status changed during verification.',
+  );
+  assert(
+    !report.blockers.recoveries.length,
+    'RECOVERY_PENDING',
+    'Recovery status changed during verification.',
+  );
   assert(
     !report.blockers.tasks.length,
     'PLAN_INCOMPLETE',
@@ -57,5 +81,19 @@ export async function finalizeRun(store: Store, run: Run, files: FilePort) {
       report.blockers.collaboration.join('; ') +
       '. Inspect proposals; request response/revision or explicitly retain unresolved limits. Do not add empty discussion.',
   );
-  store.transition(run.id, 'completed');
+  // No await between the last inbox check and the terminal commit. Observers of the
+  // final message see the completed status even when they immediately submit a reply.
+  return store.transaction(() => {
+    if (pending()) return 'input_pending';
+    if (candidate) {
+      store.appendCheckpoint(run.id, candidate.message);
+      store.event(run.conversationId, run.id, 'assistant.message', {
+        messageId: candidate.messageId,
+        text: candidate.message.content,
+        final: true,
+      });
+    }
+    store.transition(run.id, 'completed');
+    return 'completed';
+  });
 }

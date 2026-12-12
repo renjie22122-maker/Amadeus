@@ -19,7 +19,7 @@ export class ConversationTitles {
   constructor(
     private store: Store,
     private profile: (id: string) => Profile,
-    private provider: (profile: Profile) => ModelProvider,
+    private provider: (profile: Profile, run: Run) => ModelProvider,
   ) {}
 
   finish(key: string) {
@@ -64,7 +64,7 @@ export class ConversationTitles {
       maxOutputTokens: 128,
       reasoning: configured.efforts.includes('none') ? ('none' as const) : configured.reasoning,
     };
-    const result = await this.provider(profile).complete({
+    const result = await this.provider(profile, run).complete({
       profile,
       tools: [],
       signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(15000)]),

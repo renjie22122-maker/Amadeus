@@ -22,6 +22,27 @@ export const terms = (text: string) => {
     .concat([...lower.matchAll(/[\u3400-\u9fff]/g)].map((x) => x[0]));
 };
 export class Knowledge {
+  evaluationFingerprint() {
+    const { graph, rerank, lightRag, vectors } = this.retrieval();
+    return createHash('sha256')
+      .update(
+        JSON.stringify([
+          'scoped-retrieval-v2',
+          this.embeddings?.fingerprint(),
+          graph !== false,
+          ...(
+            [
+              ['rerank', rerank],
+              ['lightRag', lightRag],
+              ['vectors', vectors],
+            ] as const
+          ).map(([name, c]) => (c?.enabled ? retrievalTarget(name, c) : null)),
+          rerank?.candidates,
+          rerank?.minScore,
+        ]),
+      )
+      .digest('hex');
+  }
   private ann: AnnIndex;
   private statusJobs = new Map<string, Promise<any>>();
   private statusWorkers = new Set<Worker>();
@@ -682,21 +703,55 @@ export class Knowledge {
         }),
       );
     }
-    if (
-      !bypassPolicy &&
-      scopes.length === 1 &&
-      this.store.maybe<any>('retrieval-policy', scopes[0])?.mode === 'lexical'
-    ) {
-      Object.assign(diagnostics, { backend: 'lexical', semanticStatus: 'disabled_by_policy' });
-      return finish(
-        this.search(scopes, query, 60, asOf, documentIds),
-        scopes,
-        query,
-        limit,
-        asOf,
-        signal,
-        documentIds,
-      );
+    if (!bypassPolicy) {
+      const modes = [...new Set(scopes)].map((scope) => {
+        const policy = this.store.maybe<{ mode: string; fingerprint?: string }>(
+          'retrieval-policy',
+          scope,
+        );
+        const lexical =
+          policy?.mode === 'lexical' &&
+          (!policy.fingerprint || policy.fingerprint === this.evaluationFingerprint());
+        return { scope, mode: lexical ? 'lexical' : 'hybrid' };
+      });
+      diagnostics.scopePolicies = modes;
+      const textScopes = modes.filter((p) => p.mode === 'lexical').map((p) => p.scope);
+      if (textScopes.length) {
+        const hybridScopes = modes.filter((p) => p.mode === 'hybrid').map((p) => p.scope);
+        const lexical = measure('lexicalPolicy', () =>
+          this.search(textScopes, query, limit, asOf, documentIds),
+        );
+        diagnostics.policyLexicalCandidates = lexical.length;
+        if (!hybridScopes.length) {
+          Object.assign(diagnostics, { backend: 'lexical', semanticStatus: 'disabled_by_policy' });
+          return lexical;
+        }
+        // Search disjoint corpora independently. Raw lexical and hybrid scores are not comparable.
+        const mixed: any[] = await this.retrieve(
+          hybridScopes,
+          query,
+          limit,
+          signal,
+          asOf,
+          true,
+          documentIds,
+          diagnostics,
+          'hybrid',
+        );
+        signal?.throwIfAborted();
+        diagnostics.fusion = 'scope-reciprocal-rank';
+        return [lexical, mixed]
+          .flatMap((list) =>
+            list.map((hit, index) => ({
+              ...hit,
+              scopeRank: index + 1,
+              scopeScore: 1 / (61 + index),
+            })),
+          )
+          .filter((hit) => documentAt(this.store.maybe('document', hit.documentId), asOf))
+          .sort((a, b) => b.scopeScore - a.scopeScore)
+          .slice(0, limit);
+      }
     }
     const lexical = measure('lexical', () => this.search(scopes, query, 60, asOf, documentIds));
     Object.assign(diagnostics, { lexicalCandidates: lexical.length });

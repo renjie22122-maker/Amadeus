@@ -38,9 +38,18 @@ jobs:
           dotnet-version: '8.0.x'
       - run: pnpm exec tsx scripts/setup-desktop-capture.ts
         if: runner.os == 'Windows'
+      - name: Install Edge if unavailable
+        if: runner.os == 'Windows'
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe")) {
+            pnpm exec playwright install msedge
+          }
       - run: pnpm test
       - run: pnpm build
       - run: node scripts/smoke-server.mjs
+      - run: pnpm test:ui
+        timeout-minutes: 8
+        if: runner.os == 'Windows'
       - run: pnpm test:desktop
         timeout-minutes: 5
         if: runner.os == 'Windows'

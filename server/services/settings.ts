@@ -1,4 +1,5 @@
 import { migrateLegacyVoice } from '../../shared/media-capabilities.js';
+import { randomUUID } from 'node:crypto';
 import { validMcpUrl, validMcpHeader } from '../../shared/mcp.js';
 import {
   protectSettings,
@@ -202,6 +203,15 @@ const schema = z.object({
   profiles: z.array(profileSchema),
   defaultProfileId: z.string(),
   maxParallelRuns: z.number().int().min(0).max(12).default(3),
+  maxEndpointRequests: z.number().int().min(0).max(1000).optional(),
+  taskBudget: z
+    .object({
+      maxRequests: z.number().int().nonnegative().optional(),
+      maxTokens: z.number().int().nonnegative().optional(),
+      maxUsd: z.number().nonnegative().optional(),
+      maxSeconds: z.number().int().min(0).max(2147483).optional(),
+    })
+    .optional(),
   maxAgentDepth: z.number().int().min(0).max(5).default(2),
   maxChildren: z.number().int().min(0).max(32).default(0),
   compactionRatio: z.number().min(0.3).max(0.9).default(0.75),
@@ -337,6 +347,10 @@ const schema = z.object({
     .default([]),
 });
 export class Configuration {
+  private readonly epoch = randomUUID();
+  get editVersion() {
+    return this.epoch + '-' + this.generation;
+  }
   private value: Settings;
   private generation = 0;
   get revision() {
@@ -375,6 +389,7 @@ export class Configuration {
   public() {
     return {
       ...this.get(),
+      editVersion: this.editVersion,
       media: {
         ...this.value.media,
         connections: (this.value.media?.connections || []).map(({ apiKey, ...p }) => ({

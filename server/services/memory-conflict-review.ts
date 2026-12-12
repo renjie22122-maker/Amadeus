@@ -1,3 +1,4 @@
+import { humanInput } from './message-source.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Conversation, Memory, Profile } from '../../shared/types.js';
@@ -58,9 +59,7 @@ export async function reviewMemoryConflicts(
       store.maybe('memory-source-forgotten', sourceKey(scope, c.id, eventId))
     )
       return '';
-    const e = store
-      .events(c.id, 0, 'user.message')
-      .find((e) => e.id === eventId && !e.data.scheduledTrigger);
+    const e = store.events(c.id, 0, 'user.message').find((e) => e.id === eventId && humanInput(e));
     const text = scope.startsWith('chat:')
       ? chatMemorySources(store, c.id).find((s) => s.id === eventId)?.text || ''
       : String(e?.data.content || e?.data.text || '');

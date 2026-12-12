@@ -1,0 +1,100 @@
+.drawer-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 19;
+  background: rgb(10 11 19 / 48%);
+}
+.composer-options,
+.submission-pending {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding: 0.55rem 0.9rem;
+  font-size: 0.825rem;
+}
+.composer-options {
+  border-block: 1px solid var(--border);
+  margin-block: 0.25rem;
+}
+.composer-options button[aria-pressed='true'],
+.composer-controls button[aria-expanded='true'],
+.submission-pending button {
+  background: var(--accentbg);
+  color: var(--accent);
+}
+.submission-pending {
+  max-height: 25dvh;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.8rem;
+  margin-block-end: 0.6rem;
+}
+.submission-pending details {
+  min-width: 0;
+  max-width: 100%;
+}
+.submission-pending pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.composer .composer-actions {
+  flex-shrink: 0;
+}
+.composer .composer-actions:has(.voice-control > small),
+.composer .composer-actions:has(.voice-control > .error),
+.composer .composer-actions:has(.voice-control > button:nth-child(2)) {
+  flex-shrink: 1;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.conversation-status .status-label {
+  font-weight: 550;
+  min-height: 1.6rem;
+  padding-inline: 0.45rem;
+  border-radius: 0.6rem;
+}
+.conversation-status .status-label:is(.active, [data-status='completed']) {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 10%, transparent);
+}
+.conversation-status .status-label:is([data-status^='waiting_'], [data-status='queued']) {
+  color: var(--accent);
+  background: var(--accentbg);
+}
+.conversation-status .status-label:is([data-status='failed'], [data-status='interrupted']) {
+  color: light-dark(#9d3025, #ffab99);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.conversation-status .status-label i {
+  background: currentColor;
+  box-shadow: none;
+}
+@media (max-width: 760px) {
+  .app .composer-controls {
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    padding: 0.4rem 0.6rem;
+  }
+  .app .composer-controls .composer-actions {
+    margin-inline-start: auto;
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .app .composer-controls button,
+  .app .composer-options button {
+    min-height: 36px;
+    min-width: 36px;
+  }
+  .app .composer-controls .control-chip > span {
+    max-width: min(7rem, 28vw);
+  }
+  .app .composer-actions .voice-control {
+    flex-wrap: wrap;
+  }
+  .app .conversation-status {
+    padding-inline: 0.5rem;
+  }
+}

@@ -1,3 +1,4 @@
+import { humanInput } from './message-source.js';
 import { providerFailureDiagnostic } from '../providers/failure.js';
 import { modelPricing } from '../../shared/model-pricing.js';
 import { reviewContent, reviewHash, ReviewFlights } from './review-cache.js';
@@ -32,7 +33,7 @@ export class AutoReview {
   constructor(
     private store: Store,
     private config: Configuration,
-    private provider: (p: any) => ModelProvider,
+    private provider: (p: any, run: Run) => ModelProvider,
     private filesForRun?: (run: Run) => Promise<FileScope>,
   ) {}
   async review(run: Run, payload: Record<string, any>, signal: AbortSignal) {
@@ -68,9 +69,7 @@ export class AutoReview {
             conversation: this.store.get<Conversation>('conversation', run.conversationId),
             settings: this.config.get(),
             humanDecisions: humanDecisions(),
-            messages: this.store
-              .events(run.conversationId)
-              .filter((e) => e.type === 'user.message'),
+            messages: this.store.events(run.conversationId, 0, 'user.message').filter(humanInput),
           }),
         )
         .digest('hex');
@@ -113,8 +112,8 @@ export class AutoReview {
       };
       reviewSignal = AbortSignal.any([signal, AbortSignal.timeout(profile.timeoutMs)]);
       const allMessages = this.store
-        .events(run.conversationId)
-        .filter((e) => e.type === 'user.message' && !e.data.scheduledTrigger)
+        .events(run.conversationId, 0, 'user.message')
+        .filter(humanInput)
         .map((e, index) => ({
           id: index,
           currentRun: e.runId === run.id,
@@ -191,7 +190,7 @@ export class AutoReview {
                 phase = 'provider';
                 record.queueMs = Date.now() - queuedAt;
                 return boundedReview(
-                  this.provider(profile).complete({
+                  this.provider(profile, run).complete({
                     profile,
                     tools: [],
                     retryTransientConnect: true,
@@ -279,7 +278,7 @@ export class AutoReview {
                 activeSignal,
                 () =>
                   boundedReview(
-                    this.provider(profile).complete({
+                    this.provider(profile, run).complete({
                       profile,
                       tools: [],
                       retryTransientConnect: true,

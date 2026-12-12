@@ -20,7 +20,7 @@ interface DelegationHost {
   ): Run;
   signal(runId: string): AbortSignal | undefined;
   pump(): void;
-  steer(conversationId: string, message: string): void;
+  notify(runId: string, message: string, sender: string): void;
 }
 export class DelegationManager {
   private pendingSpawns = new Map<string, number>();
@@ -107,42 +107,46 @@ export class DelegationManager {
         'CANCELLED',
         'Parent was cancelled during copy preparation.',
       );
-      this.store.put('conversation', child);
-      this.store.put('agent-binding', { id: child.id, owner: c.id, roots: source.roots, mode });
+      return this.store.transaction(() => {
+        this.store.put('conversation', child);
+        this.store.put('agent-binding', { id: child.id, owner: c.id, roots: source.roots, mode });
 
-      new Teams(this.store).checkEnrollment(parent, child.id);
-      const run = this.host.start(
-        child.id,
-        (mode === 'isolated'
-          ? 'Independent isolated task. Write only to this copy; the parent must review and merge changes. Copy coverage: ' +
-            JSON.stringify(isolation?.copyReport) +
-            '. Excluded entries are unavailable; do not assume this is a complete project clone.\n'
-          : 'Independent read-only task:\n') +
-          (specialist
-            ? 'Specialist guidance (does not grant permissions): ' + specialist.instructions + '\n'
-            : '') +
-          task +
-          '\nRequired deliverable:\n' +
+        new Teams(this.store).checkEnrollment(parent, child.id);
+        const run = this.host.start(
+          child.id,
+          (mode === 'isolated'
+            ? 'Independent isolated task. Write only to this copy; the parent must review and merge changes. Copy coverage: ' +
+              JSON.stringify(isolation?.copyReport) +
+              '. Excluded entries are unavailable; do not assume this is a complete project clone.\n'
+            : 'Independent read-only task:\n') +
+            (specialist
+              ? 'Specialist guidance (does not grant permissions): ' +
+                specialist.instructions +
+                '\n'
+              : '') +
+            task +
+            '\nRequired deliverable:\n' +
+            deliverable,
+          0,
+          { parentRunId: parent.id, depth: parent.depth + 1, fresh: true, controlTicket },
+        );
+        this.store.put('delegation-attempt', {
+          id: run.id,
+          root,
+          agentId: child.id,
+          fingerprint,
+          at: Date.now(),
+        });
+        new Teams(this.store).enrollSpawn(parent, run);
+        this.store.event(c.id, parent.id, 'child.started', {
+          runId: run.id,
+          conversationId: child.id,
+          profileId: child.profileId,
+          task,
           deliverable,
-        0,
-        { parentRunId: parent.id, depth: parent.depth + 1, fresh: true, controlTicket },
-      );
-      this.store.put('delegation-attempt', {
-        id: run.id,
-        root,
-        agentId: child.id,
-        fingerprint,
-        at: Date.now(),
+        });
+        return run.id;
       });
-      new Teams(this.store).enrollSpawn(parent, run);
-      this.store.event(c.id, parent.id, 'child.started', {
-        runId: run.id,
-        conversationId: child.id,
-        profileId: child.profileId,
-        task,
-        deliverable,
-      });
-      return run.id;
     } finally {
       this.pendingSpawns.set(root, Math.max(0, (this.pendingSpawns.get(root) || 1) - 1));
     }
@@ -449,7 +453,9 @@ export class DelegationManager {
           signal.removeEventListener('abort', abort);
         };
         const check = () => {
-          const pending = this.store.hasPendingInbox('user-inbox', parent.id);
+          const pending =
+            this.store.hasPendingInbox('user-inbox', parent.id) ||
+            this.store.hasPendingInbox('runtime-inbox', parent.id);
           if (pending || keys.every((key) => terminal(this.store.runHeader(key).status))) {
             waitReason = pending ? 'input_pending' : 'completed';
             cleanup();
@@ -483,7 +489,7 @@ export class DelegationManager {
         waitReason,
         status: r.status,
         error: r.error,
-        answer: this.store.finalAnswerForRun(r),
+        answer: r.status === 'completed' ? this.store.finalAnswerForRun(r) : '',
         usage: { input: r.inputTokens, output: r.outputTokens, cost: r.estimatedUsd },
       };
     });
@@ -492,7 +498,7 @@ export class DelegationManager {
     const target = this.store.get<Run>('run', key);
     assert(this.root(target) === this.root(parent), 'TEAM_SCOPE', 'Cannot message unrelated tasks');
     assert(!terminal(target.status), 'TASK_FINISHED', 'Task already finished');
-    this.host.steer(target.conversationId, '[Team message from ' + parent.id + '] ' + message);
+    this.host.notify(key, '[Team message from ' + parent.id + '] ' + message, parent.id);
     this.store.event(parent.conversationId, parent.id, 'agent.message.submitted', {
       sender: parent.id,
       recipient: target.id,

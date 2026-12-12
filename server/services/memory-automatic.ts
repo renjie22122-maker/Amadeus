@@ -1,3 +1,4 @@
+import { humanInput } from './message-source.js';
 import { memoryPartition } from '../../shared/memory-scope.js';
 import type { Memory } from '../../shared/types.js';
 import { Store } from '../storage/store.js';
@@ -81,7 +82,7 @@ export function reconsiderMemoryConflicts(store: Store, scope: string) {
       store.events(m.sourceConversationId).find((e) => e.id === m.sourceEventId);
     if (
       !source ||
-      !['user.message', 'chat.memory-source'].includes(source.type) ||
+      (source.type !== 'chat.memory-source' && !humanInput(source)) ||
       source.data.scheduledTrigger
     )
       continue;

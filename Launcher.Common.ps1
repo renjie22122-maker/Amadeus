@@ -15,9 +15,10 @@ function Get-AgentDemoNode {
 
 # Content fingerprints detect updates even when an old dist directory is retained.
 function Get-AgentDemoFingerprint([string]$Root, [switch]$DependenciesOnly) {
-    $taskFiles = @('package.json', 'pnpm-lock.yaml')
+    $taskFiles = @('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc')
     if (-not $DependenciesOnly) {
         $taskFiles += @('index.html', 'vite.config.ts', 'tsconfig.json', 'tsconfig.server.json', 'scripts/build-server.mjs', 'scripts/supervisor.mjs', 'scripts/supervisor-lock.mjs')
+        $taskFiles += 'desktop/windows-writing/Writing.cs'
         foreach ($taskDir in @('src', 'shared', 'server', 'public', 'native')) {
             if (Test-Path -LiteralPath (Join-Path $Root $taskDir)) {
                 $taskFiles += Get-ChildItem -LiteralPath (Join-Path $Root $taskDir) -Recurse -File |

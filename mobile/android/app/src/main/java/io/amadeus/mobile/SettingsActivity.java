@@ -165,7 +165,6 @@ public class SettingsActivity extends Activity {
                         address, "/v1/pair", new JSONObject().put("code", secret), null);
                 new AgentClient(this).save(address, result.getString("token"));
                 AgentClient.commandPreferences(this).edit().clear().commit();
-                getSharedPreferences("outbox", 0).edit().clear().commit();
                 runOnUiThread(
                     () -> {
                       code.setText("");
@@ -419,8 +418,14 @@ public class SettingsActivity extends Activity {
         "断开并清除本机配对",
         () -> {
           stopService(new Intent(this, DotService.class));
-          getSharedPreferences("pair", 0).edit().clear().commit();
-          getSharedPreferences("outbox", 0).edit().clear().commit();
+          SharedPreferences pair = getSharedPreferences("pair", 0);
+          String prefix = PairedOutbox.prefix(pair.getString("url", ""), pair.getString("token", ""));
+          SharedPreferences pending = getSharedPreferences("outbox", 0);
+          SharedPreferences.Editor editor = pending.edit();
+          for (String key : pending.getAll().keySet())
+            if (key.startsWith(prefix)) editor.remove(key);
+          editor.commit();
+          pair.edit().clear().commit();
           status.setText("本机已断开。请在电脑撤销设备凭证。");
         });
     section("手机工具");

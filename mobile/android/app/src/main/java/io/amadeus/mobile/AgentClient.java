@@ -13,13 +13,25 @@ import javax.crypto.spec.GCMParameterSpec;
 import org.json.*;
 
 public final class AgentClient {
+  static final class HttpFailure extends IOException {
+    final int status;
+    final String code;
+
+    HttpFailure(int status, JSONObject result) {
+      super(result.optString("error", "HTTP " + status));
+      this.status = status;
+      this.code = result.optString("code", "");
+    }
+  }
+
   static final Object PAIR_LOCK = new Object();
   final Context context;
-  String frozenBase, frozenToken;
+  String frozenBase, frozenToken, frozenPair;
 
   AgentClient freeze() throws Exception {
     synchronized (PAIR_LOCK) {
       frozenBase = context.getSharedPreferences("pair", 0).getString("url", "");
+      frozenPair = context.getSharedPreferences("pair", 0).getString("token", "");
       frozenToken = token();
     }
     return this;
@@ -27,7 +39,8 @@ public final class AgentClient {
 
   boolean matchesCurrent() {
     return frozenBase == null
-        || frozenBase.equals(context.getSharedPreferences("pair", 0).getString("url", ""));
+        || (frozenBase.equals(context.getSharedPreferences("pair", 0).getString("url", ""))
+            && frozenPair.equals(context.getSharedPreferences("pair", 0).getString("token", "")));
   }
 
   AgentClient(Context c) {
@@ -210,7 +223,7 @@ public final class AgentClient {
       }
       if (bytes.length > 2 * 1024 * 1024) throw new IOException("Response too large");
       JSONObject result = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
-      if (status >= 400) throw new IOException(result.optString("error", "HTTP " + status));
+      if (status >= 400) throw new HttpFailure(status, result);
       return result;
     } finally {
       connection.disconnect();

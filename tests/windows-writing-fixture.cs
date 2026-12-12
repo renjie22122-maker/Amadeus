@@ -109,7 +109,10 @@ class Fixture
                     {
                         var owner = panel.Handle;
                         panel.Enable(allowed[path], "fixture");
-                        Pump(900); command("append");
+                        // Wait for the first UI Automation sample even on a busy CI runner.
+                        for (int i = 0; i < 60 && !panel.HasObservedEditor; i++) Pump(100);
+                        Check(panel.HasObservedEditor, "The foreground editor was never sampled");
+                        command("append");
                         bool offered = false;
                         for (int i = 0; i < 36 && !offered; i++) { Pump(125); offered = Application.OpenForms.Cast<Form>().Any(f => f is Hint && f.Visible); }
                         if (!offered) { int front; Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out front); Console.WriteLine("candidate calls=" + provider.Calls + " foreground=" + (front == child.Id) + " status=" + String.Join(" / ", panel.Controls[0].Controls.OfType<Label>().Select(l => l.Text))); }

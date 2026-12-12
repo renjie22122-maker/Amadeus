@@ -1,0 +1,97 @@
+.page.settings-page {
+  max-width: 1160px;
+}
+.settings-layout {
+  display: grid;
+  grid-template-columns: 12rem minmax(0, 1fr);
+  align-items: start;
+  gap: 1.5rem;
+}
+.settings-layout .settings-sections {
+  margin: 0;
+  position: sticky;
+  top: 1rem;
+  flex-direction: column;
+}
+.settings-layout .settings-sections button {
+  text-align: start;
+  line-height: 1.5;
+  padding: 0.6rem 0.8rem;
+  background: transparent;
+  border-color: transparent;
+}
+.settings-layout .settings-sections button:hover {
+  background: var(--hover);
+}
+.settings-layout .settings-sections [aria-current] {
+  color: var(--accent);
+  border-color: var(--border);
+  background: var(--accentbg);
+}
+.settings-body,
+.settings-body .panel,
+.execution-budget {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.settings-body > [hidden] {
+  display: none !important;
+}
+.settings-body :focus-visible {
+  outline-offset: 2px;
+}
+.settings-page .sticky-actions {
+  gap: 0.65rem;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 0.5rem;
+  border-radius: 12px;
+  background: var(--bg);
+  z-index: 2;
+}
+.settings-page .sticky-actions span {
+  margin-right: auto;
+  color: var(--muted);
+}
+.execution-budget {
+  margin: 1.5rem 0;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.execution-budget legend {
+  padding: 0 0.5rem;
+  font-weight: 600;
+}
+.budget-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 1rem;
+}
+.budget-fields label:last-child {
+  grid-column: 1 / -1;
+}
+@media (max-width: 1060px) {
+  .settings-layout {
+    display: block;
+  }
+  .settings-layout .settings-sections {
+    position: static;
+    flex-direction: row;
+    margin-bottom: 1rem;
+  }
+  .settings-layout .settings-sections button {
+    padding: 0.5rem;
+  }
+}
+@media (max-width: 600px) {
+  .page.settings-page {
+    padding: 1rem;
+  }
+  .settings-page .panel {
+    padding: 1rem;
+  }
+  .settings-page .sticky-actions {
+    bottom: 0;
+  }
+}

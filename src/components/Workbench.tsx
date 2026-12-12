@@ -21,9 +21,12 @@ function FileView({
   onDirty: (dirty: boolean) => void;
   onSaved: (file: File) => void;
 }) {
-  const [result, setResult] = useState<{ text: string; truncated: boolean; sha256: string } | null>(
-    null,
-  );
+  const [result, setResult] = useState<{
+    text: string;
+    truncated: boolean;
+    sha256: string;
+    encoding?: string;
+  } | null>(null);
   const [error, setError] = useState(''),
     [source, setSource] = useState(false);
   const [mediaFailed, setMediaFailed] = useState(false);
@@ -110,6 +113,9 @@ function FileView({
         )}
         {editing && (
           <>
+            <small>
+              {result?.encoding || '—'} · {zh ? '新版本保存为 UTF-8' : 'New versions use UTF-8'}
+            </small>
             <button disabled={saving} onClick={save}>
               {saving ? (zh ? '保存中…' : 'Saving…') : zh ? '保存新版本' : 'Save new version'}
             </button>
@@ -287,9 +293,16 @@ export function WorkbenchProvider({
       e.preventDefault();
       e.returnValue = '';
     };
+    const guard = (event: Event) => {
+      if (!event.defaultPrevented && !canLeave()) event.preventDefault();
+    };
+    document.addEventListener('amadeus:before-navigate', guard);
     window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+    return () => {
+      document.removeEventListener('amadeus:before-navigate', guard);
+      window.removeEventListener('beforeunload', warn);
+    };
+  }, [dirty, zh]);
   const frames = events.filter((e) => e.type === 'interaction.frame');
   const latest = frames.at(-1);
   const operations = events

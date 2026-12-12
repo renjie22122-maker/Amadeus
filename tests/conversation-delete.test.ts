@@ -4,7 +4,10 @@ import { mkdtemp, mkdir, writeFile, readFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../server/storage/store.js';
-import { deleteConversation } from '../server/services/conversation-delete.js';
+import {
+  deleteConversation,
+  retryConversationCleanup,
+} from '../server/services/conversation-delete.js';
 test('permanent delete requires confirmation, rejects active work, preserves files/memories/forks', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'chat-delete-'));
   const store = new Store(join(dir, 'db.sqlite'));
@@ -67,5 +70,67 @@ test('permanent delete requires confirmation, rejects active work, preserves fil
     await assert.rejects(access(join(dir, 'attachments', 'attachment')));
   } finally {
     store.close();
+  }
+});
+
+test('deletion waits for chat unbinding and cannot unlink files on database rollback', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'chat-rollback-'));
+  const store = new Store(join(dir, 'db.sqlite'));
+  t.after(() => store.close());
+  const path = join(dir, 'chats', 'root', 'owned.txt');
+  await mkdir(join(dir, 'chats', 'root'), { recursive: true });
+  await writeFile(path, 'keep');
+  store.put('conversation', { id: 'root', title: 'title', parentId: null });
+  store.put('chat-connection', { id: 'connection', conversationId: 'root', enabled: false });
+  const remove = () => deleteConversation(store, dir, 'root', 'title');
+  assert.throws(remove, { code: 'CHAT_CONNECTED' });
+  assert.ok(store.maybe('chat-connection', 'connection'));
+  store.remove('chat-connection', 'connection');
+  store.db
+    .exec(`CREATE TRIGGER fail_delete BEFORE INSERT ON records WHEN NEW.kind='conversation-cleanup'
+    BEGIN SELECT RAISE(ABORT, 'simulated full disk'); END`);
+  assert.throws(remove, /simulated full disk/);
+  assert.ok(store.maybe('conversation', 'root'));
+  assert.equal(await readFile(path, 'utf8'), 'keep');
+  assert.equal(retryConversationCleanup(store, dir), 0);
+  assert.equal(await readFile(path, 'utf8'), 'keep');
+});
+
+test('committed cleanup resumes on restart, preserves shared assets and tolerates a lost response', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'chat-cleanup-'));
+  const db = join(dir, 'db.sqlite');
+  const store = new Store(db);
+  const path = join(dir, 'attachments', 'private');
+  await mkdir(path, { recursive: true });
+  try {
+    store.put('conversation', { id: 'root', title: 'title' });
+    store.put('conversation', { id: 'fork', parentId: 'root', forkEvent: 1 });
+    store.put('attachment', { id: 'private', conversationId: 'root' });
+    store.put('attachment', { id: 'shared', conversationId: 'root' });
+    store.put('document', { id: 'doc', scope: 'session:root' });
+    store.put('chunk-metadata', { id: 'chunk', documentId: 'doc' });
+    store.event('fork', null, 'user.message', { attachments: [{ id: 'shared' }] });
+    store.transaction(() => {
+      assert.equal(deleteConversation(store, dir, 'root', 'title').cleanupPending, true);
+    });
+    await access(path);
+    assert.equal(store.maybe('attachment', 'private'), undefined);
+    assert.equal(store.maybe('chunk-metadata', 'chunk'), undefined);
+    assert.ok(store.maybe('attachment', 'shared'));
+  } finally {
+    store.close();
+  }
+  const restored = new Store(db);
+  try {
+    assert.equal(retryConversationCleanup(restored, dir), 0);
+    await assert.rejects(access(path));
+    assert.deepEqual(deleteConversation(restored, dir, 'root', 'title'), {
+      deleted: ['root'],
+      retainedMemories: true,
+      cleanupPending: false,
+    });
+    assert.ok(restored.maybe('conversation', 'fork'));
+  } finally {
+    restored.close();
   }
 });

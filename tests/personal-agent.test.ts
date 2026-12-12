@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PersonalAgent } from '../server/services/personal-agent.js';
+import { AppError } from '../server/foundation/errors.js';
 import { DeviceCommands } from '../server/services/device-commands.js';
 import { Store } from '../server/storage/store.js';
 import { createPersonalGateway, personalAgentRoutes } from '../server/http/personal-agent.js';
@@ -178,6 +179,40 @@ test('message replay across restarts dispatches once and refuses changed payload
   assert.throws(() => restored.message(d, key, 'different work'));
   const reader = f.service.authenticate(f.pair(['read']).token);
   assert.throws(() => restored.message(reader, 'new', 'unauthorized'));
+});
+test('paired message lookup is read-only and device-scoped, with distinct rejection and uncertain outcomes', async (t) => {
+  const f = fixture(t);
+  const gateway = createPersonalGateway(f.service);
+  t.after(() => gateway.close());
+  const requestId = '00112233-4455-4677-8899-aabbccddeeff';
+  const headers = { authorization: 'Bearer ' + f.pair().token };
+  const lookup = (auth = headers) =>
+    gateway.inject({ url: '/v1/message/' + requestId, headers: auth });
+  const send = (text: string) =>
+    gateway.inject({ method: 'POST', url: '/v1/message', headers, payload: { requestId, text } });
+  assert.equal((await send('x'.repeat(10001))).json().code, 'INVALID_REQUEST');
+  assert.deepEqual((await lookup()).json(), { status: 'missing' });
+  const start = f.runtime.start;
+  f.runtime.start = () => {
+    throw new AppError('ATTACHMENT_SCOPE', 'Choose another file.');
+  };
+  assert.equal((await send('invalid attachment')).statusCode, 400);
+  assert.deepEqual((await lookup()).json(), { status: 'missing' });
+  f.runtime.start = (...args: unknown[]) => {
+    start(...args);
+    throw new AppError('STORE_ERROR', 'Late failure');
+  };
+  assert.equal((await send('x'.repeat(10000))).statusCode, 503);
+  assert.deepEqual((await lookup()).json(), { status: 'needs_attention', runId: f.calls[0].runId });
+  assert.deepEqual((await lookup({ authorization: 'Bearer ' + f.pair().token })).json(), {
+    status: 'missing',
+  });
+  assert.equal(
+    (await lookup({ authorization: 'Bearer ' + f.pair(['read']).token })).statusCode,
+    403,
+  );
+  assert.equal((await send('x'.repeat(10000))).json().status, 'needs_attention');
+  assert.equal(f.calls.length, 1);
 });
 test('a reserved but uncertain message never re-executes after failure', (t) => {
   const f = fixture(t),

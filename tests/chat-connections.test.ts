@@ -38,7 +38,7 @@ import {
   storeChatAttachment,
 } from '../server/services/chat-media.js';
 import type { ChatConnection } from '../shared/chat-connections.js';
-import { Runtime } from '../server/core/runtime.js';
+import { recordInput, type StartOptions } from '../server/core/message-inbox.js';
 import { ChatTransports } from '../server/services/chat-transports.js';
 
 const base = (transport: ChatConnection['transport']): ChatConnection => ({
@@ -315,19 +315,16 @@ test('runtime keeps local draft attachments separate from remote and scheduled m
     ['other', 'different'],
   ] as const)
     store.put('attachment', { id, conversationId: 'chat', name: id, remoteInboxId });
-  const record = (Runtime.prototype as any).recordUserMessage;
-  assert.deepEqual(
-    record.call({ store }, 'chat', 'r', 'remote message', false, undefined, ['remote'])
-      .attachmentIds,
-    ['remote'],
-  );
+  const record = (text: string, options: StartOptions = {}) => {
+    const run = { id: 'r', conversationId: 'chat' };
+    const eventId = store.transaction(() => recordInput(store, run, text, false, options));
+    return store.get<{ attachmentIds: string[] }>('user-inbox', String(eventId)).attachmentIds;
+  };
+  assert.deepEqual(record('remote message', { attachmentIds: ['remote'] }), ['remote']);
   assert.equal(store.get<any>('attachment', 'draft').messageEventId, undefined);
-  assert.deepEqual(
-    record.call({ store }, 'chat', 'r', 'timer', false, { id: 'timer', name: 'timer' })
-      .attachmentIds,
-    [],
-  );
-  assert.deepEqual(record.call({ store }, 'chat', 'r', 'local message').attachmentIds, ['draft']);
+  assert.deepEqual(record('timer', { scheduledTrigger: { id: 'timer', name: 'timer' } }), []);
+  assert.deepEqual(record('resume', { origin: 'resume' }), []);
+  assert.deepEqual(record('local message'), ['draft']);
   assert.equal(store.get<any>('attachment', 'other').messageEventId, undefined);
 });
 test('remote approvals are bound, single-use and invalidated by changed payloads', (t) => {

@@ -53,7 +53,8 @@ async function requestApi<T = any>(
   });
   if (response.status === 304 && cached) return cached.value as T;
   const value = await response.json();
-  if (!response.ok) throw new Error(value.error || 'Request failed');
+  if (!response.ok)
+    throw Object.assign(new Error(value.error || 'Request failed'), { status: response.status });
   const etag = response.headers.get('etag');
   if (stateKey && etag) stateResponses.set(stateKey, { etag, value });
   return value;

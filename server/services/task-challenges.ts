@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { Run } from '../../shared/types.js';
 import { Store, id } from '../storage/store.js';
 import { TaskBoard, rootRun, type BoardTask } from './task-board.js';
-import { sameStamp, stamp } from './verification.js';
+import { sameStamp, stamp, taskEvidence } from './verification.js';
 import { verificationPaths } from './verification-inputs.js';
 import { assert } from '../foundation/errors.js';
 import { resultSucceeded } from '../core/tool-outcome.js';
@@ -134,12 +134,13 @@ export class TaskChallenges {
       'Check belongs to another task tree.',
     );
     const data = JSON.parse(event.data);
+    const observation = taskEvidence(data.verification, task.id);
     const current = await stamp(files, verificationPaths(task));
     assert(
       resultSucceeded(data) &&
-        data.verification?.passed &&
-        sameStamp(data.verification.before, current) &&
-        sameStamp(data.verification.after, current) &&
+        observation &&
+        sameStamp(observation.before, current) &&
+        sameStamp(observation.after, current) &&
         sameStamp(task.verification.stamp, current),
       'CHALLENGE_STALE',
       'Check must be successful and match current artifacts.',

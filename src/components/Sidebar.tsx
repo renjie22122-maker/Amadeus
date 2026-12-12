@@ -34,6 +34,7 @@ import { type Language } from '../i18n';
 import type { Action, UiState } from '../types';
 
 interface SidebarProps {
+  drawerOpen: boolean;
   selected: string;
   editProject: (project: Project) => void;
   t: (key: string) => string;
@@ -56,6 +57,7 @@ interface SidebarProps {
   setTheme: Dispatch<SetStateAction<string>>;
 }
 export function Sidebar({
+  drawerOpen,
   selected,
   editProject,
   t,
@@ -86,6 +88,10 @@ export function Sidebar({
     setWidth(n);
     return n;
   };
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (drawerOpen) closeButton.current?.focus();
+  }, [drawerOpen]);
   const navRef = useRef<HTMLElement>(null);
   const [initialCount, setInitialCount] = useState(2);
   useEffect(() => {
@@ -114,7 +120,11 @@ export function Sidebar({
     state.conversations.find((c) => c.id === selected)?.projectId || undefined;
   return (
     <aside
+      id="workspace-sidebar"
       className="sidebar"
+      role={drawerOpen ? 'dialog' : undefined}
+      aria-modal={drawerOpen || undefined}
+      aria-label={language === 'zh' ? '工作区导航' : 'Workspace navigation'}
       style={width ? ({ '--sidebar-user-width': width + 'px' } as React.CSSProperties) : undefined}
     >
       <div
@@ -169,7 +179,12 @@ export function Sidebar({
           {t('Amadeus')}
           <span>{t('YOUR LOCAL WORKSPACE')}</span>
         </strong>
-        <button className="icon" title="Hide sidebar" onClick={() => setSidebar(false)}>
+        <button
+          ref={closeButton}
+          className="icon"
+          title={language === 'zh' ? '收起侧栏' : 'Hide sidebar'}
+          onClick={() => setSidebar(false)}
+        >
           <PanelLeftClose size={18} />
         </button>
       </div>

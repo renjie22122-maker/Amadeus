@@ -42,6 +42,7 @@
 
 - [架构](ARCHITECTURE.zh-CN.md)
 - [测试与证据](VERIFICATION.zh-CN.md)
+- [本地运行报告与任务预算](RUNTIME-REPORT.zh-CN.md)
 - [规划与经验反馈调度](PLANNING-AND-ROUTING.zh-CN.md)
 - [前缀缓存与 Token 效率](DEEPSEEK-CACHE.zh-CN.md)
 - [评测设计](BENCHMARKS.zh-CN.md)

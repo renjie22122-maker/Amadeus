@@ -1,7 +1,8 @@
+import { uiStyles } from './ui-styles.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { diagramCopySource, diagramDirection } from '../src/diagram-source';
 const example = `flowchart TD
@@ -40,6 +41,7 @@ test(
         ...(existsSync(edge) ? { executablePath: edge } : {}),
       });
     } catch (e) {
+      if (process.env.AMADEUS_REQUIRE_BROWSER === '1') throw e;
       t.skip('Browser unavailable: ' + e);
       return;
     }
@@ -112,7 +114,7 @@ test(
         return { failed, ok: !!(await (window as any).renderDiagram('flowchart LR\n A-->B')).svg };
       });
       assert.deepEqual(after, { failed: true, ok: true });
-      await page.addStyleTag({ content: readFileSync('src/style.css', 'utf8') });
+      await page.addStyleTag({ content: uiStyles() });
       await page.evaluate((source) => (window as any).mount(source), example);
       await page.waitForSelector('img.diagram-image');
       assert.equal(

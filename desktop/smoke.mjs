@@ -151,6 +151,7 @@ try {
       .click(),
   );
   enter('settings');
+  await page.locator('button[aria-controls="settings-execution"]').click();
   const interpretation = page.getByRole('checkbox', {
     name: /协作理解需求|Collaborative interpretation/,
   });

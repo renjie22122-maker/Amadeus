@@ -42,6 +42,7 @@ This is the maintained English/Chinese documentation set, reviewed on 2026-10-05
 
 - [Architecture](ARCHITECTURE.md)
 - [Testing and evidence](VERIFICATION.md)
+- [Local runtime report and task budgets](RUNTIME-REPORT.md)
 - [Planning and empirical routing](PLANNING-AND-ROUTING.md)
 - [Prefix cache and token efficiency](DEEPSEEK-CACHE.md)
 - [Benchmark plan](BENCHMARKS.md)

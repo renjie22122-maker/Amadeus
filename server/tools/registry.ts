@@ -1,3 +1,4 @@
+import { replaceOnce } from '../foundation/literal-edit.js';
 import { archiveExtension, readArchiveAttachment } from '../services/archive-reader.js';
 import { repairAttachmentText } from '../services/attachment-text-repair.js';
 import { installOfficeTools } from './office-tools.js';
@@ -576,12 +577,7 @@ export function tools() {
       } catch (error) {
         throw new NotStartedError('EDIT_READ_FAILED', errorMessage(error));
       }
-      if (old.split(a.oldText).length !== 2)
-        throw new NotStartedError(
-          'EDIT_CONFLICT',
-          'Expected exactly one match. Read the current file and retry.',
-        );
-      const updated = old.replace(a.oldText, a.newText);
+      const updated = replaceOnce(old, a);
       c.beforeExecution?.({
         path: a.path,
         sha256: createHash('sha256').update(updated).digest('hex'),
@@ -864,12 +860,16 @@ export function tools() {
           c.signal,
           (usage, profile) => c.accountWeb?.(usage, profile),
           c.sourcePolicy,
+          c.reserveSearch,
         );
       let result: Awaited<ReturnType<typeof searchWeb>>;
       try {
-        result = (await (c.auxiliary ? c.auxiliary(perform) : perform())) as Awaited<
-          ReturnType<typeof searchWeb>
-        >;
+        result = (await (c.auxiliary
+          ? c.auxiliary(
+              perform,
+              c.config.get().web?.searchBaseUrl || 'https://api.deepseek.com/anthropic/v1',
+            )
+          : perform())) as Awaited<ReturnType<typeof searchWeb>>;
       } catch (error) {
         if (!c.signal.aborted) {
           const progress = researchProgress(

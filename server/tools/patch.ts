@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { replaceOnce } from '../foundation/literal-edit.js';
 import { z } from 'zod';
 import type { ToolRegistry } from './registry.js';
 import { NotStartedError, errorMessage } from '../foundation/errors.js';
@@ -6,9 +7,7 @@ export const textHash = (text: string) => createHash('sha256').update(text).dige
 export function patchedText(original: string, edits: { oldText: string; newText: string }[]) {
   let result = original;
   for (const edit of edits) {
-    if (!edit.oldText || result.split(edit.oldText).length !== 2)
-      throw new NotStartedError('PATCH_CONFLICT', 'Each hunk must match exactly once in sequence.');
-    result = result.replace(edit.oldText, edit.newText);
+    result = replaceOnce(result, edit, 'PATCH_CONFLICT');
   }
   if (Buffer.byteLength(result) > 1000000)
     throw new NotStartedError('PATCH_SIZE', 'Result exceeds 1 MB.');

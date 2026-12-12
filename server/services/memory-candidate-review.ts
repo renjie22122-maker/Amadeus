@@ -1,3 +1,4 @@
+import { humanInput } from './message-source.js';
 import { chatMemorySources } from './chat-memory-source.js';
 import { conversationMemoryScope } from '../../shared/memory-scope.js';
 import { memoryAssessment } from './memory-assessment.js';
@@ -80,7 +81,7 @@ export async function reviewMemoryCandidates(
   const sourceText = (eventId: number) => {
     const e = store
       .events(c.id, 0, 'user.message')
-      .filter((e) => !e.data.scheduledTrigger)
+      .filter((e) => humanInput(e))
       .find((e) => e.id === eventId);
     if (scope.startsWith('chat:')) {
       const source = chatMemorySources(store, c.id).find((s) => s.id === eventId);

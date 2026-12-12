@@ -4,7 +4,7 @@ import { Teams } from './team-space.js';
 import type { Run } from '../../shared/types.js';
 import { Store } from '../storage/store.js';
 import { assert } from '../foundation/errors.js';
-import { TaskBoard, rootRun, type Board } from './task-board.js';
+import { TaskBoard, rootRun, type Board, type BoardTask } from './task-board.js';
 export interface ArtifactStamp {
   scope: string;
   files: Record<string, string>;
@@ -14,6 +14,41 @@ export interface ArtifactStamp {
 }
 export async function stamp(files: FilePort, paths: string[]): Promise<ArtifactStamp> {
   return dependencyStamp(files, paths);
+}
+export interface TaskObservation {
+  taskId: string;
+  revision: number;
+  before: ArtifactStamp;
+  after: ArtifactStamp;
+  checkedPaths: string[];
+}
+
+/** Never accept an observation for another task. Legacy single-task records remain readable. */
+export function taskEvidence(
+  value: ({ passed: boolean; tasks?: TaskObservation[] } & Partial<TaskObservation>) | undefined,
+  taskId: string,
+) {
+  if (!value?.passed) return undefined;
+  if (!value.tasks) return value.before && value.after ? (value as TaskObservation) : undefined;
+  return value.tasks.find((item) => item.taskId === taskId);
+}
+
+export async function observeTasks(files: FilePort, tasks: BoardTask[], readPath?: string) {
+  const targets = [];
+  const read = readPath === undefined ? undefined : await files.resolve(readPath).catch(() => null);
+  for (const task of tasks) {
+    const paths = verificationPaths(task);
+    if (!paths.length) continue;
+    const checkedPaths: string[] = [];
+    if (readPath !== undefined) {
+      if (!read) continue;
+      for (const path of paths)
+        if (read === (await files.resolve(path).catch(() => undefined))) checkedPaths.push(path);
+      if (!checkedPaths.length) continue;
+    }
+    targets.push({ taskId: task.id, paths, checkedPaths, before: await stamp(files, paths) });
+  }
+  return targets;
 }
 export function sameStamp(a: ArtifactStamp, b: ArtifactStamp) {
   return (
@@ -60,14 +95,14 @@ export class Verification {
       'Select a completed check result.',
     );
     assert(
-      rootRun(this.store, this.store.get<Run>('run', row.run_id)) === board.id,
+      rootRun(this.store, this.store.runHeader(row.run_id)) === board.id,
       'VERIFICATION_SCOPE',
       'Evidence belongs to another team.',
     );
     const data = JSON.parse(row.data),
-      evidence = data.verification;
+      evidence = taskEvidence(data.verification, task.id);
     assert(
-      evidence?.passed === true,
+      evidence,
       'VERIFICATION_FAILED',
       'Evidence is not a successful observed command or file read.',
     );
@@ -118,10 +153,10 @@ export class Verification {
         .get(id) as any;
       if (!r || r.type !== 'tool.completed') continue;
       const d = JSON.parse(r.data),
-        v = d.verification;
+        v = taskEvidence(d.verification, task.id);
       if (
-        !v?.passed ||
-        rootRun(this.store, this.store.get<Run>('run', r.run_id)) !== board.id ||
+        !v ||
+        rootRun(this.store, this.store.runHeader(r.run_id)) !== board.id ||
         !sameStamp(v.before, current) ||
         !sameStamp(v.after, current)
       )

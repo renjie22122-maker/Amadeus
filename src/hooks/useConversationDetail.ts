@@ -52,7 +52,10 @@ export function useConversationDetail({
   anchorRef.current = anchor;
   const [loadingOlder, setLoadingOlder] = useState(false);
   const load = useCallback(
-    async (id: string) => {
+    async (id: string, fresh = false) => {
+      // Do not satisfy writes or new SSE events with a snapshot from before that change.
+      // Concurrent callers awaiting the same read share the next request.
+      if (fresh) await loading.current.get(id)?.catch(() => undefined);
       let request = loading.current.get(id);
       if (!request) {
         loadVersions.current.set(id, (loadVersions.current.get(id) || 0) + 1);
@@ -106,6 +109,28 @@ export function useConversationDetail({
     },
     [selectedRef, setDetail, reconcileStreams],
   );
+  const commitAttachments = (id: string, attachmentIds: string[], eventId: number) => {
+    if (!attachmentIds.length || !eventId) return;
+    // Acknowledged files cannot be reused while a new snapshot is in flight.
+    loadVersions.current.set(id, (loadVersions.current.get(id) || 0) + 1);
+    loading.current.delete(id);
+    const sent = new Set(attachmentIds);
+    const mark = (value: ConversationDetail) => ({
+      ...value,
+      attachments: value.attachments.map((a) =>
+        sent.has(a.id) ? { ...a, messageEventId: eventId } : a,
+      ),
+    });
+    const cached = detailCache.current.get(id);
+    if (cached) detailCache.current.set(id, mark(cached));
+    setDetail((old) => (old?.conversation.id === id ? mark(old) : old));
+  };
+  const invalidateConversation = (id: string) => {
+    detailCache.current.delete(id);
+    loadVersions.current.set(id, (loadVersions.current.get(id) || 0) + 1);
+    loading.current.delete(id);
+    patches.current.delete(id);
+  };
   const update = async (data: any, targetId = selected) => {
     const key = targetId;
     if (!key) return;
@@ -199,7 +224,21 @@ export function useConversationDetail({
         };
         detailCache.current.set(selected, merged);
         if (selectedRef.current !== selected) return;
-        setDetail(merged);
+        // Keep any SSE events and optimistic settings received during the page read.
+        setDetail((current) =>
+          current?.conversation.id === selected
+            ? {
+                ...current,
+                hasOlderEvents: earlier.hasOlderEvents,
+                events: mergeConversationEvents(merged.events, current.events),
+                inputs: [
+                  ...new Map(
+                    [...merged.inputs, ...current.inputs].map((input) => [input.id, input]),
+                  ).values(),
+                ],
+              }
+            : current,
+        );
       }
       setVisibleTurns((n) => n + 6);
       await new Promise<void>((resolve) =>
@@ -218,6 +257,8 @@ export function useConversationDetail({
   }
   return {
     detailCache,
+    invalidateConversation,
+    commitAttachments,
     load,
     update,
     updateQueue,

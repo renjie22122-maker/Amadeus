@@ -16,6 +16,14 @@ export function settingsRoutes(
   directory: string,
 ) {
   const videoAccounts = createVideoAccountSettings(directory);
+  function checkVersion(value: string | undefined, required = false) {
+    assert(
+      (!required && value === undefined) || value === '"' + config.editVersion + '"',
+      'SETTINGS_CONFLICT',
+      'Settings changed. Reload the latest settings before saving.',
+      409,
+    );
+  }
   app.get('/api/settings/video-accounts', async () => ({
     ...(await videoAccounts.read()),
     conversations: store.conversations().map((c) => ({ id: c.id, title: c.title })),
@@ -28,13 +36,28 @@ export function settingsRoutes(
   }));
   app.put('/api/settings/video-accounts', async (req) => videoAccounts.save(req.body));
   app.get('/api/settings', async () => config.public());
-  app.put('/api/settings', async (req) => {
+  function saveChanges(body: unknown) {
     assert(
       !store.runMetadata().some((r) => !terminal(r.status)),
       'RUN_ACTIVE',
       'Stop running tasks before changing model settings.',
     );
-    const saved = config.save(req.body);
+    return config.save(body);
+  }
+  app.put('/api/settings', async (req) => {
+    checkVersion(req.headers['if-match']);
+    const saved = saveChanges(req.body);
+    await runtime.mcp.close(true);
+    return saved;
+  });
+  app.patch('/api/settings', async (req) => {
+    checkVersion(req.headers['if-match'], true);
+    assert(
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body),
+      'SETTINGS_PATCH',
+      'Expected changed settings fields.',
+    );
+    const saved = saveChanges({ ...config.get(), ...req.body });
     await runtime.mcp.close(true);
     return saved;
   });
@@ -68,6 +91,7 @@ export function settingsRoutes(
     ),
   );
   app.post('/api/models/import', async (req) => {
+    checkVersion(req.headers['if-match']);
     assert(
       !store.runMetadata().some((r) => !terminal(r.status)),
       'RUN_ACTIVE',
@@ -80,6 +104,7 @@ export function settingsRoutes(
       models = await discoverModels(source),
       settings = config.get();
     // The lookup is asynchronous: check again before committing configuration.
+    checkVersion(req.headers['if-match']);
     assert(
       !store.runMetadata().some((r) => !terminal(r.status)),
       'RUN_ACTIVE',
@@ -104,6 +129,8 @@ export function settingsRoutes(
       settings.profiles.push(profile);
       added.push(profile.model);
     }
+    if (!settings.defaultProfileId && settings.profiles.length)
+      settings.defaultProfileId = settings.profiles[0].id;
     config.save(settings);
     return { added, models, settings: config.public() };
   });

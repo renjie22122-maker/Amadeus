@@ -1,4 +1,21 @@
 /** Strict decoding: never silently embed replacement characters from invalid bytes. */
+import { AppError } from '../foundation/errors.js';
+export function decodePreview(bytes: Uint8Array, truncated: boolean) {
+  // A bounded preview can end in the middle of a UTF-8, UTF-16 or GB18030 code point.
+  for (let trim = 0; trim <= (truncated ? 3 : 0); trim++) {
+    try {
+      const result = decodeDocumentText(bytes.subarray(0, bytes.length - trim));
+      if (!result.text.includes('\0')) return result;
+    } catch {
+      /* Retry only with the truncated suffix removed. */
+    }
+  }
+  throw new AppError(
+    'BINARY_FILE',
+    'Cannot safely preview this encoding. Download the original file.',
+    422,
+  );
+}
 export const TEXT_DECODING_REVISION = 1;
 export const textFormats = new Set([
   '.txt',

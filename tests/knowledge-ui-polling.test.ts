@@ -38,6 +38,7 @@ test('knowledge panel renders immediately and polls while vector stats are delay
       ...(existsSync(edge) ? { executablePath: edge } : {}),
     });
   } catch (e) {
+    if (process.env.AMADEUS_REQUIRE_BROWSER === '1') throw e;
     t.skip('Browser unavailable: ' + String(e));
     return;
   }

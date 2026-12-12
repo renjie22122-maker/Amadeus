@@ -12,7 +12,8 @@ export function termination(error: unknown, aborted = false): NonNullable<Run['t
       recoverable: true,
     };
   if (code === 'PLAN_INCOMPLETE') return { code, category: 'plan', recoverable: true };
-  if (code === 'STEP_LIMIT') return { code, category: 'limit', recoverable: true };
+  if (code === 'STEP_LIMIT' || code.startsWith('TASK_BUDGET_'))
+    return { code, category: 'limit', recoverable: true };
   if (code === 'STAGNATION') return { code, category: 'stagnation', recoverable: true };
   if (
     [

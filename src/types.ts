@@ -32,6 +32,7 @@ export interface UiState {
     hash: string;
   }[];
   settings: Omit<Settings, 'profiles' | 'embedding'> & {
+    editVersion?: string;
     profiles: PublicProfile[];
     embedding: Omit<Settings['embedding'], 'apiKey'> & { hasKey: boolean };
   };

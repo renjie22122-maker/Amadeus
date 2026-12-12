@@ -15,7 +15,7 @@ import type { MediaJob, MediaKind } from '../../shared/media.js';
 import type { Run, Attachment } from '../../shared/types.js';
 import { Store, id } from '../storage/store.js';
 import { Configuration } from './settings.js';
-import { assert } from '../foundation/errors.js';
+import { AppError, assert } from '../foundation/errors.js';
 import { fetchPublic } from './network.js';
 import {
   submitMedia,
@@ -43,12 +43,20 @@ export class MediaService {
   start() {
     for (const j of this.store.list<MediaJob>('media-job'))
       if (j.status === 'submitting')
-        this.save({
-          ...j,
-          status: 'unknown',
-          error:
-            'Submission was interrupted. Check the provider dashboard; it will not be resubmitted automatically.',
-        });
+        this.save(
+          j.remoteId || this.store.maybe('media-result', j.id)
+            ? {
+                ...j,
+                status: 'running',
+                error: undefined,
+              }
+            : {
+                ...j,
+                status: 'unknown',
+                error:
+                  'Submission was interrupted. Check the provider dashboard; it will not be resubmitted automatically.',
+              },
+        );
     for (const job of this.store.list<MediaJob>('media-job')) {
       if (job.kind === 'speech' && job.remoteId && ['queued', 'running'].includes(job.status)) {
         const controller = new AbortController();
@@ -73,7 +81,7 @@ export class MediaService {
       .list<any>('speech-dispatch')
       .sort((a, b) => a.enqueuedAt - b.enqueuedAt)) {
       const job = this.store.maybe<MediaJob>('media-job', record.id);
-      if (job?.status === 'queued') {
+      if (job?.status === 'queued' && !job.remoteId && !this.store.maybe('media-result', job.id)) {
         try {
           const connection = this.connection(job.connectionId);
           assert(
@@ -441,6 +449,16 @@ export class MediaService {
     }
     return out;
   }
+  private findSubmission(conversationId: string, operationKey: string) {
+    const row = this.store.db
+      .prepare(
+        `SELECT data FROM records WHERE kind='media-job'
+       AND CASE WHEN json_valid(data) THEN json_extract(data,'$.conversationId') END=?
+       AND json_extract(data,'$.operationKey')=? LIMIT 1`,
+      )
+      .get(conversationId, operationKey);
+    return row && (JSON.parse(String(row.data)) as MediaJob);
+  }
   async submit(args: {
     connectionId: string;
     conversationId: string;
@@ -453,11 +471,7 @@ export class MediaService {
     expectedConnection?: string;
     audio?: { bytes: Buffer; mime: string; name: string };
   }) {
-    const existing = this.store
-      .list<MediaJob>('media-job')
-      .find(
-        (j) => j.conversationId === args.conversationId && j.operationKey === args.operationKey,
-      );
+    const existing = this.findSubmission(args.conversationId, args.operationKey);
     if (existing) return this.public(existing);
     const c = this.connection(args.connectionId);
     assert(
@@ -476,11 +490,7 @@ export class MediaService {
       'MEDIA_AUDIO',
       'Use the microphone or transcription upload for audio input.',
     );
-    const raced = this.store
-      .list<MediaJob>('media-job')
-      .find(
-        (j) => j.conversationId === args.conversationId && j.operationKey === args.operationKey,
-      );
+    const raced = this.findSubmission(args.conversationId, args.operationKey);
     if (raced) return this.public(raced);
     const j: MediaJob = {
       id: id(),
@@ -550,8 +560,13 @@ export class MediaService {
             'MEDIA_CHANGED',
             'Service configuration changed while queued.',
           );
+          // Retire local admission and reserve the submission atomically.
+          // No subsequent shutdown can make this payload dispatchable again.
           j.status = 'submitting';
-          this.save(j);
+          this.store.transaction(() => {
+            this.store.remove('speech-dispatch', j.id);
+            this.save(j);
+          });
         }
         let result;
         for (let attempt = 0; ; attempt++) {
@@ -574,44 +589,68 @@ export class MediaService {
           cancelUrl: result.cancelUrl,
         });
         if (result.remoteId) {
-          if (release) {
+          if (release && !this.closing) {
             this.remoteSpeechLeases.set(j.id, release);
             release = undefined;
           }
           j.status = 'queued';
+          j.error = undefined;
           this.save(j);
         } else await this.finish(j, result);
       } catch (error) {
         if (controller.signal.aborted) return;
-        j.status = this.store.maybe('media-result', j.id)
-          ? 'running'
-          : ['MEDIA_HTTP', 'MEDIA_PROVIDER', 'MEDIA_VOICE_BUSY', 'MEDIA_CHANGED'].includes(
-                (error as any)?.code,
-              )
-            ? 'failed'
-            : 'unknown';
-        j.error = ['MEDIA_HTTP', 'MEDIA_PROVIDER', 'MEDIA_VOICE_BUSY', 'MEDIA_CHANGED'].includes(
-          (error as any)?.code,
-        )
+        if (this.store.maybe('media-result', j.id)) {
+          this.resultFailure(j, error);
+          return;
+        }
+        const rejected = [
+          'MEDIA_HTTP',
+          'MEDIA_PROVIDER',
+          'MEDIA_VOICE_BUSY',
+          'MEDIA_CHANGED',
+        ].includes((error as any)?.code);
+        j.status = rejected ? 'failed' : 'unknown';
+        j.error = rejected
           ? String((error as Error).message)
           : 'Submission outcome is unknown. Check provider records before creating another job.';
         this.save(j);
       } finally {
         release?.();
         this.queuedControllers.delete(j.id);
-        if (!(this.closing && j.status === 'queued')) this.store.remove('speech-dispatch', j.id);
+        if (j.kind === 'speech' && !j.remoteId && j.status !== 'queued')
+          this.store.remove('speech-dispatch', j.id);
         this.busy.delete(j.id);
       }
     })();
     this.track(task);
   }
+  private resultFailure(j: MediaJob, error: unknown) {
+    // The provider response is already durable. Only retry transient reads
+    // against that receipt, never submit another generation.
+    const invalid =
+      error instanceof AppError && ['MEDIA_RESULT', 'MEDIA_SIZE'].includes(error.code);
+    j.resultAttempts = (j.resultAttempts || 0) + 1;
+    const exhausted = invalid || j.resultAttempts >= 5;
+    j.status = exhausted ? 'failed' : 'running';
+    j.nextPollAt = exhausted ? undefined : Date.now() + 30000 * 2 ** (j.resultAttempts - 1);
+    j.error = invalid
+      ? 'Provider result is empty, unsupported or oversized. Inspect the saved receipt before resubmitting.'
+      : exhausted
+        ? 'Could not save the provider result after five attempts. Inspect the original receipt before resubmitting.'
+        : 'Result unavailable. Retrying the saved receipt without a new generation.';
+    this.save(j);
+  }
   async tick() {
-    for (const j of this.store
-      .list<MediaJob>('media-job')
-      .filter(
-        (j) =>
-          ['queued', 'running'].includes(j.status) && (!j.nextPollAt || j.nextPollAt <= Date.now()),
-      )) {
+    if (this.closing) return;
+    const due = this.store.db
+      .prepare(
+        `SELECT data FROM records WHERE kind='media-job'
+       AND json_extract(data,'$.status') IN ('queued','running')
+       AND coalesce(json_extract(data,'$.nextPollAt'),0)<=?`,
+      )
+      .all(Date.now());
+    for (const row of due) {
+      const j = JSON.parse(String(row.data)) as MediaJob;
       if (this.busy.has(j.id) || this.store.maybe('speech-dispatch', j.id)) continue;
       this.busy.add(j.id);
       const task = (async () => {
@@ -636,7 +675,11 @@ export class MediaService {
             j.nextPollAt = Date.now() + 5000;
             this.save(j);
           }
-        } catch {
+        } catch (error) {
+          if (this.store.maybe('media-result', j.id)) {
+            this.resultFailure(j, error);
+            return;
+          }
           j.error = 'Status/download unavailable. No new generation submitted; polling will retry.';
           j.nextPollAt = Date.now() + 30000;
           this.save(j);
@@ -664,9 +707,11 @@ export class MediaService {
       await writeFile(join(folder, 'response.bin'), result.binary.bytes);
       result = { data: { localBinary: true, mime: result.binary.mime } };
     }
-    this.store.put('media-result', { id: j.id, ...result });
-    j.status = 'running';
-    this.save(j);
+    this.store.transaction(() => {
+      this.store.put('media-result', { id: j.id, ...result });
+      j.status = 'running';
+      this.save(j);
+    });
     const extracted = extractMedia(result.data);
     const inputs: { bytes?: Buffer; mime: string; url?: string; name?: string }[] = [];
     if (result.data.localBinary)
@@ -738,9 +783,13 @@ export class MediaService {
     j.outputs = outputs;
     j.text = extracted.text;
     j.error = undefined;
+    j.resultAttempts = undefined;
+    j.nextPollAt = undefined;
     j.status = 'completed';
-    this.save(j);
-    this.store.remove('media-result', j.id);
+    this.store.transaction(() => {
+      this.save(j);
+      this.store.remove('media-result', j.id);
+    });
   }
   get(key: string, conversationId: string) {
     const j = this.store.get<MediaJob>('media-job', key);

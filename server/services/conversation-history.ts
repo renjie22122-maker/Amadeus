@@ -56,7 +56,9 @@ export function historySource(store: Store, c: Conversation, eventId: number) {
   )
     return;
   const d = JSON.parse(row.data);
-  if (d.scheduledTrigger) return;
+  if (d.scheduledTrigger || (row.type === 'user.message' && d.origin && d.origin !== 'user'))
+    return;
+  if (row.type === 'assistant.message' && (d.incomplete || d.final === false)) return;
   let text = '',
     speaker = '';
   if (isolated(c) && row.type === 'user.message') {

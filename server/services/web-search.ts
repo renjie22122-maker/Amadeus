@@ -1,6 +1,7 @@
 import { filterSearch, type SourcePolicy } from './source-policy.js';
 import type { Settings, Profile, Usage } from '../../shared/types.js';
 import { assert } from '../foundation/errors.js';
+import type { ToolContext } from '../contracts/tool-context.js';
 export function searchProfile(settings: Settings): Profile | undefined {
   const id = settings.web?.searchProfileId;
   return id
@@ -64,6 +65,7 @@ export async function searchWeb(
   signal: AbortSignal,
   account: (usage: Usage, profile: Profile) => void,
   sourcePolicy?: SourcePolicy,
+  reserve?: ToolContext['reserveSearch'],
 ) {
   assert(settings.web?.enabled !== false, 'WEB_DISABLED', 'Web tools are disabled in Settings.');
   const profile = searchProfile(settings);
@@ -93,9 +95,11 @@ export async function searchWeb(
   };
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(settings.web?.timeoutMs || 60000)]);
   let dispatched = false;
+  let reservation: ReturnType<NonNullable<typeof reserve>>;
   let usage: Usage = { input: 0, output: 0, cached: 0, measured: false };
   try {
     deadline.throwIfAborted();
+    reservation = reserve?.(billed, query);
     dispatched = true;
     const response = await fetch(base.replace(/\/$/, '') + '/messages', {
       method: 'POST',
@@ -109,7 +113,7 @@ export async function searchWeb(
       },
       body: JSON.stringify({
         model,
-        max_tokens: 4096,
+        max_tokens: reservation?.maxOutputTokens || 4096,
         messages: [{ role: 'user', content: 'Search the web for: ' + query }],
         tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }],
       }),
@@ -155,6 +159,7 @@ export async function searchWeb(
       retrievedAt: new Date().toISOString(),
     };
   } finally {
+    reservation?.settle(usage);
     if (dispatched) account(usage, billed);
   }
 }

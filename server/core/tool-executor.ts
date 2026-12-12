@@ -2,9 +2,13 @@ import { sourceTrust } from '../services/source-trust.js';
 import { commandOutcome } from './tool-outcome.js';
 import type { ToolOutcome } from '../../shared/types.js';
 import { compressToolText } from './context-reuse.js';
-import { verificationPaths } from '../services/verification-inputs.js';
 import { prepareCoordination } from '../services/coordination-journal.js';
-import { Verification, stamp } from '../services/verification.js';
+import {
+  Verification,
+  stamp,
+  observeTasks,
+  type TaskObservation,
+} from '../services/verification.js';
 import { TaskBoard } from '../services/task-board.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -53,12 +57,18 @@ export class ToolExecutor {
               'Process new user input or wait for the running command before reconsidering this call. It was not executed; do not replay the whole batch.',
           });
         }
-        const paths = new TaskBoard(this.store).get(run).tasks.flatMap(verificationPaths);
-        const observe = paths.length && ['read_file', 'run_command'].includes(call.name);
-        const before = observe ? await stamp(ctx.files, paths) : undefined;
+        const board = ['read_file', 'run_command'].includes(call.name)
+          ? new TaskBoard(this.store).get(run)
+          : undefined;
+        const targets = board?.tasks.length
+          ? await observeTasks(
+              ctx.files,
+              board.tasks,
+              call.name === 'read_file' ? String(call.arguments.path) : undefined,
+            )
+          : [];
         const output = await this.invoke(run, call, ctx, images, outcomes);
         if (outcomes.get(call.id)?.code === 'COMMAND_SCHEDULED') deferred = true;
-        const after = observe ? await stamp(ctx.files, paths) : undefined;
         let passed = call.name === 'read_file' && outcomes.get(call.id)?.status === 'succeeded';
         if (call.name === 'run_command')
           try {
@@ -67,19 +77,16 @@ export class ToolExecutor {
           } catch {
             passed = false;
           }
-        const checkedPaths: string[] = [];
-        if (observe)
-          for (const path of paths) {
-            if (call.name === 'read_file')
-              try {
-                if (
-                  (await ctx.files.resolve(path)) ===
-                  (await ctx.files.resolve(String(call.arguments.path)))
-                )
-                  checkedPaths.push(path);
-              } catch {}
-          }
-        if (observe) observations.set(call.id, { before, after, passed, checkedPaths });
+        if (board && targets.length) {
+          const tasks: TaskObservation[] = [];
+          for (const { paths, ...target } of targets)
+            tasks.push({
+              ...target,
+              revision: board.revision,
+              after: await stamp(ctx.files, paths),
+            });
+          observations.set(call.id, { passed, tasks });
+        }
         return output;
       },
       (call, output) => {

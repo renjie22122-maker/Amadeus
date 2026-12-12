@@ -87,7 +87,13 @@ export function evidenceDiversity(store: Store, boardId: string, eventIds: numbe
       eventId,
       runId: event.run_id,
       source: args
-        ? { tool: data.name, args: args.arguments || args.args, artifact: data.verification?.after }
+        ? {
+            tool: data.name,
+            args: args.arguments || args.args,
+            artifact:
+              data.verification?.tasks?.map((t: { after: unknown }) => t.after) ??
+              data.verification?.after,
+          }
         : { unknownEvent: eventId },
       result: data.output ?? data.outcome ?? null,
     });

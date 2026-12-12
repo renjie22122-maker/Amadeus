@@ -28,6 +28,8 @@ export function createPersonalGateway(
   const commands = new DeviceCommands(service.store);
   app.setErrorHandler((e, _req, reply) =>
     reply.code(e instanceof AppError ? e.status : e instanceof z.ZodError ? 400 : 500).send({
+      code:
+        e instanceof AppError ? e.code : e instanceof z.ZodError ? 'INVALID_REQUEST' : 'INTERNAL',
       error:
         e instanceof z.ZodError
           ? 'Invalid request.'
@@ -213,6 +215,16 @@ export function createPersonalGateway(
       content: b.content,
       revision: b.revision,
     });
+  });
+  app.get<{ Params: { requestId: string } }>('/v1/message/:requestId', async (req) => {
+    const d = device(req);
+    service.require(d, 'message');
+    const id = z.string().uuid().parse(req.params.requestId);
+    const receipt = service.store.maybe<{ status: string; runId: string }>(
+      'device-request',
+      d.id + ':' + id,
+    );
+    return receipt ? { status: receipt.status, runId: receipt.runId } : { status: 'missing' };
   });
   app.post('/v1/message', async (req) => {
     const body = z
