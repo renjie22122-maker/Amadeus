@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
@@ -184,9 +184,11 @@ try {
     };
   });
   await page.evaluate(() => window.amadeusDesktop.revealAttachment('desktop-fixture'));
+  // Windows runner TEMP can use an 8.3 alias while Electron passes the expanded path.
+  const revealed = await desktop.evaluate(() => globalThis.revealedFixture);
   assert.equal(
-    await desktop.evaluate(() => globalThis.revealedFixture),
-    join(attachmentFolder, 'example.json'),
+    realpathSync.native(revealed),
+    realpathSync.native(join(attachmentFolder, 'example.json')),
   );
   assert.deepEqual(
     await desktop.evaluate(({ Menu }) => Menu.getApplicationMenu().items.map((item) => item.label)),
