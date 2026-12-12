@@ -136,6 +136,32 @@ test(
           '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><circle cx="50" cy="50" r="40" fill="red"/></svg>',
         ),
       ]);
+      const { generateDocument, documentInput } =
+        await import('../server/services/document-generation.js');
+      for (const [format, contents] of Object.entries({
+        docx: { blocks: [{ type: 'paragraph', text: 'Document preview fixture' }] },
+        pptx: { slides: [{ title: 'Slide preview fixture', body: 'Visible slide text' }] },
+        xlsx: {
+          sheets: [
+            { name: 'First', rows: [['Sheet preview fixture']] },
+            { name: 'Second', rows: [[12345]] },
+          ],
+        },
+        pdf: {
+          blocks: [
+            { type: 'paragraph', text: 'PDF first page' },
+            { type: 'pageBreak' },
+            { type: 'paragraph', text: 'Second PDF page' },
+          ],
+        },
+      })) {
+        const name = 'preview.' + format;
+        const bytes = await generateDocument(
+          documentInput.parse({ format, path: name, ...contents }),
+          new AbortController().signal,
+        );
+        await deliverFile(created.store, c.id, 'r', name, [bytes]);
+      }
       await app.listen({ host: '127.0.0.1', port: 0 });
       browser = await chromium.launch({ channel: 'msedge', headless: true });
       const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
@@ -278,6 +304,34 @@ test(
       await page.getByRole('button', { name: '打开 / Open · drawing.svg', exact: true }).click();
       await page.frameLocator('.workbench iframe').locator('svg circle').waitFor();
       assert.equal(await page.locator('.workbench iframe').getAttribute('sandbox'), '');
+      for (const [ext, expected] of [
+        ['docx', 'Document preview fixture'],
+        ['pptx', 'Slide preview fixture'],
+        ['xlsx', 'Sheet preview fixture'],
+      ]) {
+        const card = page.getByRole('button', {
+          name: '打开 / Open · preview.' + ext,
+          exact: true,
+        });
+        await card.click({ button: 'right' });
+        const menu = page.getByRole('group', { name: '附件文件菜单' });
+        await menu.getByText('预览 / Preview', { exact: true }).click();
+        await page.locator('.workbench').getByText(expected, { exact: true }).waitFor();
+      }
+      await page.getByRole('combobox', { name: 'Document section' }).selectOption('1');
+      await page.locator('.workbench').getByText('12345', { exact: true }).waitFor();
+      await page.getByRole('button', { name: '打开 / Open · preview.pdf', exact: true }).click();
+      await page.waitForFunction(() => {
+        const c = document.querySelector('.workbench canvas') as HTMLCanvasElement;
+        return c && c.width > 300 && c.getContext('2d')!.getImageData(0, 0, 1, 1).data[3] > 0;
+      });
+      await page.locator('.workbench').getByRole('button', { name: 'Next', exact: true }).click();
+      await page.locator('.workbench').getByText('2 / 2', { exact: true }).waitFor();
+      const divider = page.getByRole('separator', { name: 'Resize workbench' });
+      const start = (await page.locator('.workbench').boundingBox())!;
+      await divider.focus();
+      await divider.press('ArrowLeft');
+      assert.ok((await page.locator('.workbench').boundingBox())!.width > start.width);
       await page.getByRole('button', { name: 'Operations', exact: true }).click();
       await page.getByAltText('Captured tool frame').waitFor();
       await page.waitForFunction(

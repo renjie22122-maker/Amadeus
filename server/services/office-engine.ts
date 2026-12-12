@@ -94,9 +94,12 @@ function paraText(p: any, format: string) {
   return text;
 }
 
-export async function importOffice(folder: string, format: string) {
-  const source = join(folder, 'source.' + format),
-    cache = join(folder, 'data.sqlite');
+export async function importOffice(
+  folder: string,
+  format: string,
+  source = join(folder, 'source.' + format),
+) {
+  const cache = join(folder, 'data.sqlite');
   try {
     const db = new DatabaseSync(cache, { readOnly: true });
     try {

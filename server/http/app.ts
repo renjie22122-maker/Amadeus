@@ -1,4 +1,6 @@
-import { openLocalAttachment } from './attachment-local.js';
+import { textPreviewName } from '../../shared/attachment-preview.js';
+import { officeProcess } from '../services/office-process.js';
+import { attachmentTarget, openLocalAttachment } from './attachment-local.js';
 import { runReceipt } from '../services/run-receipt.js';
 import { buildIdentity } from './build-identity.js';
 import { archiveExtension, inspectArchive } from '../services/archive-reader.js';
@@ -1102,6 +1104,8 @@ export async function createApp(options: { directory: string; dist?: string; run
         403,
       );
       const a = store.get<Attachment>('attachment', req.params.id);
+      if (req.body?.action === 'locate')
+        return { path: await attachmentTarget(directory, a, 'reveal') };
       await openLocalAttachment(directory, a, req.body?.action);
       return { requested: true };
     },
@@ -1149,14 +1153,56 @@ export async function createApp(options: { directory: string; dist?: string; run
   });
   app.get<{
     Params: { id: string };
-    Querystring: { preview?: string; inline?: string; view?: string };
+    Querystring: {
+      preview?: string;
+      inline?: string;
+      view?: string;
+      section?: string;
+      offset?: string;
+    };
   }>('/api/attachments/:id', async (req, reply) => {
     const a = store.get<Attachment>('attachment', req.params.id);
+    if (req.query.view === 'office') {
+      const format = extname(a.name).slice(1).toLowerCase();
+      assert(
+        ['xlsx', 'docx', 'pptx'].includes(format) && /^[a-z0-9_-]+$/i.test(a.id),
+        'PREVIEW_TYPE',
+        'Unsupported Office preview.',
+      );
+      const section = z.coerce
+        .number()
+        .int()
+        .nonnegative()
+        .safe()
+        .parse(req.query.section ?? 0);
+      const offset = z.coerce
+        .number()
+        .int()
+        .nonnegative()
+        .safe()
+        .parse(req.query.offset ?? 0);
+      assert(
+        a.size <= 100 * 1024 * 1024,
+        'PREVIEW_SIZE',
+        'Office preview supports files up to 100 MiB.',
+      );
+      const folder = join(directory, 'attachments', a.id, '.office-preview');
+      await mkdir(folder, { recursive: true });
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      reply.raw.once('close', cancel);
+      try {
+        return await officeProcess(
+          { operation: 'preview', folder, format, source: a.path, section, offset },
+          AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]),
+        );
+      } finally {
+        reply.raw.off('close', cancel);
+      }
+    }
     if (req.query.view === 'text') {
       assert(
-        /\.(txt|md|markdown|csv|tsv|json|jsonl|yaml|yml|xml|html?|svg|tex|latex|log|py|js|jsx|ts|tsx|css|sh|ps1|sql|toml|ini)$/i.test(
-          a.name,
-        ),
+        textPreviewName.test(a.name),
         'PREVIEW_TYPE',
         'This format requires downloading or a dedicated viewer.',
       );
@@ -1232,6 +1278,11 @@ export async function createApp(options: { directory: string; dist?: string; run
     store.remove('attachment', a.id);
     store.event(a.conversationId, null, 'attachment.removed', { id: a.id });
     await rm(a.path, { force: true });
+    if (/^[a-z0-9_-]+$/i.test(a.id))
+      await rm(join(directory, 'attachments', a.id, '.office-preview'), {
+        recursive: true,
+        force: true,
+      });
     return { ok: true };
   });
   app.get('/api/execution/mxc-verification', async () => {

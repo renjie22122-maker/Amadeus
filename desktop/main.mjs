@@ -109,6 +109,41 @@ else {
           y: area.y + Math.floor((area.height - height) / 2),
         });
       }
+      ipcMain.handle('amadeus:reveal-attachment', async (event, id) => {
+        if (
+          !window ||
+          window.isDestroyed() ||
+          event.sender !== window.webContents ||
+          event.senderFrame !== window.webContents.mainFrame ||
+          !backend.url ||
+          new URL(event.senderFrame.url).origin !== backend.url ||
+          typeof id !== 'string' ||
+          !/^[a-z0-9_-]{1,100}$/i.test(id)
+        )
+          throw new Error('Invalid attachment request.');
+        const session = event.sender.session;
+        const options = {
+          redirect: 'error',
+          credentials: 'include',
+          signal: AbortSignal.timeout(30000),
+        };
+        const auth = await session.fetch(backend.url + '/api/bootstrap', options);
+        if (!auth.ok) throw new Error('Desktop session unavailable.');
+        const { csrf } = await auth.json();
+        const response = await session.fetch(
+          backend.url + '/api/attachments/' + id + '/local-action',
+          {
+            ...options,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+            body: JSON.stringify({ action: 'locate' }),
+          },
+        );
+        const result = await response.json();
+        if (!response.ok || typeof result.path !== 'string')
+          throw new Error(result.error || 'Attachment unavailable.');
+        shell.showItemInFolder(result.path);
+      });
       ipcMain.handle('amadeus:writing-apps', async (event) => {
         if (
           process.platform !== 'win32' ||

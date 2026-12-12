@@ -4527,12 +4527,26 @@ input.team-switch:checked::after {
   min-width: 0;
 }
 .workbench {
-  width: min(48vw, 840px);
+  width: var(--workbench-width, 48%);
   min-width: 320px;
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--border);
   background: var(--bg);
+}
+.workbench-divider {
+  flex: 0 0 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.workbench-divider:hover,
+.workbench-divider:focus-visible {
+  background: var(--accent, #4490ab);
+}
+@media (max-width: 900px) {
+  .workbench-divider {
+    display: none;
+  }
 }
 .workbench header {
   display: flex;

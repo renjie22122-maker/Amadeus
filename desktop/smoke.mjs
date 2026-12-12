@@ -116,6 +116,15 @@ try {
       protocol: '2025-11-25',
     },
   });
+  const attachmentFolder = join(data, 'attachments', 'desktop-fixture');
+  mkdirSync(attachmentFolder, { recursive: true });
+  copyFileSync(join(directory, 'settings-seed.json'), join(attachmentFolder, 'example.json'));
+  store.put('attachment', {
+    id: 'desktop-fixture',
+    conversationId: 'chat',
+    name: 'example.json',
+    path: join(attachmentFolder, 'example.json'),
+  });
   store.close();
   const packaged = process.argv[2];
   const executablePath = packaged ? resolve(packaged) : createRequire(import.meta.url)('electron');
@@ -157,6 +166,7 @@ try {
     'openMenu',
     'openWritingApps',
     'platform',
+    'revealAttachment',
     'setDotCollapsed',
   ]);
   assert.equal(
@@ -165,6 +175,18 @@ try {
     'Main window cannot invoke dot-only screen capture',
   );
   assert.equal(await page.evaluate(() => window.amadeusDesktop.setDotCollapsed(true)), false);
+  await assert.rejects(page.evaluate(() => window.amadeusDesktop.revealAttachment('../outside')));
+  // Exercise the actual IPC, session and HTTP route without opening Explorer during CI.
+  await desktop.evaluate(({ shell }) => {
+    shell.showItemInFolder = (path) => {
+      globalThis.revealedFixture = path;
+    };
+  });
+  await page.evaluate(() => window.amadeusDesktop.revealAttachment('desktop-fixture'));
+  assert.equal(
+    await desktop.evaluate(() => globalThis.revealedFixture),
+    join(attachmentFolder, 'example.json'),
+  );
   assert.deepEqual(
     await desktop.evaluate(({ Menu }) => Menu.getApplicationMenu().items.map((item) => item.label)),
     ['File', 'Edit', 'View', 'Go', 'Help'],

@@ -57,34 +57,21 @@ export async function openLocalAttachment(
   assert(process.platform === 'win32', 'NOT_SUPPORTED', '此操作需要 Windows 本机服务。');
   const file = await attachmentTarget(directory, a, action);
   const windows = process.env.SystemRoot || 'C:/Windows';
-  if (action === 'reveal') {
-    // Explorer /select may return a nonzero exit code even when it selected the file.
-    const { spawn } = await import('node:child_process');
-    const child = spawn(join(windows, 'explorer.exe'), ['/select,', file], {
+  await promisify(execFile)(
+    join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "$ErrorActionPreference='Stop'; Invoke-Item -LiteralPath $env:AMADEUS_ATTACHMENT_TO_OPEN",
+    ],
+    {
       windowsHide: true,
-      stdio: 'ignore',
-    });
-    await new Promise<void>((ok, no) => {
-      child.once('error', no);
-      child.once('spawn', () => {
-        child.unref();
-        ok();
-      });
-    });
-  } else {
-    await promisify(execFile)(
-      join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        "$ErrorActionPreference='Stop'; Invoke-Item -LiteralPath $env:AMADEUS_ATTACHMENT_TO_OPEN",
-      ],
-      {
-        windowsHide: true,
-        timeout: 10000,
-        env: { ...process.env, AMADEUS_ATTACHMENT_TO_OPEN: file },
+      timeout: 10000,
+      env: {
+        ...process.env,
+        AMADEUS_ATTACHMENT_TO_OPEN: action === 'reveal' ? dirname(file) : file,
       },
-    );
-  }
+    },
+  );
 }

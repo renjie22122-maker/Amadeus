@@ -7,6 +7,9 @@ contextBridge.exposeInMainWorld(
     setDotCollapsed(value) {
       return ipcRenderer.invoke('amadeus:dot-collapse', value);
     },
+    revealAttachment(id) {
+      return ipcRenderer.invoke('amadeus:reveal-attachment', id);
+    },
     openWritingApps() {
       return ipcRenderer.invoke('amadeus:writing-apps');
     },

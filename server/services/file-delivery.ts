@@ -2,6 +2,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import type { Attachment } from '../../shared/types.js';
 import { Store, id } from '../storage/store.js';
+import { attachmentMediaType } from './attachment-media.js';
 import { saveMediaStream } from './media-stream.js';
 
 export const documentMime: Record<string, string> = {
@@ -61,7 +62,10 @@ export async function deliverFile(
         downloadUrl: '/api/attachments/' + prior.id,
       };
     }
-    const mime = documentMime[extname(name).toLowerCase()] || 'application/octet-stream';
+    const mime =
+      attachmentMediaType(saved.head) ||
+      documentMime[extname(name).toLowerCase()] ||
+      'application/octet-stream';
     const attachment: Attachment & { deliveryRunId: string | null } = {
       id: key,
       conversationId,

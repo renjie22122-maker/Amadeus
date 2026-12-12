@@ -1,7 +1,8 @@
+import { attachmentKind } from '../attachment-kind';
 import { useWorkbench } from '../workbench-context';
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { api } from '../api';
+import { attachmentAction } from '../attachment-action';
 import { Download, FileText } from 'lucide-react';
 export function AttachmentPreview({
   attachment: a,
@@ -46,15 +47,24 @@ export function AttachmentPreview({
     setNotice('');
     setMenu({
       x: Math.max(0, Math.min(x, innerWidth - 240)),
-      y: Math.max(0, Math.min(y, innerHeight - 135)),
+      y: Math.max(0, Math.min(y, innerHeight - 340)),
     });
   };
   const act = async (action: 'open' | 'reveal') => {
     setMenu(null);
     try {
-      await api('/attachments/' + encodeURIComponent(a.id) + '/local-action', { action });
+      await attachmentAction(a.id, action);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : '无法打开附件');
+    }
+  };
+  const copy = async (text: string) => {
+    setMenu(null);
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice('已复制 / Copied');
+    } catch {
+      setNotice('无法访问剪贴板 / Clipboard unavailable');
     }
   };
   return (
@@ -87,6 +97,9 @@ export function AttachmentPreview({
               position: 'fixed',
               left: menu.x,
               top: menu.y,
+              maxHeight: 'min(330px, 96vh)',
+              overflowY: 'auto',
+              maxWidth: '96vw',
               zIndex: 10000,
               display: 'grid',
               padding: 8,
@@ -97,7 +110,25 @@ export function AttachmentPreview({
               boxShadow: '0 3px 18px #0005',
             }}
           >
-            <small>本机附件副本 / Local copy</small>
+            <strong style={{ maxWidth: 220, overflowWrap: 'anywhere' }}>{a.name}</strong>
+            {workbench && (
+              <button
+                onClick={() => {
+                  setMenu(null);
+                  workbench(a);
+                }}
+              >
+                预览 / Preview
+              </button>
+            )}
+            <a href={url} download={a.name} onClick={() => setMenu(null)}>
+              下载原文件 / Download original
+            </a>
+            <button onClick={() => void copy(a.name)}>复制文件名 / Copy name</button>
+            <button onClick={() => void copy(new URL(url, window.location.href).href)}>
+              复制本机链接 / Copy local link
+            </button>
+            {a.sha256 && <button onClick={() => void copy(a.sha256!)}>复制 SHA-256</button>}
             <button onClick={() => void act('open')}>打开文件 / Open file</button>
             <button onClick={() => void act('reveal')}>打开所在位置 / Show in folder</button>
           </div>,
@@ -105,7 +136,7 @@ export function AttachmentPreview({
         )}
       {notice && <small role="alert">{notice}</small>}
       {!compact &&
-        (a.mime.startsWith('video/') ? (
+        (attachmentKind(a) === 'video' ? (
           <video
             onError={() => setFailed(true)}
             controls
@@ -114,7 +145,7 @@ export function AttachmentPreview({
             src={url + '?inline=1'}
             aria-label={a.name}
           />
-        ) : a.mime.startsWith('audio/') ? (
+        ) : attachmentKind(a) === 'audio' ? (
           <audio
             onError={() => setFailed(true)}
             controls
@@ -122,7 +153,7 @@ export function AttachmentPreview({
             src={url + '?inline=1'}
             aria-label={a.name}
           />
-        ) : ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(a.mime) ? (
+        ) : attachmentKind(a) === 'image' ? (
           <a href={url + '?preview=1'} target="_blank" rel="noopener noreferrer">
             <img src={url + '?preview=1'} alt={a.name} loading="lazy" />
           </a>

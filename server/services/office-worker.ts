@@ -5,7 +5,25 @@ import { join } from 'node:path';
 process.once('message', async (m: any) => {
   try {
     let result: any;
-    if (m.operation === 'import') result = await importOffice(m.folder, m.format);
+    if (m.operation === 'preview') {
+      const meta = await importOffice(m.folder, m.format, m.source);
+      const spreadsheet = m.format === 'xlsx';
+      const sections: string[] = spreadsheet
+        ? meta.sheets.map((s: { name: string }) => s.name)
+        : meta.parts.map((p: { name: string }) => p.name);
+      const section = sections[m.section];
+      if (!section && (sections.length || m.section !== 0))
+        throw Error('Unknown document section.');
+      m.query = {
+        operation: spreadsheet ? 'rows' : 'blocks',
+        part: section,
+        sheet: section,
+        offset: m.offset,
+        limit: 30,
+      };
+      result = section ? await queryOffice(m.folder, m.query) : { total: 0, blocks: [] };
+      result.sections = sections;
+    } else if (m.operation === 'import') result = await importOffice(m.folder, m.format);
     else if (m.operation === 'query') result = await queryOffice(m.folder, m.query);
     else if (m.operation === 'edit')
       result = await editOffice(m.folder, m.format, m.edits, m.outputId);

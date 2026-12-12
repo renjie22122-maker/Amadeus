@@ -1,10 +1,15 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { textPreviewName } from '../../shared/attachment-preview';
+import { attachmentAction } from '../attachment-action';
+import { attachmentKind } from '../attachment-kind';
+import { lazy, Suspense, useEffect, useState, type ReactNode, type CSSProperties } from 'react';
 import { X, Monitor, Download } from 'lucide-react';
 import { api } from '../api';
 import { Markdown } from './LazyMarkdown';
 import { previewDocument } from '../markdown-rich';
 import type { AgentEvent } from '../../shared/types';
 import { WorkbenchContext as Context, type WorkbenchFile as File } from '../workbench-context';
+import { OfficePreview } from './OfficePreview';
+const PdfPreview = lazy(() => import('./PdfPreview'));
 function FileView({
   file,
   zh,
@@ -21,6 +26,8 @@ function FileView({
   );
   const [error, setError] = useState(''),
     [source, setSource] = useState(false);
+  const [mediaFailed, setMediaFailed] = useState(false);
+  const [mediaAttempt, setMediaAttempt] = useState(0);
   const [editing, setEditing] = useState(false),
     [draft, setDraft] = useState(''),
     [saving, setSaving] = useState(false),
@@ -45,16 +52,18 @@ function FileView({
     }
   }
   const url = '/api/attachments/' + encodeURIComponent(file.id);
-  const image = /^image\/(png|jpeg|webp|gif)$/.test(file.mime);
-  const media = /^(video|audio)\//.test(file.mime);
+  const kind = attachmentKind(file);
+  const image = kind === 'image';
+  const media = kind === 'video' || kind === 'audio';
   const html = /\.html?$/i.test(file.name);
   const svg = /\.svg$/i.test(file.name);
   const latex = /\.(tex|latex)$/i.test(file.name);
   const fullLatex = latex && /\\(?:documentclass|begin\s*\{document\})/.test(result?.text || '');
   const markdown = /\.(md|markdown)$/i.test(file.name);
-  const pdf = /\.pdf$/i.test(file.name);
+  const pdf = /\.pdf$/i.test(file.name) || file.mime === 'application/pdf';
+  const office = /\.(docx|xlsx|pptx)$/i.test(file.name);
   useEffect(() => {
-    if (image || media || pdf) return;
+    if (image || media || pdf || office || !textPreviewName.test(file.name)) return;
     const controller = new AbortController();
     api(
       '/attachments/' + encodeURIComponent(file.id) + '?view=text',
@@ -68,7 +77,7 @@ function FileView({
         if (!controller.signal.aborted) setError(e.message);
       });
     return () => controller.abort();
-  }, [file.id, image, media, pdf]);
+  }, [file.id, file.name, image, media, pdf, office]);
   return (
     <>
       <div className="workbench-actions">
@@ -76,6 +85,14 @@ function FileView({
           <Download size={15} />
           {zh ? '下载' : 'Download'}
         </a>
+        <button
+          onClick={() => {
+            setSaveError('');
+            void attachmentAction(file.id, 'reveal').catch((e) => setSaveError(e.message));
+          }}
+        >
+          {zh ? '打开所在位置' : 'Show in folder'}
+        </button>
         {!editing && result && (markdown || html || svg || latex) && !result.truncated && (
           <button onClick={() => setSource(!source)}>
             {source ? (zh ? '预览' : 'Preview') : zh ? '源码' : 'Source'}
@@ -111,6 +128,21 @@ function FileView({
           </>
         )}
       </div>
+      {mediaFailed && (
+        <p role="alert">
+          {zh
+            ? '播放器未能读取或解码这份媒体。'
+            : 'The player could not read or decode this media.'}
+          <button
+            onClick={() => {
+              setMediaFailed(false);
+              setMediaAttempt((n) => n + 1);
+            }}
+          >
+            {zh ? '重试播放' : 'Retry playback'}
+          </button>
+        </p>
+      )}
       {saveError && <p role="alert">{saveError}</p>}
       {editing ? (
         <>
@@ -130,13 +162,37 @@ function FileView({
       ) : image ? (
         <img className="workbench-image" alt={file.name} src={url + '?preview=1'} />
       ) : media ? (
-        file.mime.startsWith('video/') ? (
-          <video controls src={url + '?inline=1'} />
+        kind === 'video' ? (
+          <video
+            key={mediaAttempt}
+            onError={() => setMediaFailed(true)}
+            controls
+            preload="metadata"
+            src={url + '?inline=1'}
+          />
         ) : (
-          <audio controls src={url + '?inline=1'} />
+          <audio
+            key={mediaAttempt}
+            onError={() => setMediaFailed(true)}
+            controls
+            preload="metadata"
+            src={url + '?inline=1'}
+          />
         )
       ) : pdf ? (
-        <iframe title={file.name} sandbox="" src={url + '?view=pdf'} />
+        <Suspense fallback={<p>{zh ? '正在加载 PDF…' : 'Loading PDF…'}</p>}>
+          <PdfPreview url={url + '?view=pdf'} zh={zh} />
+        </Suspense>
+      ) : office ? (
+        <OfficePreview id={file.id} zh={zh} />
+      ) : !textPreviewName.test(file.name) ? (
+        <p>
+          {zh ? '工作台暂不能预览此格式' : 'No built-in viewer for this format'} (
+          {file.name.split('.').pop() || file.mime}).{' '}
+          {zh
+            ? '可以打开所在文件夹，用本机应用查看原文件。'
+            : 'Show the file in its folder to open it with a local application.'}
+        </p>
       ) : error ? (
         <p role="alert">
           {error} {zh ? '可下载原文件查看。' : 'Download the original to view.'}
@@ -216,6 +272,12 @@ export function WorkbenchProvider({
 }) {
   const [file, setFile] = useState<File | null>(null),
     [mode, setMode] = useState<'file' | 'operations' | null>(null);
+  const [ratio, setRatio] = useState(() => {
+    const value = Number(localStorage.getItem('amadeus.workbench.width'));
+    return value >= 25 && value <= 75 ? value : 48;
+  });
+  const resize = (value: number) => setRatio(Math.round(Math.max(25, Math.min(75, value))));
+  const persist = () => localStorage.setItem('amadeus.workbench.width', String(ratio));
   const [dirty, setDirty] = useState(false);
   const canLeave = () =>
     !dirty || window.confirm(zh ? '放弃未保存的文件修改？' : 'Discard unsaved file changes?');
@@ -257,8 +319,53 @@ export function WorkbenchProvider({
           <Monitor size={15} />
           {zh ? '操作视图' : 'Operations'}
         </button>
-        <div className="workbench-layout">
+        <div
+          className="workbench-layout"
+          style={{ '--workbench-width': ratio + '%' } as CSSProperties}
+        >
           <div className="workbench-chat">{children}</div>
+          {mode && (
+            <div
+              className="workbench-divider"
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-label={zh ? '调整文件面板宽度' : 'Resize workbench'}
+              aria-valuemin={25}
+              aria-valuemax={75}
+              aria-valuenow={ratio}
+              onPointerDown={(e) => {
+                if (e.button === 0) {
+                  e.preventDefault();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                }
+              }}
+              onPointerMove={(e) => {
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  const box = e.currentTarget.parentElement!.getBoundingClientRect();
+                  resize(((box.right - e.clientX) * 100) / box.width);
+                }
+              }}
+              onLostPointerCapture={persist}
+              onKeyDown={(e) => {
+                if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+                  e.preventDefault();
+                  resize(
+                    e.key === 'Home'
+                      ? 25
+                      : e.key === 'End'
+                        ? 75
+                        : ratio + (e.key === 'ArrowLeft' ? 2 : -2),
+                  );
+                }
+              }}
+              onKeyUp={persist}
+              onDoubleClick={() => {
+                resize(48);
+                localStorage.setItem('amadeus.workbench.width', '48');
+              }}
+            />
+          )}
           {mode && (
             <aside className="workbench" aria-label={zh ? '工作面板' : 'Workbench'}>
               <header>

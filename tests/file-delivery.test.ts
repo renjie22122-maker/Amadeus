@@ -7,6 +7,32 @@ import { createApp } from '../server/http/app.js';
 import { FileScope } from '../server/services/paths.js';
 import { deliverFile } from '../server/services/file-delivery.js';
 
+test('generated video uses its signature and legacy MP4 cards choose streaming', async () => {
+  const { attachmentKind } = await import('../src/attachment-kind.js');
+  const dir = await mkdtemp(join(tmpdir(), 'amadeus-video-'));
+  const { app, store } = await createApp({ directory: dir });
+  try {
+    const bytes = Buffer.from('000000186674797069736f6d0000000069736f6d', 'hex');
+    const file = await deliverFile(store, 'chat', 'run', 'artifact.bin', [bytes]);
+    assert.equal(file.mime, 'video/mp4');
+    assert.equal(attachmentKind(file), 'video');
+    assert.equal(attachmentKind({ name: 'older.MP4', mime: 'application/octet-stream' }), 'video');
+    const boot = await app.inject({ url: '/api/bootstrap' });
+    const stream = await app.inject({
+      url: file.downloadUrl + '?inline=1',
+      headers: {
+        cookie: String(boot.headers['set-cookie']).split(';')[0],
+        range: 'bytes=4-7',
+      },
+    });
+    assert.equal(stream.statusCode, 206);
+    assert.equal(stream.headers['content-type'], 'video/mp4');
+    assert.equal(stream.body, 'ftyp');
+  } finally {
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 test('delivered files are immutable, authenticated, deduplicated per run, and downloadable as attachments', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'amadeus-delivery-'));
   const { app, store } = await createApp({ directory: dir });

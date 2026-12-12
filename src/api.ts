@@ -34,7 +34,9 @@ async function requestApi<T = any>(
             AbortSignal.timeout(
               path === '/media/local-voice/preview'
                 ? 170000
-                : path.startsWith('/knowledge/index-status?') && body === undefined
+                : (path.startsWith('/knowledge/index-status?') ||
+                      /^\/attachments\/[^?]+\?view=office&/.test(path)) &&
+                    body === undefined
                   ? 125000 // Read-only worker has its own 120s deadline; other UI requests stay short.
                   : body === undefined
                     ? 20000
