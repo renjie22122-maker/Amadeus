@@ -157,7 +157,7 @@ test('media result parsing handles image, music, 3D and transcription without fe
 async function fixture() {
   const dir = await mkdtemp(join(tmpdir(), 'agentdemo-media-'));
   const store = new Store(join(dir, 'db.sqlite')),
-    config = new Configuration(join(dir, 'settings.json'));
+    config = new Configuration(join(dir, 'settings.json'), { persistSecrets: false });
   config.save({
     ...config.get(),
     media: {
@@ -168,6 +168,37 @@ async function fixture() {
   });
   store.put('conversation', { id: 'chat' });
   return { dir, store, config };
+}
+
+// Observe the actual durable transition, even if it occurs inside dispatch().
+// A stalled provider still fails the test, with the last job state for diagnosis.
+async function awaitCompletion(store: Store, jobId: string, dispatch: () => void) {
+  const previous = store.onEvent;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      store.onEvent = (event) => {
+        previous(event);
+        if (event.type !== 'media.updated' || event.data.job?.id !== jobId) return;
+        const status = event.data.job.status;
+        if (status === 'completed') resolve();
+        else if (['failed', 'cancelled', 'unknown'].includes(status))
+          reject(new Error('Speech job ended as ' + status));
+      };
+      timer = setTimeout(
+        () =>
+          reject(
+            new Error('Speech job stalled in ' + store.maybe<MediaJob>('media-job', jobId)?.status),
+          ),
+        60000,
+      );
+      dispatch();
+    });
+    assert.equal(store.get<MediaJob>('media-job', jobId).status, 'completed');
+  } finally {
+    clearTimeout(timer);
+    store.onEvent = previous;
+  }
 }
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRkcAAAAASUVORK5CYII=';
@@ -423,13 +454,7 @@ test('speech submissions queue fairly, cancel before dispatch, and stay conversa
     assert.equal(other.status, 'queued');
     assert.throws(() => media.get(second.id, 'other'), /another conversation/);
     await media.cancel(cancelled.id, 'chat');
-    release();
-    // close preserves waiting jobs, so wait for completion before shutdown.
-    const end = Date.now() + 5000;
-    while (media.get(second.id, 'chat').status !== 'completed') {
-      assert(Date.now() < end);
-      await new Promise((r) => setTimeout(r, 10));
-    }
+    await awaitCompletion(f.store, second.id, release);
     assert.deepEqual(seen, ['first', 'other', 'second']);
     assert.equal(media.get(first.id, 'chat').status, 'completed');
     assert.equal(media.get(cancelled.id, 'chat').status, 'cancelled');
@@ -497,12 +522,7 @@ test('restart resumes only undispatched speech and never replays an uncertain su
     return new Response(Buffer.from('audio'), { headers: { 'Content-Type': 'audio/wav' } });
   });
   try {
-    restored.start();
-    const end = Date.now() + 5000;
-    while (restored.get(queued.id, 'chat').status !== 'completed') {
-      assert(Date.now() < end);
-      await new Promise((r) => setTimeout(r, 10));
-    }
+    await awaitCompletion(f.store, queued.id, () => restored.start());
     assert.equal(requests, 1);
     assert.equal(restored.get('uncertain', 'chat').status, 'unknown');
   } finally {
