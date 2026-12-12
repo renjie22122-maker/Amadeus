@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import type { Store } from '../storage/store.js';
 import type { ChatConnection } from '../../shared/chat-connections.js';
 import { chatRoute } from './chat-recall.js';

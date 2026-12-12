@@ -1,9 +1,9 @@
+import type { FilePort } from '../contracts/ports.js';
 import { Teams } from './team-space.js';
 import { createHash } from 'node:crypto';
 import type { Run } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
-import type { FileScope } from './paths.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { TaskBoard, type BoardTask } from './task-board.js';
 import { sameStamp, stamp } from './verification.js';
 import { verificationPaths } from './verification-inputs.js';
@@ -46,7 +46,7 @@ export class TaskAcceptance {
   constructor(private store: Store) {}
   async record(
     run: Run,
-    files: FileScope,
+    files: FilePort,
     args: {
       taskId: string;
       revision: number;

@@ -2,7 +2,7 @@ import { copyFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve, extname } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export async function attachmentTarget(
   directory: string,
   a: { id: string; path: string; name?: string },

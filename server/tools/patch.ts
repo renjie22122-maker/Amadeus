@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { ToolRegistry } from './registry.js';
-import { NotStartedError, errorMessage } from '../core/errors.js';
+import { NotStartedError, errorMessage } from '../foundation/errors.js';
 export const textHash = (text: string) => createHash('sha256').update(text).digest('hex');
 export function patchedText(original: string, edits: { oldText: string; newText: string }[]) {
   let result = original;

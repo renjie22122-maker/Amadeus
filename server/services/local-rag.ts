@@ -4,7 +4,7 @@ import { join, isAbsolute } from 'node:path';
 import { writePrivate } from './private-file.js';
 import { retrievalTarget } from '../../shared/retrieval.js';
 import { Configuration } from './settings.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export function configureLocalRag(
   config: Configuration,
   root: string,

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Run } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 
 const text = z.string().trim().min(1).max(1200);
 export const problemFrameInput = z.object({

@@ -1,5 +1,5 @@
 import type { MediaConnection, MediaJob } from '../../shared/media.js';
-import { assert, AppError } from '../core/errors.js';
+import { assert, AppError } from '../foundation/errors.js';
 export type MediaRequest = (url: string, init: RequestInit) => Promise<Response>;
 export type Submission = {
   data: any;

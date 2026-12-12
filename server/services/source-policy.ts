@@ -1,12 +1,6 @@
 import { createHash } from 'node:crypto';
-/** Optional caller-owned evidence boundary. Not a claim to detect all contamination. */
-export interface SourcePolicy {
-  id: string;
-  blockedHosts: string[];
-  blockedPatterns: string[];
-  contentPatterns: string[];
-  discardSynthesis: boolean;
-}
+import type { SourcePolicy } from '../contracts/ports.js';
+export type { SourcePolicy } from '../contracts/ports.js';
 export function sourceAllowed(input: string, policy?: SourcePolicy): boolean {
   if (!policy) return true;
   let url: URL;

@@ -1,9 +1,9 @@
+import type { FilePort } from '../contracts/ports.js';
 import { dependencyStamp, verificationPaths } from './verification-inputs.js';
 import { Teams } from './team-space.js';
-import type { FileScope } from './paths.js';
 import type { Run } from '../../shared/types.js';
 import { Store } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { TaskBoard, rootRun, type Board } from './task-board.js';
 export interface ArtifactStamp {
   scope: string;
@@ -12,7 +12,7 @@ export interface ArtifactStamp {
   directories?: string[];
   manifests?: string[];
 }
-export async function stamp(files: FileScope, paths: string[]): Promise<ArtifactStamp> {
+export async function stamp(files: FilePort, paths: string[]): Promise<ArtifactStamp> {
   return dependencyStamp(files, paths);
 }
 export function sameStamp(a: ArtifactStamp, b: ArtifactStamp) {
@@ -27,7 +27,7 @@ export class Verification {
   constructor(private store: Store) {}
   async record(
     run: Run,
-    files: FileScope,
+    files: FilePort,
     taskId: string,
     revision: number,
     eventId: number,
@@ -165,7 +165,7 @@ export class Verification {
       return latest;
     });
   }
-  async refresh(run: Run, files: FileScope): Promise<Board> {
+  async refresh(run: Run, files: FilePort): Promise<Board> {
     const board = new TaskBoard(this.store).get(run);
     let changed = false;
     for (const task of board.tasks) {

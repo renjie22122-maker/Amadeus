@@ -2,7 +2,7 @@ import { configuredLimit } from '../core/limits.js';
 import { researchReferenceCurrent } from './research-case.js';
 import type { Run } from '../../shared/types.js';
 import { Store, id } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { rootRun } from './task-board.js';
 import type { TeamSpace } from './team-space.js';
 

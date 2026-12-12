@@ -4,7 +4,7 @@ import { ResearchCases } from '../services/research-case.js';
 import { installResearchTools } from './research.js';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { documentAt } from '../services/knowledge-versions.js';
 import type { ToolRegistry } from './registry.js';
 const text = (value: unknown) => ({

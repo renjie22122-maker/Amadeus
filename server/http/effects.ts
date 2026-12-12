@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Runtime } from '../core/runtime.js';
 import type { Store } from '../storage/store.js';
 import { z } from 'zod';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export function effectRoutes(app: FastifyInstance, store: Store, runtime: Runtime) {
   app.post<{ Params: { id: string } }>('/api/effects/:id/allow-retry', async (req) => {
     const effect = store.db

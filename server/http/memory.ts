@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { conversationMemoryScope, memoryReach } from '../../shared/memory-scope.js';
 import type { Conversation, Memory, Run } from '../../shared/types.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { Store, id } from '../storage/store.js';
 import { Configuration } from '../services/settings.js';
 import { MemoryIndex } from '../services/memory-index.js';

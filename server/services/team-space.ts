@@ -2,8 +2,8 @@ import { configuredLimit } from '../core/limits.js';
 import { TeamCollaboration, collaborationUsage } from './team-collaboration.js';
 import type { Conversation, Run } from '../../shared/types.js';
 import { Store, id } from '../storage/store.js';
-import { assert } from '../core/errors.js';
-import { terminal } from '../core/lifecycle.js';
+import { assert } from '../foundation/errors.js';
+import { terminal } from '../foundation/lifecycle.js';
 import { rootRun, TaskBoard } from './task-board.js';
 export interface TeamSpace {
   id: string;

@@ -1,3 +1,6 @@
+import { useConversationDetail } from './hooks/useConversationDetail';
+import { useLiveEvents } from './hooks/useLiveEvents';
+import { useToast } from './hooks/useToast';
 import { Modal } from './components/Modal';
 import { RunReceipt } from './components/RunReceipt';
 const WorkspacePage = lazy(() =>
@@ -18,7 +21,6 @@ import { collapsibleProcess } from './conversation-process';
 import { WorkbenchProvider } from './components/Workbench';
 import { useScheduleNotifications } from './useScheduleNotifications';
 import { AttachmentPreview } from './components/AttachmentPreview';
-import { mergeConversationEvents } from './conversation-events';
 const BackgroundPage = lazy(() =>
   import('./pages/Background').then((m) => ({ default: m.BackgroundPage })),
 );
@@ -30,7 +32,6 @@ import { TeamManagement } from './components/TeamManagement';
 import { TeamChat } from './components/TeamChat';
 import { ConversationStatus } from './components/ConversationStatus';
 import { DisplaySettings } from './components/DisplaySettings';
-import { connectLive } from './live';
 import { Attention } from './components/Attention';
 import { Elapsed } from './components/Elapsed';
 import { DiffGroup } from './components/Diff';
@@ -48,7 +49,7 @@ import {
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentEvent, Conversation, Project } from '../shared/types';
-import { api, bootstrap } from './api';
+import { api } from './api';
 import { Composer } from './components/Composer';
 import { Inspector } from './components/Inspector';
 import { Markdown } from './components/LazyMarkdown';
@@ -82,17 +83,13 @@ export function App() {
     [query, setQuery] = useState(''),
     [archived, setArchived] = useState(false),
     [draft, setDraft] = useState(''),
-    [toast, setToast] = useState(''),
-    [sending, setSending] = useState(false),
-    [streams, setStreams] = useState<Record<string, any>>({});
+    [sending, setSending] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [projectDialog, setProjectDialog] = useState(false),
     [projectName, setProjectName] = useState(''),
     [projectFolders, setProjectFolders] = useState(''),
     [menu, setMenu] = useState<string | null>(null),
     [drag, setDrag] = useState(false);
-  const [connection, setConnection] = useState('Connecting');
-  const reconnect = useRef<() => void>(() => {});
   const [anchor, setAnchor] = useState('');
   const [visibleTurns, setVisibleTurns] = useState(6);
   const [expandedProcesses, setExpandedProcesses] = useState<Record<string, boolean>>({});
@@ -116,7 +113,6 @@ export function App() {
         setExpandedProcesses((previous) => ({ ...previous, [input.runId]: true }));
     }
   }, [anchor, detail, visibleTurns, expandedProcesses]);
-  const finishedMessages = useRef(new Set<string>());
   const selectedRef = useRef(selected),
     scroll = useRef<HTMLDivElement>(null),
     bottom = useRef<HTMLDivElement>(null),
@@ -129,20 +125,7 @@ export function App() {
   useEffect(() => {
     document.title = agentName;
   }, [agentName]);
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const clearToastTimer = useCallback(() => clearTimeout(toastTimer.current), []);
-  useEffect(() => clearToastTimer, [clearToastTimer]);
-  const scheduleToastDismissal = useCallback(() => {
-    clearToastTimer();
-    toastTimer.current = setTimeout(() => setToast(''), 6500);
-  }, [clearToastTimer]);
-  const notify = useCallback(
-    (text: string) => {
-      setToast(text);
-      scheduleToastDismissal();
-    },
-    [scheduleToastDismissal],
-  );
+  const { toast, setToast, notify, clearToastTimer, scheduleToastDismissal } = useToast();
   useScheduleNotifications(notify, language === 'zh');
   const pageRef = useRef(page);
   pageRef.current = page;
@@ -172,78 +155,46 @@ export function App() {
       void refresh().catch((e) => notify(e.message));
   }, [page, refresh, notify]);
   const authenticated = useRef(false);
-  const detailCache = useRef(new Map<string, ConversationDetail>());
-  const patches = useRef(new Map<string, Record<string, unknown>>());
-  const updateQueue = useRef<Promise<unknown>>(Promise.resolve());
   const sendingRef = useRef(false);
-  const loadVersions = useRef(new Map<string, number>());
-  const loading = useRef(new Map<string, Promise<any>>());
-  const anchorRef = useRef(anchor);
-  anchorRef.current = anchor;
-  const [loadingOlder, setLoadingOlder] = useState(false);
-  const load = useCallback(async (id: string) => {
-    let request = loading.current.get(id);
-    if (!request) {
-      loadVersions.current.set(id, (loadVersions.current.get(id) || 0) + 1);
-      const cached = detailCache.current.get(id);
-      const after = anchorRef.current ? 0 : cached?.events.at(-1)?.id || 0;
-      request = api(
-        '/conversations/' +
-          id +
-          '?after=' +
-          after +
-          (!after && !anchorRef.current ? '&limit=500' : '') +
-          (!anchorRef.current ? '&inputFrom=' + (after ? cached?.events[0]?.id || 0 : 0) : ''),
-      ).then((value) => ({
-        ...value,
-        hasOlderEvents:
-          value.hasOlderEvents ??
-          (after ? detailCache.current.get(id)?.hasOlderEvents : false) ??
-          false,
-        events: mergeConversationEvents(
-          detailCache.current.get(id)?.events || [],
-          value.events,
-          value.deliveries,
-        ),
-      }));
-      loading.current.set(id, request);
-    }
-    const version = loadVersions.current.get(id);
-    let value: any;
-    try {
-      value = await request;
-      value = { ...value, conversation: { ...value.conversation, ...patches.current.get(id) } };
-    } finally {
-      if (loading.current.get(id) === request) loading.current.delete(id);
-    }
-    if (loadVersions.current.get(id) !== version) return;
-    detailCache.current.delete(id);
-    detailCache.current.set(id, value);
-    if (detailCache.current.size > 5)
-      detailCache.current.delete(detailCache.current.keys().next().value!);
-    if (selectedRef.current === id) {
-      setDetail((old: any) => ({
-        ...value,
-        events: mergeConversationEvents(
-          old?.conversation.id === id ? old.events : [],
-          value.events,
-          value.deliveries,
-        ),
-      }));
-      setStreams((old) =>
-        Object.fromEntries(
-          value.streams
-            .filter((s: any) => !finishedMessages.current.has(s.messageId))
-            .map((s: any) => [
-              s.runId,
-              old[s.runId]?.messageId === s.messageId && old[s.runId].text.length > s.text.length
-                ? old[s.runId]
-                : s,
-            ]),
-        ),
-      );
-    }
-  }, []);
+  const { streams, setStreams, reconcileStreams, connection, reconnect } = useLiveEvents({
+    selectedRef,
+    pageRef,
+    authenticated,
+    loadedRevisions,
+    setDetail,
+    refresh,
+    notify,
+    loadConversation: (id) => load(id),
+    conversationHasRun: (id, runId) =>
+      !!detailCache.current.get(id)?.teamMembers?.some((m) => m.runId === runId),
+  });
+  const {
+    detailCache,
+    load,
+    update,
+    updateQueue,
+    all,
+    starts,
+    offset,
+    hasOlder,
+    loadOlderButtonRef,
+    loadOlder,
+    loadingOlder,
+  } = useConversationDetail({
+    selected,
+    selectedRef,
+    anchor,
+    page,
+    detail,
+    setDetail,
+    setState,
+    visibleTurns,
+    setVisibleTurns,
+    scroll,
+    stick,
+    reconcileStreams,
+    notify,
+  });
   useEffect(() => {
     selectedRef.current = selected;
     localStorage.setItem('agentdemo.chat', selected || '');
@@ -265,145 +216,6 @@ export function App() {
     document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
     localStorage.setItem('agentdemo.language', language);
   }, [language]);
-  useEffect(() => {
-    let flushTimer: ReturnType<typeof setTimeout> | undefined;
-    const chunks = new Map<string, { event: any; parts: string[] }>();
-    const flush = () => {
-      flushTimer = undefined;
-      const pending = [...chunks.values()];
-      chunks.clear();
-      setStreams((old) => {
-        let next = old;
-        for (const { event: e, parts } of pending) {
-          if (e.conversationId !== selectedRef.current || finishedMessages.current.has(e.messageId))
-            continue;
-          if (next === old) next = { ...old };
-          next[e.runId] = {
-            ...e,
-            text:
-              (next[e.runId]?.messageId === e.messageId ? next[e.runId].text : '') + parts.join(''),
-          };
-        }
-        return next;
-      });
-    };
-    const live = connectLive(
-      '/api/events',
-      {
-        agent: (event) => {
-          const e = JSON.parse((event as MessageEvent).data) as AgentEvent;
-          if (e.type === 'conversation.title' && e.conversationId === selectedRef.current) {
-            setDetail((d: any) =>
-              d ? { ...d, conversation: { ...d.conversation, title: e.data.title } } : d,
-            );
-          }
-          if (e.conversationId === selectedRef.current) {
-            setDetail((d: any) =>
-              d
-                ? {
-                    ...d,
-                    events: d.events.some((x: AgentEvent) => x.id === e.id)
-                      ? d.events
-                      : [...d.events, e],
-                  }
-                : d,
-            );
-            if (e.type === 'assistant.message') {
-              finishedMessages.current.add(e.data.messageId);
-              setStreams((s) => {
-                const copy = { ...s };
-                delete copy[e.runId!];
-                return copy;
-              });
-            }
-            if (
-              [
-                'input.requested',
-                'input.answered',
-                'run.status',
-                'attachment.added',
-                'attachment.removed',
-                'user.delivered',
-              ].includes(e.type)
-            )
-              void load(e.conversationId).catch(() => {});
-          }
-          if (
-            e.type === 'plan.updated' ||
-            e.type === 'team.assigned' ||
-            e.type === 'team.lifecycle' ||
-            e.type === 'team.control' ||
-            (e.type === 'tool.completed' &&
-              [
-                'create_plan',
-                'extend_plan',
-                'update_task',
-                'record_verification',
-                'handoff_task',
-              ].includes(e.data.name))
-          ) {
-            const current = selectedRef.current;
-            if (
-              current &&
-              (e.conversationId === current ||
-                detailCache.current.get(current)?.teamMembers?.some((m) => m.runId === e.runId))
-            )
-              void load(current).catch(() => {});
-          }
-          if (
-            [
-              'input.requested',
-              'input.answered',
-              'run.status',
-              'usage',
-              'conversation.title',
-              'child.started',
-              'user.message',
-            ].includes(e.type)
-          )
-            void refresh().catch(() => {});
-        },
-        delta: (event) => {
-          const e = JSON.parse((event as MessageEvent).data);
-          if (e.conversationId !== selectedRef.current || finishedMessages.current.has(e.messageId))
-            return;
-          const batch = chunks.get(e.messageId) || { event: e, parts: [] };
-          batch.parts.push(e.text);
-          chunks.set(e.messageId, batch);
-          if (!flushTimer) flushTimer = setTimeout(flush, 80);
-        },
-        heartbeat: (event) => {
-          const view = ['knowledge', 'memory', 'memories'].includes(pageRef.current)
-            ? 'full'
-            : 'shell';
-          let revision;
-          try {
-            revision = JSON.parse(event.data)?.revisions?.[view];
-          } catch {
-            /* older servers */
-          }
-          if (!revision || revision !== loadedRevisions.current[view])
-            void refresh().catch(() => {});
-        },
-        ready: () => {
-          void refresh().catch((e) => notify(e.message));
-          if (selectedRef.current) void load(selectedRef.current).catch((e) => notify(e.message));
-        },
-      },
-      setConnection,
-      async () => {
-        await bootstrap();
-        authenticated.current = true;
-        await refresh();
-      },
-    );
-    reconnect.current = live.retry;
-    return () => {
-      live.close();
-      if (flushTimer) clearTimeout(flushTimer);
-      chunks.clear();
-    };
-  }, [refresh, load, notify]);
   useEffect(() => {
     if (stick.current) bottom.current?.scrollIntoView({ behavior: 'instant' });
   }, [detail?.events.length, streams, selected]);
@@ -457,51 +269,11 @@ export function App() {
     : undefined;
   const project = state?.projects.find((p: any) => p.id === conversation?.projectId),
     profile = state?.settings.profiles.find((p: any) => p.id === conversation?.profileId);
-  const update = async (data: any, targetId = selected) => {
-    const key = targetId;
-    if (!key) return;
-    const pending = { ...patches.current.get(key), ...data };
-    patches.current.set(key, pending);
-    setDetail((old) =>
-      old?.conversation.id === key
-        ? { ...old, conversation: { ...old.conversation, ...pending } }
-        : old,
-    );
-    const operation = updateQueue.current
-      .catch(() => {})
-      .then(() => api('/conversations/' + key, data, 'PATCH'));
-    updateQueue.current = operation;
-    try {
-      const saved = await operation;
-      // Invalidate snapshots requested before this write, so they cannot undo the UI.
-      loadVersions.current.set(key, (loadVersions.current.get(key) || 0) + 1);
-      loading.current.delete(key);
-      if (patches.current.get(key) === pending) patches.current.delete(key);
-      const current = { ...saved, ...patches.current.get(key) };
-      setDetail((old) => (old?.conversation.id === key ? { ...old, conversation: current } : old));
-      const cached = detailCache.current.get(key);
-      if (cached) detailCache.current.set(key, { ...cached, conversation: current });
-      setState((old) =>
-        old
-          ? { ...old, conversations: old.conversations.map((c) => (c.id === key ? current : c)) }
-          : old,
-      );
-    } catch (error) {
-      if (patches.current.get(key) === pending) {
-        patches.current.delete(key);
-        loading.current.delete(key);
-        await load(key);
-      }
-      throw error;
-    } finally {
-      if (updateQueue.current === operation) updateQueue.current = Promise.resolve();
-    }
-  };
   async function send(text = draft) {
     if (sendingRef.current) return;
     if (!text.trim() && !detail?.attachments.some((a) => !a.messageEventId)) return;
     if (!text.trim())
-      text = t('settings') === 'Settings' ? 'Please examine the attached files.' : '请查看附件。';
+      text = language !== 'zh' ? 'Please examine the attached files.' : '请查看附件。';
     sendingRef.current = true;
     setSending(true);
     const originalDraft = draft;
@@ -684,6 +456,7 @@ export function App() {
       if (activity.length) {
         nodes.push(
           <Activity
+            zh={language === 'zh'}
             key={'steps-' + activity[0].id}
             events={activity}
             t={t}
@@ -693,55 +466,16 @@ export function App() {
         activity = [];
       }
     };
-    const all = detail?.events || [];
     const mediaAt = mediaTimeline(all);
     const lastByRun = new Map(all.filter((e) => e.runId).map((e) => [e.runId, e.id]));
-    const starts = all.map((e, i) => (e.type === 'user.message' ? i : -1)).filter((i) => i >= 0);
-    const offset = starts.length > visibleTurns ? starts[starts.length - visibleTurns] : 0;
-    if (offset > 0 || detail?.hasOlderEvents)
+    if (hasOlder)
       nodes.push(
         <button
           key="older"
           className="load-older"
           disabled={loadingOlder}
-          onClick={async () => {
-            if (!selected || !detail) return;
-            stick.current = false;
-            const container = scroll.current,
-              height = container?.scrollHeight || 0,
-              top = container?.scrollTop || 0;
-            if (!offset && detail.hasOlderEvents) {
-              setLoadingOlder(true);
-              try {
-                const earlier = await api<ConversationDetail>(
-                  '/conversations/' + selected + '?inputFrom=0&limit=500&before=' + all[0].id,
-                );
-                const latest = detailCache.current.get(selected) || detail;
-                const merged = {
-                  ...latest,
-                  hasOlderEvents: earlier.hasOlderEvents,
-                  inputs: [
-                    ...new Map(
-                      [...earlier.inputs, ...latest.inputs].map((input) => [input.id, input]),
-                    ).values(),
-                  ],
-                  events: mergeConversationEvents(earlier.events, latest.events),
-                };
-                detailCache.current.set(selected, merged);
-                if (selectedRef.current !== selected) return;
-                setDetail(merged);
-              } catch (e: any) {
-                notify(e.message);
-                return;
-              } finally {
-                setLoadingOlder(false);
-              }
-            }
-            setVisibleTurns((n) => n + 6);
-            requestAnimationFrame(() => {
-              if (container) container.scrollTop = top + container.scrollHeight - height;
-            });
-          }}
+          ref={loadOlderButtonRef}
+          onClick={loadOlder}
         >
           {language === 'zh' ? '加载更早的消息与执行记录' : 'Load earlier messages and activity'} ·{' '}
           {loadingOlder ? '…' : Math.max(0, starts.length - visibleTurns) || '…'}
@@ -759,6 +493,7 @@ export function App() {
         flush();
         nodes.push(
           <Message
+            zh={language === 'zh'}
             key={e.id}
             event={e}
             onPreviewResult={(text) => {
@@ -830,6 +565,7 @@ export function App() {
         const input = detail?.inputs.find((q: any) => q.id === e.data.id) || e.data;
         nodes.push(
           <InputCard
+            zh={language === 'zh'}
             key={e.id}
             input={input}
             t={t}
@@ -927,6 +663,7 @@ export function App() {
           if (node.type === Activity && previous?.type === Activity) {
             contents[contents.length - 1] = (
               <Activity
+                zh={language === 'zh'}
                 key={previous.key}
                 events={[...previous.props.events, ...node.props.events]}
                 t={t}
@@ -1314,6 +1051,7 @@ export function App() {
               fallback={<p role="status">{language === 'zh' ? '正在加载…' : 'Loading…'}</p>}
             >
               <Library
+                zh={language === 'zh'}
                 page={page}
                 state={state}
                 selected={selected}
@@ -1474,7 +1212,7 @@ export function App() {
                               ? '每成员最多可发送的团队消息数（不是辩论轮次）：'
                               : 'Discussion message limit per member: '}
                             {detail.teamSpace.maxMessages === 0
-                              ? t('settings') === 'Settings'
+                              ? language !== 'zh'
                                 ? 'Unlimited'
                                 : '不限'
                               : detail.teamSpace.maxMessages}
@@ -1584,7 +1322,7 @@ export function App() {
                           · {detail.unknownEffects.length}
                         </summary>
                         <p>
-                          {t('settings') !== 'Settings'
+                          {language === 'zh'
                             ? '可以继续对话并进行只读检查；未知命令不会自动重跑。先自动核对，仍无法判断时再记录人工结论。'
                             : 'You can continue chatting and inspect safely. Unknown commands are never replayed. Try automatic checks before recording a manual conclusion.'}
                         </p>
@@ -1596,7 +1334,7 @@ export function App() {
                             })
                           }
                         >
-                          {t('settings') !== 'Settings'
+                          {language === 'zh'
                             ? '自动核对现有结果'
                             : 'Check existing results automatically'}
                         </button>
@@ -1605,7 +1343,7 @@ export function App() {
                             <strong>{t('inspect')}</strong>
                             <pre>{e.tool + ' ' + e.args}</pre>
                             <p className="muted">
-                              {t('settings') !== 'Settings'
+                              {language === 'zh'
                                 ? '上次结果仍未知。允许重新尝试可能重复产生副作用；此按钮不立即执行，后续仍遵守正常权限与审批。'
                                 : 'The previous outcome remains unknown. Retrying may duplicate side effects. This button does not execute anything; normal permissions and approval still apply.'}
                             </p>
@@ -1618,9 +1356,7 @@ export function App() {
                                 })
                               }
                             >
-                              {t('settings') !== 'Settings'
-                                ? '允许下次重新尝试'
-                                : 'Allow another attempt'}
+                              {language === 'zh' ? '允许下次重新尝试' : 'Allow another attempt'}
                             </button>
 
                             <button
@@ -1739,6 +1475,7 @@ export function App() {
                 </div>
                 <>
                   <Composer
+                    zh={language === 'zh'}
                     onConfigureModels={() => setPage('settings')}
                     ensureConversation={async () => selected || (await newChat())}
                     {...{
@@ -1770,6 +1507,7 @@ export function App() {
               </div>
               {inspector && (
                 <Inspector
+                  zh={language === 'zh'}
                   {...{
                     t,
                     setInspector,

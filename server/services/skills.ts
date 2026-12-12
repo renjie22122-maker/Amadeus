@@ -2,7 +2,7 @@ import { lstat, readFile, readdir } from 'node:fs/promises';
 import { join, resolve, basename } from 'node:path';
 import { parse } from 'yaml';
 import type { Skill } from '../../shared/types.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { Store, id } from '../storage/store.js';
 export function parseSkill(text: string) {
   const m = text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n([\s\S]*)$/);

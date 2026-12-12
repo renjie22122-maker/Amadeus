@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { isAbsolute } from 'node:path';
 import type { Settings } from '../../shared/types.js';
 import type { CommandResult } from './process.js';
-import { AppError, NotStartedError } from '../core/errors.js';
+import { AppError, NotStartedError } from '../foundation/errors.js';
 export function executeNative(
   command: string,
   cwd: string,

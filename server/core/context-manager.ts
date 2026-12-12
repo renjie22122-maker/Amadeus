@@ -13,7 +13,7 @@ import type { Run, Profile, ModelMessage } from '../../shared/types.js';
 import type { ModelRequest, ModelResult } from '../providers/protocol.js';
 import type { Store } from '../storage/store.js';
 import type { ModelPool } from './pool.js';
-import { assert } from './errors.js';
+import { assert } from '../foundation/errors.js';
 import { createHash } from 'node:crypto';
 import { COMPACT } from './prompts.js';
 import { isContextSnapshot, latestContextSnapshots } from './context-snapshots.js';

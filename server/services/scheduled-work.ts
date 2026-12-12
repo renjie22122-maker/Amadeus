@@ -5,7 +5,7 @@ import { chatFollowupPolicy } from './chat-reply-policy.js';
 import { currentChat } from './chat-interaction.js';
 import { notebookContext } from './chat-notebook.js';
 import { Store, id } from '../storage/store.js';
-import { terminal } from '../core/lifecycle.js';
+import { terminal } from '../foundation/lifecycle.js';
 import type { Conversation } from '../../shared/types.js';
 import { z } from 'zod';
 export const scheduleFields = z.object({

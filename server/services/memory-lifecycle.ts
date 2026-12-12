@@ -5,7 +5,7 @@ import { memoryPartition, memoryConversation } from '../../shared/memory-scope.j
 import { createHash } from 'node:crypto';
 import { Store, id } from '../storage/store.js';
 import type { Memory } from '../../shared/types.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export const normalizedMemory = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
 export const forgottenKey = (scope: string, content: string) =>
   createHash('sha256')

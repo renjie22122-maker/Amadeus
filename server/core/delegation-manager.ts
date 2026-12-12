@@ -8,8 +8,8 @@ import type { ToolContext } from '../tools/registry.js';
 import type { Configuration } from '../services/settings.js';
 import { Store, id } from '../storage/store.js';
 import type { EventEmitter } from 'node:events';
-import { assert, abortError } from './errors.js';
-import { terminal } from './lifecycle.js';
+import { assert, abortError } from '../foundation/errors.js';
+import { terminal } from '../foundation/lifecycle.js';
 interface DelegationHost {
   context(run: Run): Promise<ToolContext>;
   start(
@@ -198,19 +198,11 @@ export class DelegationManager {
       'AGENT_BUSY',
       'Member is active. Send a message to its current run or wait.',
     );
-    const owned = new Set(runs.map((r) => r.id)),
-      all = this.store.runMetadata();
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const r of all)
-        if (r.parentRunId && owned.has(r.parentRunId) && !owned.has(r.id)) {
-          owned.add(r.id);
-          changed = true;
-        }
-    }
+    const descendants = this.store.descendantRuns(runs.map((r) => r.id));
+    const owned = [...runs, ...descendants];
+    const ownedIds = new Set(owned.map((r) => r.id));
     assert(
-      !all.some((r) => owned.has(r.id) && !terminal(r.status)),
+      descendants.every((r) => terminal(r.status)),
       'AGENT_BUSY',
       'Member has active descendants.',
     );
@@ -219,13 +211,13 @@ export class DelegationManager {
         .list<any>('command-job')
         .some(
           (j) =>
-            owned.has(j.runId) && ['running', 'waiting_approval', 'unknown'].includes(j.status),
+            ownedIds.has(j.runId) && ['running', 'waiting_approval', 'unknown'].includes(j.status),
         ),
       'AGENT_RECOVERY',
       'Member background operations must finish or be reconciled first.',
     );
     assert(
-      !all.some((r) => owned.has(r.id) && this.store.unknownEffects(r.conversationId).length),
+      !owned.some((r) => this.store.unknownEffects(r.conversationId).length),
       'AGENT_RECOVERY',
       'Inspect unresolved member operations before continuing; nothing was replayed.',
     );

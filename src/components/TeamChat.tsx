@@ -425,6 +425,7 @@ function TeamRound({
                 </button>
               )}
               <Activity
+                zh={zh}
                 events={(views[m.conversationId]?.events || []).filter(
                   (e) =>
                     e.runId === m.id && !['user.message', 'assistant.message'].includes(e.type),
@@ -442,6 +443,7 @@ function TeamRound({
             <div className="team-chat-attention" key={q.id}>
               <strong>{name(m.conversationId)}</strong>
               <InputCard
+                zh={zh}
                 input={q}
                 t={t}
                 notify={notify}

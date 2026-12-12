@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export const documentInput = z
   .object({
     path: z.string().min(1).max(2048),

@@ -1,7 +1,7 @@
 import { cacheStableTools } from './prompt-cache.js';
-import { AppError as LimitError } from '../core/errors.js';
+import { AppError as LimitError } from '../foundation/errors.js';
 import { withToolImages } from './protocol.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import type { ModelProvider, ModelRequest, ModelResult } from './protocol.js';
 import {
   endpoint,

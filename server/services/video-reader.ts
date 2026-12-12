@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp, { type OverlayOptions } from 'sharp';
 import { z } from 'zod';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import type { ToolContext } from '../contracts/tool-context.js';
 import { checkSourceText } from './source-policy.js';
 

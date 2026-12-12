@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ChatConnection } from '../../shared/chat-connections.js';
 import type { MediaConnection } from '../../shared/media.js';
 import type { Store } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { chatSenderAllowed } from './chat-access.js';
 export const mediaFingerprint = (service: MediaConnection) =>
   createHash('sha256').update(JSON.stringify(service)).digest('hex');

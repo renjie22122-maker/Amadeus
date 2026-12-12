@@ -2,7 +2,7 @@ import { canRememberApproval } from '../../shared/approval-grants.js';
 import { ApprovalGrants } from './approval-grants.js';
 import { approvalRisk } from '../../shared/approval-risk.js';
 import type { PendingInput, Run } from '../../shared/types.js';
-import { abortError, assert, NotStartedError } from '../core/errors.js';
+import { abortError, assert, NotStartedError } from '../foundation/errors.js';
 import { Store, id } from '../storage/store.js';
 export class Inputs {
   readonly grants: ApprovalGrants;

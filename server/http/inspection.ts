@@ -5,7 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Conversation, Run } from '../../shared/types.js';
 import type { Runtime } from '../core/runtime.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 
 export function inspectionRoutes(app: FastifyInstance, runtime: Runtime) {
   const { store, config } = runtime;

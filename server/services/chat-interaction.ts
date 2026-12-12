@@ -1,7 +1,7 @@
 import type { Store } from '../storage/store.js';
 import type { ChatConnections } from './chat-connections.js';
 import type { ChatConnection } from '../../shared/chat-connections.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export interface ChatReplyPlan {
   messages?: string[];
   mediaOnly?: boolean;

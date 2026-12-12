@@ -1,6 +1,6 @@
 import { cacheStableTools } from './prompt-cache.js';
 import { withToolImages } from './protocol.js';
-import { AppError, assert } from '../core/errors.js';
+import { AppError, assert } from '../foundation/errors.js';
 import type { ModelProvider, ModelRequest, ModelResult } from './protocol.js';
 import {
   emptyUsage,

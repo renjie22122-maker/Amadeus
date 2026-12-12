@@ -1,6 +1,6 @@
 import type { Run } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
-import { AppError } from '../core/errors.js';
+import { AppError } from '../foundation/errors.js';
 
 /** Wall clock observations only. Never infer productive work from lifecycle time. */
 export function runtimeClock(store: Store, run: Run, timeZone?: string, now = Date.now()) {

@@ -11,7 +11,7 @@ import type {
   OAuthClientInformationMixed,
 } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { Settings } from '../../shared/types.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { writePrivate } from './private-file.js';
 import { windowsSecrets, type SecretCodec } from './credential-storage.js';
 

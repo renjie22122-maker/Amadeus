@@ -37,6 +37,7 @@ interface ComposerProps {
   update: (data: Record<string, unknown>, id?: string) => Promise<void>;
   onConfigureModels: () => void;
   project: Project | undefined;
+  zh: boolean;
   t: (key: string) => string;
   stick: RefObject<boolean>;
   bottom: RefObject<HTMLDivElement | null>;
@@ -63,6 +64,7 @@ export function Composer({
   conversation,
   update,
   project,
+  zh,
   t,
   stick,
   bottom,
@@ -70,7 +72,6 @@ export function Composer({
 }: ComposerProps) {
   const modelBusy = useRef(false);
   const [modelSaving, setModelSaving] = useState(false);
-  const zh = t('settings') !== 'Settings';
   const [preview, setPreview] = useState(false);
   useComposerHeight(draftRef, draft, preview);
   const [pasting, setPasting] = useState(false);
@@ -150,7 +151,7 @@ export function Composer({
             key={conversation.id + ':' + run?.id}
             detail={detail}
             run={run}
-            zh={t('settings') !== 'Settings'}
+            zh={zh}
             onInspect={(id) => {
               const target = document.getElementById('plan-task-' + id);
               if (target) {
@@ -175,7 +176,7 @@ export function Composer({
           >
             ↻{' '}
             {detail?.unknownEffects.length
-              ? t('settings') !== 'Settings'
+              ? zh
                 ? '只读检查并继续讨论'
                 : 'Inspect safely and discuss'
               : t('resume')}
@@ -211,10 +212,7 @@ export function Composer({
                     <button
                       type="button"
                       disabled={sending || pasting || modelSaving}
-                      aria-label={
-                        (t('settings') === 'Settings' ? 'Remove attachment: ' : '删除附件：') +
-                        a.name
-                      }
+                      aria-label={(!zh ? 'Remove attachment: ' : '删除附件：') + a.name}
                       onClick={() => void action(() => removeAttachment(a.id))}
                     >
                       <X size={14} />
@@ -223,24 +221,26 @@ export function Composer({
                 ))}
             </div>
           )}
-          <div className="draft-mode" role="group" aria-label={zh ? '草稿显示' : 'Draft display'}>
-            <button
-              type="button"
-              aria-pressed={!preview}
-              onClick={() => {
-                setPreview(false);
-                requestAnimationFrame(() => draftRef.current?.focus());
-              }}
-            >
-              {zh ? '编辑' : 'Edit'}
-            </button>
-            <button type="button" aria-pressed={preview} onClick={() => setPreview(true)}>
-              {zh ? '预览' : 'Preview'}
-            </button>
-            {pasting && (
-              <span role="status">{zh ? '正在保存粘贴文本…' : 'Saving pasted text…'}</span>
-            )}
-          </div>
+          {(draft.length > 0 || preview || pasting) && (
+            <div className="draft-mode" role="group" aria-label={zh ? '草稿显示' : 'Draft display'}>
+              <button
+                type="button"
+                aria-pressed={!preview}
+                onClick={() => {
+                  setPreview(false);
+                  requestAnimationFrame(() => draftRef.current?.focus());
+                }}
+              >
+                {zh ? '编辑' : 'Edit'}
+              </button>
+              <button type="button" aria-pressed={preview} onClick={() => setPreview(true)}>
+                {zh ? '预览' : 'Preview'}
+              </button>
+              {pasting && (
+                <span role="status">{zh ? '正在保存粘贴文本…' : 'Saving pasted text…'}</span>
+              )}
+            </div>
+          )}
           {pasteFailure && (
             <div className="draft-paste-error" role="alert">
               <p>
@@ -395,7 +395,7 @@ export function Composer({
                 <>
                   <ReasoningSlider
                     label={t('reasoning')}
-                    zh={t('settings') !== 'Settings'}
+                    zh={zh}
                     disabled={!!running}
                     value={conversation.reasoning}
                     efforts={profile?.efforts || ['auto']}
@@ -411,14 +411,14 @@ export function Composer({
                           policy={detail.teamAutomation}
                           recovery={detail.teamRecovery || []}
                           events={detail.teamControlEvents || []}
-                          zh={t('settings') !== 'Settings'}
+                          zh={zh}
                           action={action}
                         />
                       ) : undefined
                     }
                     value={conversation.teamStrategy || 'auto'}
                     disabled={!!running}
-                    zh={t('settings') !== 'Settings'}
+                    zh={zh}
                     onChange={(teamStrategy) => void action(() => update({ teamStrategy }))}
                     depth={state.settings.maxAgentDepth}
                     total={state.settings.maxChildren}
@@ -428,7 +428,7 @@ export function Composer({
                     conversation={conversation}
                     settings={state.settings as any}
                     disabled={!!running}
-                    zh={t('settings') !== 'Settings'}
+                    zh={zh}
                     onChange={(patch) => void action(() => update(patch))}
                   />
                 </>
@@ -439,7 +439,7 @@ export function Composer({
                 <button
                   onClick={() => void action(() => api('/runs/' + run.id + '/stop-member', {}))}
                 >
-                  {t('settings') !== 'Settings' ? '仅停止当前成员' : 'Stop this member only'}
+                  {zh ? '仅停止当前成员' : 'Stop this member only'}
                 </button>
               )}
               {running && run && (
@@ -456,18 +456,14 @@ export function Composer({
                 conversationId={conversation?.id}
                 ensureConversation={ensureConversation}
                 enabled={!!state.settings.media?.transcriptionId}
-                zh={t('settings') !== 'Settings'}
+                zh={zh}
                 onText={(text: string) => setDraft((d) => d + (d ? '\n' : '') + text)}
               />
               <button
                 className="send-button"
-                aria-label={
-                  sending ? (t('settings') === 'Settings' ? 'Sending' : '正在发送') : t('send')
-                }
+                aria-label={sending ? (!zh ? 'Sending' : '正在发送') : t('send')}
                 aria-busy={sending}
-                title={
-                  sending ? (t('settings') === 'Settings' ? 'Sending' : '正在发送') : t('send')
-                }
+                title={sending ? (!zh ? 'Sending' : '正在发送') : t('send')}
                 disabled={
                   sending ||
                   pasting ||
@@ -495,7 +491,7 @@ export function Composer({
                   ' folder(s) · ' +
                   t(
                     conversation?.permission === 'auto'
-                      ? t('settings') !== 'Settings'
+                      ? zh
                         ? '帮我审批'
                         : 'Approve for me'
                       : conversation?.permission === 'trusted'

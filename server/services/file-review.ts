@@ -1,11 +1,11 @@
+import type { FilePort } from '../contracts/ports.js';
 import { diffLines } from 'diff';
 import { createHash } from 'node:crypto';
-import type { FileScope } from './paths.js';
-import { NotStartedError } from '../core/errors.js';
+import { NotStartedError } from '../foundation/errors.js';
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const supported = new Set(['write_file', 'edit_file', 'apply_patch']);
 export const reviewableFileMutation = (name: string) => supported.has(name);
-export async function prepareFileReview(files: FileScope, name: string, args: Record<string, any>) {
+export async function prepareFileReview(files: FilePort, name: string, args: Record<string, any>) {
   if (!supported.has(name)) return undefined;
   const rows = name === 'apply_patch' ? args.files : [args];
   const snapshots: { path: string; before: string | null; after: string }[] = [];

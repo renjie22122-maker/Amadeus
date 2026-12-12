@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { link, unlink, lstat, mkdir, readdir, open, realpath, rename } from 'node:fs/promises';
 import path from 'node:path';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export const inside = (root: string, file: string) => {
   const r = path.relative(root, file);
   return r === '' || (!r.startsWith('..' + path.sep) && r !== '..' && !path.isAbsolute(r));

@@ -1,6 +1,6 @@
+import type { FilePort } from '../contracts/ports.js';
 import sharp from 'sharp';
-import { assert } from '../core/errors.js';
-import type { FileScope } from './paths.js';
+import { assert } from '../foundation/errors.js';
 export function imageFormat(data: Buffer) {
   if (data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'png';
   if (data[0] === 255 && data[1] === 216 && data[2] === 255) return 'jpeg';
@@ -95,7 +95,7 @@ export async function normalizeImage(data: Buffer, crop?: ImageCrop) {
   };
 }
 export async function readScopedImage(
-  files: FileScope,
+  files: FilePort,
   path: string,
   crop?: ImageCrop,
   frames?: number[],

@@ -6,7 +6,7 @@ import { Teams } from '../services/team-space.js';
 import { rootRun, TaskBoard } from '../services/task-board.js';
 import { TeamScheduler } from '../services/team-scheduler.js';
 import { Verification } from '../services/verification.js';
-import { assert, abortError } from './errors.js';
+import { assert, abortError } from '../foundation/errors.js';
 export interface TeamCoordinatorPort {
   events: Pick<EventEmitter, 'on' | 'off'>;
   filesForConversation(c: Conversation): Promise<FileScope>;

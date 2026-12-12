@@ -2,7 +2,7 @@ import { deliverFile } from '../services/file-delivery.js';
 import { z } from 'zod';
 import { basename } from 'node:path';
 import type { Conversation } from '../../shared/types.js';
-import { assert, AppError } from '../core/errors.js';
+import { assert, AppError } from '../foundation/errors.js';
 import { normalizeImage } from '../services/images.js';
 import type { ToolRegistry } from './registry.js';
 import { installMcpContent } from './mcp-content.js';

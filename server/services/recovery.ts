@@ -1,8 +1,8 @@
+import type { FilePort } from '../contracts/ports.js';
 import { inspectReceipt } from './effect-recovery-protocols.js';
 import { createHash } from 'node:crypto';
 import type { Store } from '../storage/store.js';
-import type { FileScope } from './paths.js';
-export async function inspectEffects(store: Store, files: FileScope, conversationId: string) {
+export async function inspectEffects(store: Store, files: FilePort, conversationId: string) {
   const resolved = store.reconcileKnownEffects(conversationId);
   for (const effect of store.unknownEffects(conversationId)) {
     const receipt = inspectReceipt(store, effect, conversationId);

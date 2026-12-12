@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import type { Run, ToolCall } from '../../shared/types.js';
 import type { ToolContext, ToolRegistry } from '../tools/registry.js';
 import { Store, id } from '../storage/store.js';
-import { abortError, errorMessage, NotStartedError } from './errors.js';
+import { abortError, errorMessage, NotStartedError } from '../foundation/errors.js';
 import { executeBatch } from './tool-batch.js';
 export class ToolExecutor {
   private latest = new Map<string, ToolOutcome[]>();
@@ -99,7 +99,7 @@ export class ToolExecutor {
             sourceCallId: reused.sourceCallId,
             savedCharacters: output.length - contextOutput.length,
           });
-        run.checkpoints.push({
+        const entry: Run['checkpoints'][number] = {
           role: 'tool',
           callId: call.id,
           content: contextOutput,
@@ -112,8 +112,9 @@ export class ToolExecutor {
               }
             : {}),
           ...(images.has(call.id) ? { images: images.get(call.id) } : {}),
-        });
-        this.store.put('run', run);
+        };
+        this.store.appendCheckpoint(run.id, entry, run.status);
+        run.checkpoints.push(entry);
         this.store.event(run.conversationId, run.id, 'tool.completed', {
           callId: call.id,
           name: call.name,

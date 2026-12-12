@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, lstat, copyFile, unlink } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { createTwoFilesPatch } from 'diff';
+import type { FilePort } from '../contracts/ports.js';
 import { FileScope } from './paths.js';
 import { Store, id } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export interface Isolation {
   id: string;
   parentRunId: string;
@@ -46,7 +47,7 @@ const excluded = (name: string, isFile: boolean) => {
   );
 };
 const hash = (b: Buffer) => createHash('sha256').update(b).digest('hex');
-async function scan(scope: FileScope) {
+async function scan(scope: FilePort) {
   const files = new Map<string, Buffer>();
   let bytes = 0,
     excludedEntries = 0;
@@ -105,7 +106,7 @@ export class Isolations {
     private store: Store,
     private directory: string,
   ) {}
-  async create(parentRunId: string, source: FileScope): Promise<Isolation> {
+  async create(parentRunId: string, source: FilePort): Promise<Isolation> {
     const key = id(),
       roots = source.roots.map((_, i) => join(this.directory, 'isolated', key, String(i)));
     const { files: sourceFiles, report: copyReport } = await scan(source),

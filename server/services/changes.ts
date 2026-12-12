@@ -1,4 +1,4 @@
-import { FileScope } from './paths.js';
+import type { FilePort } from '../contracts/ports.js';
 import { lstat } from 'node:fs/promises';
 export type Snapshot = {
   files: Map<string, string>;
@@ -9,7 +9,7 @@ export type Snapshot = {
 const excluded =
   /(^|[/\\])(?:\.[^/\\]*|node_modules|dist|build|vendor|__pycache__)([/\\]|$)|\.(?:pem|key|p12|pfx)$/i;
 /** Bounded text observations, not a filesystem transaction or an undo mechanism. */
-export async function snapshot(scope: FileScope, only?: string): Promise<Snapshot> {
+export async function snapshot(scope: FilePort, only?: string): Promise<Snapshot> {
   const result: Snapshot = {
     files: new Map(),
     partial: false,

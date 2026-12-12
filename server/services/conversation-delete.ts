@@ -3,8 +3,8 @@ import { existsSync, lstatSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, relative, isAbsolute, sep } from 'node:path';
 import type { Conversation } from '../../shared/types.js';
 import { Store } from '../storage/store.js';
-import { assert } from '../core/errors.js';
-import { terminal } from '../core/lifecycle.js';
+import { assert } from '../foundation/errors.js';
+import { terminal } from '../foundation/lifecycle.js';
 
 // Logical permanent deletion from application storage, not forensic disk erasure.
 export function deleteConversation(store: Store, directory: string, key: string, title: string) {

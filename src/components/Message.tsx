@@ -19,6 +19,7 @@ import { api } from '../api';
 import { Markdown } from './LazyMarkdown';
 export function Message({
   event,
+  zh,
   t,
   onBranch,
   notify,
@@ -26,6 +27,7 @@ export function Message({
 }: {
   onPreviewResult?: (text: string) => boolean | void;
   event: AgentEvent;
+  zh: boolean;
   t: (s: string) => string;
   onBranch: (id: number) => void;
   notify: (s: string) => void;
@@ -33,7 +35,6 @@ export function Message({
   const [copied, setCopied] = useState(false);
   const user = event.type === 'user.message';
   const scheduled = event.data.scheduledTrigger;
-  const zh = t('settings') !== 'Settings';
   return (
     <article className={'message ' + (user ? 'user' : 'assistant')} id={'event-' + event.id}>
       <div className="message-heading">
@@ -56,20 +57,62 @@ export function Message({
         {user && event.data.delivery === 'pending' && (
           <span className="pill">
             {event.data.steering
-              ? t('settings') === 'Settings'
+              ? !zh
                 ? 'Queued for the next step in this conversation'
                 : '已收到；当前步骤结束后交给模型，可停止当前任务'
-              : t('settings') === 'Settings'
+              : !zh
                 ? 'Starting this conversation'
                 : '正在启动本对话'}
           </span>
         )}
+        <div className="message-actions">
+          <button
+            title={t('copy')}
+            onClick={async () => {
+              await navigator.clipboard.writeText(event.data.text);
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            }}
+          >
+            {copied ? <Check size={14} /> : <Copy size={14} />}
+          </button>
+          {!user && (
+            <>
+              <button title={t('branch')} onClick={() => onBranch(event.id)}>
+                <GitBranch size={14} />
+              </button>
+              {['up', 'down'].map((r) => (
+                <button
+                  key={r}
+                  title={r === 'up' ? 'Helpful' : 'Not helpful'}
+                  onClick={() =>
+                    void api('/feedback', {
+                      conversationId: event.conversationId,
+                      eventId: event.id,
+                      rating: r,
+                    })
+                      .then(() => notify(t('feedback')))
+                      .catch((e) => notify(e.message))
+                  }
+                >
+                  {r === 'up' ? <ThumbsUp size={14} /> : <ThumbsDown size={14} />}
+                </button>
+              ))}
+              <ReadAloud
+                conversationId={event.conversationId}
+                text={event.data.text || ''}
+                zh={zh}
+                notify={notify}
+              />
+            </>
+          )}
+        </div>
       </div>
       <div className="message-body">
         <Markdown
           text={event.data.text || ''}
           interaction={{
-            zh: t('settings') !== 'Settings',
+            zh,
             sourceId: String(event.id),
             onResult: user ? undefined : onPreviewResult,
           }}
@@ -82,57 +125,17 @@ export function Message({
           </div>
         )}
       </div>
-      <div className="message-actions">
-        <button
-          title={t('copy')}
-          onClick={async () => {
-            await navigator.clipboard.writeText(event.data.text);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          }}
-        >
-          {copied ? <Check size={14} /> : <Copy size={14} />}
-        </button>
-        {!user && (
-          <>
-            <button title={t('branch')} onClick={() => onBranch(event.id)}>
-              <GitBranch size={14} />
-            </button>
-            {['up', 'down'].map((r) => (
-              <button
-                key={r}
-                title={r === 'up' ? 'Helpful' : 'Not helpful'}
-                onClick={() =>
-                  void api('/feedback', {
-                    conversationId: event.conversationId,
-                    eventId: event.id,
-                    rating: r,
-                  })
-                    .then(() => notify(t('feedback')))
-                    .catch((e) => notify(e.message))
-                }
-              >
-                {r === 'up' ? <ThumbsUp size={14} /> : <ThumbsDown size={14} />}
-              </button>
-            ))}
-            <ReadAloud
-              conversationId={event.conversationId}
-              text={event.data.text || ''}
-              zh={zh}
-              notify={notify}
-            />
-          </>
-        )}
-      </div>
     </article>
   );
 }
 export function Activity({
   events,
+  zh,
   t,
   quiet = false,
 }: {
   events: AgentEvent[];
+  zh: boolean;
   t: (s: string) => string;
   quiet?: boolean;
 }) {
@@ -148,9 +151,9 @@ export function Activity({
       : e.type === 'tool.hook'
         ? 'Hook · ' + e.data.stage + ' · ' + e.data.message
         : e.type === 'cognitive.intervention'
-          ? (t('settings') === 'Settings' ? 'Runtime guidance' : '运行建议') +
+          ? (!zh ? 'Runtime guidance' : '运行建议') +
             ' · ' +
-            ((t('settings') === 'Settings'
+            ((!zh
               ? {
                   'change-strategy': 'Change approach',
                   'diagnose-blocker': 'Inspect tool failures',
@@ -166,7 +169,7 @@ export function Activity({
                   stop: '重复循环已停止',
                 } as Record<string, string>))[e.data.action as string] || e.data.action)
           : e.type === 'command.background'
-            ? (t('settings') === 'Settings' ? 'Background command' : '后台命令') +
+            ? (!zh ? 'Background command' : '后台命令') +
               ' · ' +
               e.data.status +
               ' · ' +
@@ -174,22 +177,19 @@ export function Activity({
               ' · ' +
               (e.data.stdout || e.data.error || '').slice(-160)
             : e.type === 'command.yielded'
-              ? t('settings') === 'Settings'
+              ? !zh
                 ? 'Command continues in background; independent work can proceed'
                 : '命令已转后台继续，可处理独立工作'
               : e.type === 'command.progress'
-                ? (t('settings') === 'Settings' ? 'Command running' : '命令执行中') +
+                ? (!zh ? 'Command running' : '命令执行中') +
                   ' · ' +
                   e.data.elapsedSeconds +
                   's / ' +
                   e.data.timeoutSeconds +
                   's · ' +
-                  (e.data.outputTail ||
-                    (t('settings') === 'Settings' ? 'Waiting for output' : '等待输出'))
+                  (e.data.outputTail || (!zh ? 'Waiting for output' : '等待输出'))
                 : e.type === 'model.reconnecting'
-                  ? (t('settings') === 'Settings'
-                      ? 'Connection interrupted; retrying'
-                      : '连接中断，正在重连') +
+                  ? (!zh ? 'Connection interrupted; retrying' : '连接中断，正在重连') +
                     ' ' +
                     e.data.attempt +
                     '/' +
@@ -206,20 +206,19 @@ export function Activity({
                       [
                         e.data.tool,
                         e.data.issue === 'syntax'
-                          ? t('settings') === 'Settings'
+                          ? !zh
                             ? 'invalid JSON'
                             : 'JSON 格式错误'
                           : e.data.issue === 'object_required'
-                            ? t('settings') === 'Settings'
+                            ? !zh
                               ? 'expected object'
                               : '参数必须为对象'
                             : '',
                         typeof e.data.offset === 'number'
-                          ? (t('settings') === 'Settings' ? 'offset ' : '字符偏移 ') + e.data.offset
+                          ? (!zh ? 'offset ' : '字符偏移 ') + e.data.offset
                           : '',
                         typeof e.data.characters === 'number'
-                          ? String(e.data.characters) +
-                            (t('settings') === 'Settings' ? ' characters' : ' 字符')
+                          ? String(e.data.characters) + (!zh ? ' characters' : ' 字符')
                           : '',
                         e.data.attempt && e.data.maxAttempts
                           ? e.data.attempt + '/' + e.data.maxAttempts
@@ -236,12 +235,12 @@ export function Activity({
                           ? (e.data.outcome?.code === 'RECOVERY_READ_ONLY' ||
                             (e.data.outcome?.code === 'TOOL_DENIED' &&
                               String(e.data.output).includes('did not execute: recovery-read-only'))
-                              ? t('settings') === 'Settings'
+                              ? !zh
                                 ? 'Deferred during read-only recovery · '
                                 : '只读恢复期间暂缓 · '
                               : e.data.outcome?.status === 'denied' ||
                                   ['TOOL_DENIED', 'POLICY_DENIED'].includes(e.data.outcome?.code)
-                                ? t('settings') === 'Settings'
+                                ? !zh
                                   ? 'Permission denied · '
                                   : '权限未获准 · '
                                 : '') +
@@ -288,10 +287,9 @@ export function Activity({
     </details>
   );
 }
-export function InputCard({ input, t, refresh, notify }: any) {
+export function InputCard({ input, zh, t, refresh, notify }: any) {
   const [answer, setAnswer] = useState('');
   const [sending, setSending] = useState(false);
-  const zh = t('settings') !== 'Settings';
   const pending = input.status === 'pending';
   const risk = approvalPresentation(input.payload, zh);
   const respond = async (allow: boolean, alternative = false, remember = false) => {
@@ -397,9 +395,7 @@ export function InputCard({ input, t, refresh, notify }: any) {
             <p>{input.payload.reason}</p>
             <p className={'risk-explanation risk-' + risk.level}>
               {risk.detail}
-              {t('settings') === 'Settings'
-                ? ' · Heuristic signal, not a safety guarantee.'
-                : ' · 自动提示，不是安全保证。'}
+              {!zh ? ' · Heuristic signal, not a safety guarantee.' : ' · 自动提示，不是安全保证。'}
             </p>
             {risk.gaps.length > 0 && (
               <ul className="review-evidence-gaps">
@@ -410,7 +406,7 @@ export function InputCard({ input, t, refresh, notify }: any) {
             )}
             {input.payload.background && (
               <p className="muted">
-                {t('settings') === 'Settings'
+                {!zh
                   ? 'Deferred command: independent work may continue. This command starts only after approval; its execution timeout does not include approval waiting.'
                   : '后台审批：可先做独立工作；此命令获批后才执行，等待审批不计入命令执行时限。'}
               </p>
@@ -506,11 +502,7 @@ export function InputCard({ input, t, refresh, notify }: any) {
             )}
             {input.payload.request && (
               <details>
-                <summary>
-                  {t('settings') !== 'Settings'
-                    ? '具体请求与上传内容'
-                    : 'Exact request and uploads'}
-                </summary>
+                <summary>{zh ? '具体请求与上传内容' : 'Exact request and uploads'}</summary>
                 <pre>{JSON.stringify(input.payload.request, null, 2)}</pre>
               </details>
             )}
@@ -568,15 +560,15 @@ export function InputCard({ input, t, refresh, notify }: any) {
             )}
             <p className="muted">
               {input.payload.backend === 'media-service'
-                ? t('settings') !== 'Settings'
+                ? zh
                   ? '请求内容将发送给所选媒体服务，可能产生费用。'
                   : 'Request content is sent to the selected media provider and may incur charges.'
                 : input.payload.backend === 'approval-host'
-                  ? t('settings') !== 'Settings'
+                  ? zh
                     ? '宿主执行：批准后可访问当前账号的文件和网络。工作目录不是隔离边界。'
                     : 'Host execution: approval permits access to your account’s files and network. The working directory is not an isolation boundary.'
                   : input.payload.backend
-                    ? t('settings') !== 'Settings'
+                    ? zh
                       ? '使用所示隔离后端；预检失败不会退回宿主。网络策略由设置决定。'
                       : 'Uses the indicated isolation backend; no host fallback on preflight failure. Network policy is configured separately.'
                     : t('trustedWarning')}

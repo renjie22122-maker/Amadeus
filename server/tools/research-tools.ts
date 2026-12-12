@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { id } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { readWebEvidence } from '../services/web-evidence.js';
 import type { ToolRegistry } from './registry.js';
 export function installResearch(registry: ToolRegistry) {

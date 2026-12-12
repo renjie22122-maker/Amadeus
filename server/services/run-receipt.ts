@@ -1,5 +1,5 @@
 import type { Store } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 // Local owner API. Select only operational metadata, never message bodies, prompts, tool arguments or checkpoints.
 export function runReceipt(store: Store, conversationId: string, runId: string) {
   const run = store.maybeRunHeader(runId);

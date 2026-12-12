@@ -4,7 +4,7 @@ import { providerFor } from '../providers/registry.js';
 import { createHash, randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { AppError, assert } from '../core/errors.js';
+import { AppError, assert } from '../foundation/errors.js';
 import { PersonalAgent } from '../services/personal-agent.js';
 import { DeviceCommands } from '../services/device-commands.js';
 import { conversationMemoryScope } from '../../shared/memory-scope.js';

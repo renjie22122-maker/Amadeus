@@ -4,8 +4,8 @@ import type { Run, Conversation } from '../../shared/types.js';
 import { Store, id } from '../storage/store.js';
 import { Teams } from './team-space.js';
 import { TaskBoard, rootRun } from './task-board.js';
-import { terminal } from '../core/lifecycle.js';
-import { assert } from '../core/errors.js';
+import { terminal } from '../foundation/lifecycle.js';
+import { assert } from '../foundation/errors.js';
 export const automationInput = z.object({
   enabled: z.boolean().default(false),
   autoRecover: z.boolean().default(false),

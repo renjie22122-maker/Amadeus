@@ -3,8 +3,8 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { AgentEvent, Conversation, Memory, PendingInput, Run } from '../../shared/types.js';
-import { AppError, assert } from '../core/errors.js';
-import { checkTransition, terminal } from '../core/lifecycle.js';
+import { AppError, assert } from '../foundation/errors.js';
+import { checkTransition, terminal } from '../foundation/lifecycle.js';
 function parseStored(data: string, kind: string, key: string) {
   try {
     return JSON.parse(data);
@@ -69,6 +69,9 @@ export class Store {
       CREATE INDEX IF NOT EXISTS inbox_pending_user_run ON records(json_extract(data,'$.runId'),id) WHERE kind='user-inbox' AND json_extract(data,'$.state')='pending';
       CREATE INDEX IF NOT EXISTS inbox_pending_runtime_run ON records(json_extract(data,'$.runId'),id) WHERE kind='runtime-inbox' AND json_extract(data,'$.state')='pending';
       CREATE TABLE IF NOT EXISTS run_checkpoints(id TEXT PRIMARY KEY,data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS run_checkpoint_deltas(
+        run_id TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(run_id, seq)
+      );
       INSERT OR IGNORE INTO run_checkpoints SELECT id,COALESCE(json_extract(data,'$.checkpoints'),'[]') FROM records WHERE kind='run';
     `);
     this.db
@@ -103,6 +106,23 @@ export class Store {
           .all(conversationId)
       : this.db.prepare('SELECT data FROM run_metadata ORDER BY created_at').all();
     return (rows as { data: string }[]).map((r) => ({ ...JSON.parse(r.data), checkpoints: [] }));
+  }
+  descendantRuns(rootIds: string[]): Run[] {
+    if (!rootIds.length) return [];
+    return this.db
+      .prepare(
+        `WITH RECURSIVE roots(id) AS (SELECT value FROM json_each(?)),
+          tree(id) AS (
+            SELECT id FROM roots
+            UNION
+            SELECT child.id FROM tree CROSS JOIN run_metadata AS child
+            WHERE json_extract(child.data,'$.parentRunId') = tree.id
+          )
+          SELECT r.id, r.data FROM tree CROSS JOIN run_metadata AS r
+          WHERE r.id = tree.id AND tree.id NOT IN (SELECT id FROM roots)`,
+      )
+      .all(JSON.stringify(rootIds))
+      .map((row) => ({ ...parseStored(String(row.data), 'run', String(row.id)), checkpoints: [] }));
   }
   childRuns(parent: string): Run[] {
     return this.db
@@ -267,6 +287,7 @@ export class Store {
             'INSERT INTO run_metadata VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET conversation_id=excluded.conversation_id,created_at=excluded.created_at,data=excluded.data',
           )
           .run(value.id, metadata.conversationId || '', metadata.createdAt || 0, header);
+        this.db.prepare('DELETE FROM run_checkpoint_deltas WHERE run_id=?').run(value.id);
         return value;
       });
     this.db
@@ -276,19 +297,54 @@ export class Store {
       .run(kind, value.id, JSON.stringify(value));
     return value;
   }
+  appendCheckpoint(runId: string, entry: Run['checkpoints'][number], status?: Run['status']) {
+    this.transaction(() => {
+      const header = this.db
+        .prepare("SELECT json_extract(data,'$.status') AS status FROM run_metadata WHERE id=?")
+        .get(runId);
+      assert(header, 'NOT_FOUND', 'run not found', 404);
+      this.db
+        .prepare(
+          `INSERT INTO run_checkpoint_deltas(run_id,seq,data)
+         VALUES(?,COALESCE((SELECT MAX(seq)+1 FROM run_checkpoint_deltas WHERE run_id=?),0),?)`,
+        )
+        .run(runId, runId, JSON.stringify(entry));
+      if (status !== undefined && status !== header.status) {
+        this.db
+          .prepare("UPDATE records SET data=json_set(data,'$.status',?) WHERE kind='run' AND id=?")
+          .run(status, runId);
+        this.db
+          .prepare("UPDATE run_metadata SET data=json_set(data,'$.status',?) WHERE id=?")
+          .run(status, runId);
+      }
+      this.runRevisions.set(runId, this.runRevision(runId) + 1);
+    });
+  }
   get<T>(kind: string, key: string): T {
-    const row = this.db.prepare('SELECT data FROM records WHERE kind=? AND id=?').get(kind, key) as
-      { data: string } | undefined;
-    assert(row, 'NOT_FOUND', kind + ' not found', 404);
-    const value = parseStored(row.data, kind, key);
     if (kind === 'run') {
-      const payload = this.db.prepare('SELECT data FROM run_checkpoints WHERE id=?').get(key) as
-        { data: string } | undefined;
-      value.checkpoints = payload
-        ? parseStored(payload.data, 'run-checkpoints', key)
-        : value.checkpoints || [];
+      // Keep the header and base cursor open while reading deltas so a concurrent
+      // consolidation cannot change the snapshot between the two queries.
+      const base = this.db.prepare(
+        `SELECT r.data, b.data AS checkpoints FROM records r
+         LEFT JOIN run_checkpoints b ON b.id=r.id WHERE r.kind='run' AND r.id=?`,
+      );
+      for (const row of base.iterate(key)) {
+        const run = parseStored(String(row.data), kind, key) as Run;
+        run.checkpoints =
+          row.checkpoints === null
+            ? run.checkpoints || []
+            : parseStored(String(row.checkpoints), 'run-checkpoints', key);
+        for (const delta of this.db
+          .prepare('SELECT data FROM run_checkpoint_deltas WHERE run_id=? ORDER BY seq')
+          .iterate(key))
+          run.checkpoints.push(parseStored(String(delta.data), 'run-checkpoint-delta', key));
+        return run as T;
+      }
+      throw new AppError('NOT_FOUND', 'run not found', 404);
     }
-    return value as T;
+    const row = this.db.prepare('SELECT data FROM records WHERE kind=? AND id=?').get(kind, key);
+    assert(row, 'NOT_FOUND', kind + ' not found', 404);
+    return parseStored(String(row.data), kind, key) as T;
   }
   maybe<T>(kind: string, key: string): T | undefined {
     try {
@@ -336,6 +392,7 @@ export class Store {
       if (kind === 'run') {
         this.db.prepare('DELETE FROM run_metadata WHERE id=?').run(key);
         this.db.prepare('DELETE FROM run_checkpoints WHERE id=?').run(key);
+        this.db.prepare('DELETE FROM run_checkpoint_deltas WHERE run_id=?').run(key);
       }
     });
   }

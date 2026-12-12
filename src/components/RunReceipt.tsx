@@ -50,7 +50,9 @@ export function RunReceipt({
   };
   return (
     <details className="run-receipt" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>{label('Run receipt', '本轮执行回执')}</summary>
+      <summary>
+        <span className="pill">{label('Run receipt', '本轮执行回执')}</span>
+      </summary>
       {open && (
         <>
           <button type="button" onClick={() => refresh((n) => n + 1)}>

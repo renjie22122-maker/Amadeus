@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 
 // Always settle, even if a terminated process never closes inherited output handles.
 export function waitForFolderPicker(

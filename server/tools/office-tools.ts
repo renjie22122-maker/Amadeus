@@ -5,7 +5,7 @@ import { createReadStream } from 'node:fs';
 import { dirname, extname, join, basename } from 'node:path';
 import type { Attachment } from '../../shared/types.js';
 import type { ToolRegistry, ToolContext } from './registry.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { FileScope } from '../services/paths.js';
 import { id } from '../storage/store.js';
 import { officeProcess } from '../services/office-process.js';

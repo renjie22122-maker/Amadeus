@@ -1,6 +1,6 @@
 import { matchesGlob, relative } from 'node:path';
 import type { ToolContext } from '../contracts/tool-context.js';
-import { NotStartedError } from '../core/errors.js';
+import { NotStartedError } from '../foundation/errors.js';
 import { executionSettings } from '../../shared/execution.js';
 import type { ActionRule } from '../../shared/types.js';
 export async function matchingRules(ctx: ToolContext, name: string, args: Record<string, any>) {

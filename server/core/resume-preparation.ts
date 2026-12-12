@@ -1,9 +1,9 @@
+import type { FilePort } from '../contracts/ports.js';
 import type { Run } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
-import type { FileScope } from '../services/paths.js';
 import { inspectEffects } from '../services/recovery.js';
 /** Resume preparation never replays incomplete tool calls. */
-export async function prepareResume(store: Store, run: Run, files: FileScope) {
+export async function prepareResume(store: Store, run: Run, files: FilePort) {
   if (run.recoveryOnly) {
     const inspection = await inspectEffects(store, files, run.conversationId);
     run.recoveryOnly = inspection.unresolved.length > 0;

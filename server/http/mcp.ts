@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { Runtime } from '../core/runtime.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export function mcpRoutes(app: FastifyInstance, runtime: Runtime) {
   app.get<{ Params: { conversationId: string; jobId: string } }>(
     '/api/mcp/jobs/:conversationId/:jobId',

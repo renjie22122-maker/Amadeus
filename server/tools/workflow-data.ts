@@ -1,4 +1,4 @@
-import { NotStartedError } from '../core/errors.js';
+import { NotStartedError } from '../foundation/errors.js';
 const forbidden = new Set(['__proto__', 'prototype', 'constructor']);
 /** Data-only references. Never evaluates source or follows object prototypes. */
 export function workflowValue(value: unknown, results: unknown[], item?: unknown, depth = 0): any {

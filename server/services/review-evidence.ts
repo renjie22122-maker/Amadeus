@@ -1,6 +1,6 @@
+import type { FilePort } from '../contracts/ports.js';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
-import type { FileScope } from './paths.js';
 import type { Run } from '../../shared/types.js';
 /** Reuse bounded observations only; no new disk reads and no different reviewer profile. */
 export function reviewEvidence(run: Run, sameProfile: boolean) {
@@ -37,7 +37,7 @@ export function reviewEvidence(run: Run, sameProfile: boolean) {
 }
 
 /** Only literal script paths in the proposed command, never shell expansion or execution. */
-export async function inspectReviewSources(files: FileScope, payload: Record<string, any>) {
+export async function inspectReviewSources(files: FilePort, payload: Record<string, any>) {
   const folder = files.roots.findIndex(
     (root) => typeof payload.cwd === 'string' && resolve(root) === resolve(payload.cwd),
   );
@@ -162,7 +162,7 @@ export function selectReviewMessages(
 export async function inspectWrittenFiles(
   store: import('../storage/store.js').Store,
   run: Run,
-  files: FileScope,
+  files: FilePort,
 ) {
   const rows = store.db
     .prepare(

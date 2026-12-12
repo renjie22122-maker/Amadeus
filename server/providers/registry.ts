@@ -1,5 +1,5 @@
 import type { Profile, Reasoning } from '../../shared/types.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { AnthropicProvider } from './anthropic.js';
 import { GeminiProvider } from './gemini.js';
 import { ChatProvider } from './openai-chat.js';

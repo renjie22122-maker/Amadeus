@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Run } from '../../shared/types.js';
 import { Store, id } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export function recordWebEvidence(
   store: Store,
   run: Run,

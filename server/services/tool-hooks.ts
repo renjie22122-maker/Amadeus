@@ -1,6 +1,6 @@
 import type { ToolHook } from '../../shared/types.js';
 import type { ToolContext } from '../contracts/tool-context.js';
-import { NotStartedError } from '../core/errors.js';
+import { NotStartedError } from '../foundation/errors.js';
 export async function toolHooks(
   c: Pick<
     ToolContext,

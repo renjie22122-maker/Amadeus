@@ -17,7 +17,8 @@ import type { Conversation, Project, Run, Profile, Skill } from '../../shared/ty
 import type { ToolContext } from '../tools/registry.js';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { assert } from './errors.js';
+import { assert } from '../foundation/errors.js';
+import { RUNTIME_FACTS } from './context-reuse.js';
 import { SYSTEM, TEAM_ENTRY, BACKGROUND_GUIDANCE, MEMBER_CONTINUITY } from './prompts.js';
 // No lifecycle, scheduler, provider or execution-controller access.
 export class RunEnvironment {
@@ -121,15 +122,16 @@ export class RunEnvironment {
       fallback: recalled.fallback,
       queryCharacters: query.length,
     });
+    const maxDepth = this.config.get().maxAgentDepth;
+    const canDelegate = run.depth < maxDepth && ctx.conversation.teamStrategy !== 'off';
     return (
       SYSTEM +
       (this.config.get().collaborativeInterpretation
         ? '\nCollaborative interpretation: Treat the request as an expression of a goal. Consider relevant missing context, alternatives and success criteria. Distinguish explicit constraints from examples and your assumptions. Verify material premises from authorized evidence. Prefer reversible progress, ask a focused question when ambiguity changes the outcome, and explain consequential assumptions briefly. Preserve user decisions. Never infer new permissions, external commitments, costs or unrelated deliverables.'
         : '') +
-      BACKGROUND_GUIDANCE +
-      TEAM_ENTRY +
-      MEMBER_CONTINUITY +
-      '\n\nCurrent runtime configuration (established facts; use only what is relevant to the task): ' +
+      (!run.parentRunId || Boolean(run.scheduledTaskId) ? BACKGROUND_GUIDANCE : '') +
+      (canDelegate ? TEAM_ENTRY + MEMBER_CONTINUITY : '') +
+      RUNTIME_FACTS +
       JSON.stringify({
         runId: run.id,
         agentId: run.conversationId,
@@ -212,16 +214,18 @@ export class RunEnvironment {
         commandNetwork: executionSettings(this.config.get(), ctx.conversation).nativeNetwork,
         publicWebToolsEnabled: this.config.get().web?.enabled !== false,
         depth: run.depth,
-        maxDepth: this.config.get().maxAgentDepth,
+        maxDepth,
         teamStrategy: ctx.conversation.teamStrategy || 'auto',
         collaboration: collaborationPolicy(ctx),
-        subagentModels: {
-          defaultProfileId:
-            ctx.conversation.subagentModels?.defaultProfileId || ctx.conversation.profileId,
-          available: delegationModels(ctx.conversation, this.config.get().profiles),
-          guidance:
-            'Omit profileId to use the configured subagent default. Use another listed connection only when useful for the task; do not create agents just to use different models. Applies to spawn_agent and continue_agent. Different models may have different costs and context/vision limits. Never invent connection IDs.',
-        },
+        subagentModels: canDelegate
+          ? {
+              defaultProfileId:
+                ctx.conversation.subagentModels?.defaultProfileId || ctx.conversation.profileId,
+              available: delegationModels(ctx.conversation, this.config.get().profiles),
+              guidance:
+                'Omit profileId to use the configured subagent default. Use another listed connection only when useful for the task; do not create agents just to use different models. Applies to spawn_agent and continue_agent. Different models may have different costs and context/vision limits. Never invent connection IDs.',
+            }
+          : undefined,
         teamMode: ctx.conversation.teamMode || 'auto',
         isolatedCopy: !!ctx.conversation.isolationId,
         selectedSkills: skills.slice(0, 100).map(({ id, name }) => ({ id, name })),

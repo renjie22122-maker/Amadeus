@@ -7,7 +7,7 @@ import { mkdtemp, open, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, extname } from 'node:path';
 import { extractIsolated } from '../services/document-parser.js';
-import { NotStartedError } from '../core/errors.js';
+import { NotStartedError } from '../foundation/errors.js';
 import type { ToolRegistry } from './registry.js';
 export function installDocumentTools(registry: ToolRegistry) {
   registry.add({

@@ -1,5 +1,5 @@
 import { transportFailure } from '../providers/failure.js';
-import { AppError } from './errors.js';
+import { AppError } from '../foundation/errors.js';
 
 // Only failed model requests are retried. Never use this for tool execution.
 export function transientModelFailure(error: unknown): boolean {

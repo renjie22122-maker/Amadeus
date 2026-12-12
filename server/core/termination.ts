@@ -1,5 +1,5 @@
 import { transientModelFailure } from './model-recovery.js';
-import { AppError } from './errors.js';
+import { AppError } from '../foundation/errors.js';
 import type { Run } from '../../shared/types.js';
 export function termination(error: unknown, aborted = false): NonNullable<Run['termination']> {
   const code = error instanceof AppError ? error.code : 'EXECUTION_FAILED';

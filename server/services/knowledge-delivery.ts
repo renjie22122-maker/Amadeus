@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { dirname, basename, join } from 'node:path';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { documentAt } from './knowledge-versions.js';
 import { FileScope } from './paths.js';
 import { saveMediaStream } from './media-stream.js';

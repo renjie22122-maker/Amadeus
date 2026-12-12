@@ -1,5 +1,5 @@
 import type { ToolCall } from '../../shared/types.js';
-import { abortError } from './errors.js';
+import { abortError } from '../foundation/errors.js';
 
 // Only explicitly audited observational tools may overlap. A serial call is a barrier.
 export async function executeBatch<T>(

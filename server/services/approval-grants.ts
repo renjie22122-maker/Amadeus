@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { canRememberApproval, approvalGrantMode } from '../../shared/approval-grants.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { Store, id } from '../storage/store.js';
 export interface ApprovalGrant {
   id: string;

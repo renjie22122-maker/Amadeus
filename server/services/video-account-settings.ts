@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { videoConfigSchema } from './video-reader.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 
 const scope = z
   .object({

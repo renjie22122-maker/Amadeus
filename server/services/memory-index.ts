@@ -1,5 +1,5 @@
 import { validVector } from './vector-record.js';
-import { AppError } from '../core/errors.js';
+import { AppError } from '../foundation/errors.js';
 import { memoryActivity } from './memory-activity.js';
 import {
   conversationMemoryScope,

@@ -1,7 +1,7 @@
 import { randomBytes, createHash } from 'node:crypto';
 import { z } from 'zod';
 import { Store, id } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import type { Runtime } from '../core/runtime.js';
 import type { Conversation } from '../../shared/types.js';
 import type { ScheduledWork } from './scheduled-work.js';

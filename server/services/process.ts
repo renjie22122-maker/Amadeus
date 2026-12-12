@@ -5,16 +5,9 @@ import { executeNative } from './native-process.js';
 import { spawnProcess as spawn } from './spawn-process.js';
 import { randomUUID } from 'node:crypto';
 import type { Settings } from '../../shared/types.js';
-import { AppError, NotStartedError } from '../core/errors.js';
-export interface CommandResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-  timedOut: boolean;
-  aborted?: boolean;
-  truncated: boolean;
-  execution?: { backend: string; shell: string; cwd: string };
-}
+import { AppError, NotStartedError } from '../foundation/errors.js';
+import type { CommandResult } from '../contracts/ports.js';
+export type { CommandResult } from '../contracts/ports.js';
 export function execute(
   command: string,
   cwd: string,

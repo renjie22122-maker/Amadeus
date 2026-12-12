@@ -1,11 +1,11 @@
+import type { FilePort } from '../contracts/ports.js';
 import { deliveryEvidence } from '../services/delivery-evidence.js';
 import type { Run } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
-import type { FileScope } from '../services/paths.js';
 import { Verification } from '../services/verification.js';
-import { assert } from './errors.js';
+import { assert } from '../foundation/errors.js';
 // Host completion authority. No model calls, scheduling or command execution.
-export async function finalizeRun(store: Store, run: Run, files: FileScope) {
+export async function finalizeRun(store: Store, run: Run, files: FilePort) {
   if (run.recoveryOnly && store.unknownEffects(run.conversationId).length) {
     store.transition(
       run.id,

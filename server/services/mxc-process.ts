@@ -6,7 +6,7 @@ import { join, isAbsolute, resolve } from 'node:path';
 import { tmpdir, homedir } from 'node:os';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { AppError, NotStartedError } from '../core/errors.js';
+import { AppError, NotStartedError } from '../foundation/errors.js';
 import type { Settings } from '../../shared/types.js';
 import type { CommandResult } from './process.js';
 

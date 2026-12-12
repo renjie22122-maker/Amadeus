@@ -1,7 +1,7 @@
 import { normalizeProviderFailure, transportFailure } from './failure.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ModelMessage, Profile, ToolCall, ToolSpec, Usage } from '../../shared/types.js';
-import { AppError, assert } from '../core/errors.js';
+import { AppError, assert } from '../foundation/errors.js';
 export interface ModelRequest {
   profile: Profile;
   messages: ModelMessage[];

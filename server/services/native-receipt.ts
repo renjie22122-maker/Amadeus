@@ -1,5 +1,5 @@
 import type { CommandResult } from './process.js';
-import { AppError, NotStartedError } from '../core/errors.js';
+import { AppError, NotStartedError } from '../foundation/errors.js';
 /** Invalid/missing bridge receipts never imply that execution did not start. */
 export function nativeReceipt(r: any, network: 'deny' | 'host'): CommandResult {
   if (r?.error && r.commandStarted === false)

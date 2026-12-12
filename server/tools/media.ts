@@ -6,7 +6,7 @@ import { mediaReferenceBudget } from '../../shared/media-capabilities.js';
 import { approvalSnapshot } from './approval-snapshot.js';
 import { basename } from 'node:path';
 import { z } from 'zod';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import type { ToolRegistry } from './registry.js';
 export function installMedia(registry: ToolRegistry) {
   registry.add({

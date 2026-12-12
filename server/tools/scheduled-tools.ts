@@ -14,7 +14,7 @@ import {
   type ScheduledWork,
 } from '../services/scheduled-work.js';
 import { id } from '../storage/store.js';
-import { assert, NotStartedError } from '../core/errors.js';
+import { assert, NotStartedError } from '../foundation/errors.js';
 import type { ToolRegistry } from './registry.js';
 const text = (value: unknown) => ({ content: JSON.stringify(value) });
 // Remote scheduling is controller-managed; normal group members gain no scheduling authority.

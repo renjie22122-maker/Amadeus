@@ -13,7 +13,7 @@ import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import type { Conversation } from '../../shared/types.js';
 import type { Runtime } from '../core/runtime.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 const generation = z.object({
   serviceId: z.string(),
   prompt: z.string().max(20000).default(''),

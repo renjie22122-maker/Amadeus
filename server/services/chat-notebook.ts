@@ -3,7 +3,7 @@ export { defaultTone };
 import { z } from 'zod';
 import type { Store } from '../storage/store.js';
 import type { ChatConnection } from '../../shared/chat-connections.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { remoteConversationStyle } from './chat-style.js';
 export const toneAxes = z
   .object(

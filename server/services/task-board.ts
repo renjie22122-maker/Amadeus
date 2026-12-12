@@ -5,9 +5,9 @@ import { Teams } from './team-space.js';
 import { z } from 'zod';
 import type { Conversation, Run } from '../../shared/types.js';
 import { Store } from '../storage/store.js';
-import { terminal } from '../core/lifecycle.js';
+import { terminal } from '../foundation/lifecycle.js';
 import type { ArtifactStamp } from './verification.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export const taskInput = z.object({
   id: z.string().min(1).max(80),
   kind: z.enum(['inspect', 'implement', 'verify', 'deliver']).optional(),

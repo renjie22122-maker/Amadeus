@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { ToolRegistry } from './registry.js';
-import { NotStartedError } from '../core/errors.js';
+import { NotStartedError } from '../foundation/errors.js';
 export function parseGitStatus(text: string) {
   const entries = text.split('\0').filter(Boolean),
     files: { status: string; path: string; originalPath?: string }[] = [];

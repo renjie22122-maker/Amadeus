@@ -8,7 +8,7 @@ import {
   type RetrievalConnection,
   type RetrievalSettings,
 } from '../../shared/retrieval.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 
 export async function retrievalPost(
   kind: 'vectors' | 'rerank' | 'lightRag',

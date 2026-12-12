@@ -2,8 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { commandReceipts, registerOutputs } from '../services/external-output-watch.js';
 import { z } from 'zod';
 import { Store, id } from '../storage/store.js';
-import { assert } from '../core/errors.js';
-import { terminal } from '../core/lifecycle.js';
+import { assert } from '../foundation/errors.js';
+import { terminal } from '../foundation/lifecycle.js';
 import {
   dependenciesReady,
   validJobWake,

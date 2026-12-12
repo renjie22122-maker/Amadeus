@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 import { z } from 'zod';
 import { id } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import type { ToolRegistry } from './registry.js';
 export function installArtifacts(registry: ToolRegistry) {
   registry.add({

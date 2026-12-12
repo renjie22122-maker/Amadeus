@@ -1,11 +1,11 @@
+import type { FilePort } from '../contracts/ports.js';
 import { createHash } from 'node:crypto';
 import type { Run } from '../../shared/types.js';
 import { Store, id } from '../storage/store.js';
 import { TaskBoard, rootRun, type BoardTask } from './task-board.js';
 import { sameStamp, stamp } from './verification.js';
 import { verificationPaths } from './verification-inputs.js';
-import type { FileScope } from './paths.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { resultSucceeded } from '../core/tool-outcome.js';
 export interface TaskChallenge {
   id: string;
@@ -94,7 +94,7 @@ export class TaskChallenges {
   }
   async resolve(
     run: Run,
-    files: FileScope,
+    files: FilePort,
     key: string,
     revision: number,
     eventId: number,

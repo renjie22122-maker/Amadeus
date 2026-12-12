@@ -1,5 +1,5 @@
 import { ResearchCases } from '../services/research-case.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { z } from 'zod';
 import type { ToolRegistry, ToolContext } from './registry.js';
 import { TeamCollaboration, type TeamProposal } from '../services/team-collaboration.js';

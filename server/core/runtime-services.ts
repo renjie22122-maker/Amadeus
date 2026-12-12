@@ -1,4 +1,4 @@
-import { assert } from './errors.js';
+import { assert } from '../foundation/errors.js';
 import { join } from 'node:path';
 import type { Conversation, Profile } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';

@@ -4,7 +4,7 @@ import { modelPricing } from '../../shared/model-pricing.js';
 import type { Run, Profile, Usage } from '../../shared/types.js';
 import type { ModelRequest, ModelProvider } from '../providers/protocol.js';
 import { Store, id } from '../storage/store.js';
-import { AppError } from './errors.js';
+import { AppError } from '../foundation/errors.js';
 import { COMPACT } from './prompts.js';
 import { sampleContext } from './context-budget.js';
 import {

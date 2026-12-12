@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import type { Configuration } from './settings.js';
 const execute = promisify(execFile);
 // CosyVoice frontend._extract_speech_token explicitly rejects references >30s.

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { NotStartedError } from '../core/errors.js';
+import { NotStartedError } from '../foundation/errors.js';
 export const spawnProcess: typeof spawn = ((...args: Parameters<typeof spawn>) => {
   try {
     return spawn(...args);

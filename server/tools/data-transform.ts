@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { ToolRegistry } from './registry.js';
-import { NotStartedError } from '../core/errors.js';
+import { NotStartedError } from '../foundation/errors.js';
 const bad = new Set(['__proto__', 'constructor', 'prototype']);
 function field(value: any, path: string) {
   for (const key of path.split('.')) {

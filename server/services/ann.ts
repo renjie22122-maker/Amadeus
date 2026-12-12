@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
-import { AppError } from '../core/errors.js';
+import { AppError } from '../foundation/errors.js';
 export class AnnIndex {
   constructor(private cacheDirectory?: string) {}
   private worker?: Worker;

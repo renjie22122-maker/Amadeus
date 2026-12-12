@@ -1,11 +1,11 @@
+import type { FilePort } from '../contracts/ports.js';
 import { conversationMemoryScope } from '../../shared/memory-scope.js';
 import { createHash } from 'node:crypto';
 import type { Run, Memory } from '../../shared/types.js';
 import { Store } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { TaskBoard } from './task-board.js';
 import { Verification } from './verification.js';
-import type { FileScope } from './paths.js';
 import { MemoryLifecycle, memoryValid } from './memory-lifecycle.js';
 import { memoryAccessible } from '../../shared/memory-scope.js';
 export interface MemoryCheck {
@@ -105,7 +105,7 @@ export class MemoryChecks {
   }
   async resolve(
     run: Run,
-    files: FileScope,
+    files: FilePort,
     id: string,
     status: 'checked' | 'not-applicable',
     reason: string,

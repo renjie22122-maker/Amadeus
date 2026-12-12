@@ -1,12 +1,12 @@
+import type { FilePort } from '../contracts/ports.js';
 import { createHash } from 'node:crypto';
 import { open, lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import type { FileScope } from './paths.js';
 import type { BoardTask } from './task-board.js';
 export const verificationPaths = (task: Pick<BoardTask, 'artifacts' | 'readPaths'>) => [
   ...new Set([...(task.artifacts || []), ...(task.readPaths || [])]),
 ];
-export async function dependencyStamp(files: FileScope, paths: string[]) {
+export async function dependencyStamp(files: FilePort, paths: string[]) {
   const result = {
     scope: JSON.stringify(files.roots),
     files: {} as Record<string, string>,

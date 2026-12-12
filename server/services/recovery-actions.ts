@@ -1,9 +1,9 @@
+import type { FilePort } from '../contracts/ports.js';
 import type { Run } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
-import type { FileScope } from './paths.js';
 import type { CognitiveState } from '../core/cognitive-policy.js';
 import type { RecoveryProposal } from '../core/recovery-planner.js';
-import { assert, errorMessage } from '../core/errors.js';
+import { assert, errorMessage } from '../foundation/errors.js';
 import { Verification } from './verification.js';
 import { deliveryEvidence } from './delivery-evidence.js';
 
@@ -17,7 +17,7 @@ const allowed = new Set([
 export async function inspectRecovery(
   store: Store,
   run: Run,
-  files: FileScope,
+  files: FilePort,
   proposalId: string,
   index: number,
 ) {

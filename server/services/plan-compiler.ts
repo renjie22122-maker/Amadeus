@@ -1,6 +1,6 @@
 import { validateTaskGraph, type GraphTask } from './task-graph.js';
 import { resourceConflict } from './task-routing.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export function compilePlan<T extends GraphTask & { kind?: string; acceptance: string }>(
   input: T[],
   readOnly = false,

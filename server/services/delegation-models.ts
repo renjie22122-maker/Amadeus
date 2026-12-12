@@ -1,5 +1,5 @@
 import type { Conversation, Profile } from '../../shared/types.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 
 export function delegationModels(conversation: Conversation, profiles: Profile[]) {
   const policy = conversation.subagentModels;

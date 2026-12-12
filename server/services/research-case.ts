@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { Store, id } from '../storage/store.js';
 import type { Run } from '../../shared/types.js';
 import { rootRun } from './task-board.js';
-import { assert, AppError } from '../core/errors.js';
+import { assert, AppError } from '../foundation/errors.js';
 import { documentAt } from './knowledge-versions.js';
 export const RESEARCH_LIMITS = {
   maxAttempts: 6,

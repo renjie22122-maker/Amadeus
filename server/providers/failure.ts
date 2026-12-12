@@ -1,4 +1,4 @@
-import { AppError } from '../core/errors.js';
+import { AppError } from '../foundation/errors.js';
 export type FailurePhase = 'connect' | 'stream' | 'request';
 const networkCodes = new Set([
   'ECONNRESET',

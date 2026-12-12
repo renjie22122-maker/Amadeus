@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { ToolRegistry } from './registry.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { normalizeImage } from '../services/images.js';
 import {
   getVideoSource,

@@ -15,7 +15,7 @@ import type { MediaJob, MediaKind } from '../../shared/media.js';
 import type { Run, Attachment } from '../../shared/types.js';
 import { Store, id } from '../storage/store.js';
 import { Configuration } from './settings.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { fetchPublic } from './network.js';
 import {
   submitMedia,

@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { z } from 'zod';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import type { BoardTask } from './task-board.js';
 export const workerExpertise = z.object({
   description: z.string().max(1000).optional(),

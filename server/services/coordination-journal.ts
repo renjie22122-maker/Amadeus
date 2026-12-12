@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 const executionEpoch = randomUUID();
 import type { Run, ToolResult } from '../../shared/types.js';
 import { Store } from '../storage/store.js';
-import { terminal } from '../core/lifecycle.js';
+import { terminal } from '../foundation/lifecycle.js';
 import { TaskBoard } from './task-board.js';
 export interface CoordinationReceipt {
   id: string;

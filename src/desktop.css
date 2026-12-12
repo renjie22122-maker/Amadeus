@@ -1,5 +1,7 @@
 /* Desktop styling is opt-in; web clients keep their existing layout. */
 :root[data-desktop] {
+  --desktop-titlebar-h: 38px;
+  --toolbar-h: 32px;
   font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
   --bg: #212121;
   --side: #171717;
@@ -29,7 +31,7 @@
 [data-desktop] .desktop-titlebar {
   position: fixed;
   inset: 0 0 auto;
-  height: 38px;
+  height: var(--desktop-titlebar-h);
   padding: 0 150px 0 18px;
   display: flex;
   align-items: center;
@@ -61,12 +63,12 @@
   }
 }
 [data-desktop] .app {
-  padding-top: 76px;
+  padding-top: calc(var(--desktop-titlebar-h) + var(--toolbar-h));
 }
 [data-desktop] .live-toolbar {
-  top: 38px;
-  height: 38px;
-  min-height: 38px;
+  top: var(--desktop-titlebar-h);
+  height: var(--toolbar-h);
+  min-height: var(--toolbar-h);
   font-size: 0.75rem;
   border-bottom: 1px solid var(--border);
 }
@@ -74,7 +76,7 @@
   font-size: 0.75rem;
 }
 [data-desktop] .attention-list {
-  top: 38px;
+  top: var(--toolbar-h);
 }
 [data-desktop] .sidebar {
   width: 250px;
@@ -131,7 +133,7 @@
   font-size: 0.75rem;
 }
 [data-desktop] .topbar {
-  min-height: 52px;
+  min-height: 42px;
   padding: 8px 24px;
   border-bottom-color: transparent;
 }
@@ -257,7 +259,7 @@
 }
 @media (max-width: 760px) {
   [data-desktop] .sidebar {
-    top: 76px;
+    top: calc(var(--desktop-titlebar-h) + var(--toolbar-h));
     width: min(280px, 85vw);
   }
   [data-desktop] .desktop-titlebar-hint {

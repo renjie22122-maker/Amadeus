@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Store } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export const goalProgressFields = z
   .object({
     goalId: z.string(),

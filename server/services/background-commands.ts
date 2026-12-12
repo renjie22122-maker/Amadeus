@@ -1,31 +1,10 @@
 import { EventEmitter } from 'node:events';
 import type { Run, Settings } from '../../shared/types.js';
 import { Store, id } from '../storage/store.js';
-import { execute, type CommandResult } from './process.js';
-import { assert, abortError, errorMessage, NotStartedError } from '../core/errors.js';
-export interface CommandJob {
-  id: string;
-  runId: string;
-  conversationId: string;
-  command: string;
-  cwd: string;
-  status:
-    'waiting_approval' | 'running' | 'completed' | 'failed' | 'denied' | 'cancelled' | 'unknown';
-  createdAt: number;
-  updatedAt: number;
-  timeoutSeconds: number;
-  effectId: string;
-  approvalId?: string;
-  explicitlyBackground?: boolean;
-  stdout: string;
-  stderr: string;
-  result?: CommandResult;
-  error?: string;
-  errorCode?: string;
-  notStarted?: boolean;
-  readyText?: string;
-  readyObserved: boolean;
-}
+import { execute } from './process.js';
+import { assert, abortError, errorMessage, NotStartedError } from '../foundation/errors.js';
+import type { CommandJob } from '../contracts/ports.js';
+export type { CommandJob } from '../contracts/ports.js';
 export class BackgroundCommands {
   private active = new Map<string, { controller: AbortController; task: Promise<void> }>();
   private events = new EventEmitter();

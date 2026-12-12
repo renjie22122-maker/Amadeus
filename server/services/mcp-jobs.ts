@@ -1,6 +1,6 @@
 import type { Run } from '../../shared/types.js';
 import { Store, id } from '../storage/store.js';
-import { assert, AppError } from '../core/errors.js';
+import { assert, AppError } from '../foundation/errors.js';
 import { EventEmitter } from 'node:events';
 export const MCP_SUSPEND = Symbol('mcp-suspend');
 export type Recovery = { binding: string; sessionId?: string; protocol: string };

@@ -7,7 +7,7 @@ import type { Store } from '../storage/store.js';
 import type { Attachment } from '../../shared/types.js';
 import type { ChatConnection } from '../../shared/chat-connections.js';
 import { chatRoute } from './chat-recall.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export const stickerInput = z.object({
   reference: z.string().regex(/^attachment:[a-f0-9-]+$/),
   name: z.string().trim().min(1).max(80),

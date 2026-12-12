@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { dirname, isAbsolute } from 'node:path';
 import { z } from 'zod';
 import type { Profile, Settings } from '../../shared/types.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 const reasoning = z.enum(['auto', 'none', 'low', 'medium', 'high', 'max']);
 const price = z.number().nonnegative().nullable();
 export const profileSchema = z.object({

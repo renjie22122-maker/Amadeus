@@ -1,6 +1,6 @@
 import { readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { NotStartedError } from '../core/errors.js';
+import { NotStartedError } from '../foundation/errors.js';
 export function dockerMetadataMasks(root: string): string[] {
   const args: string[] = [];
   const walk = (folder: string) => {

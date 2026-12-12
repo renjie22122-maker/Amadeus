@@ -8,8 +8,8 @@ import {
 import { Teams } from './team-space.js';
 import type { Conversation, Run } from '../../shared/types.js';
 import { Store } from '../storage/store.js';
-import { assert } from '../core/errors.js';
-import { terminal } from '../core/lifecycle.js';
+import { assert } from '../foundation/errors.js';
+import { terminal } from '../foundation/lifecycle.js';
 import { TaskBoard, rootRun } from './task-board.js';
 export interface SchedulingPolicy {
   id: string;

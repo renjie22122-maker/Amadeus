@@ -1,3 +1,4 @@
+import type { FilePort } from '../contracts/ports.js';
 import { enabledSkillMetadata } from '../services/skill-discovery.js';
 import { discoverSkills } from '../services/skill-semantic.js';
 import { diagnoseFailure } from '../services/failure-diagnosis.js';
@@ -8,7 +9,7 @@ import { z } from 'zod';
 import type { Skill } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
 import { FileScope } from '../services/paths.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import type { ToolRegistry } from './registry.js';
 
 function enabled(store: Store, id: string) {
@@ -18,7 +19,7 @@ function enabled(store: Store, id: string) {
 }
 export async function materializeSkill(
   store: Store,
-  files: FileScope,
+  files: FilePort,
   id: string,
   resource: string,
   path: string,

@@ -1,4 +1,4 @@
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { inferDependencies } from './task-routing.js';
 export interface GraphTask {
   id: string;

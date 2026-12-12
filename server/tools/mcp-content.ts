@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Conversation } from '../../shared/types.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import type { ToolRegistry } from './registry.js';
 export function installMcpContent(registry: ToolRegistry) {
   registry.add({

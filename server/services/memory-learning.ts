@@ -35,7 +35,7 @@ import type { ModelProvider } from '../providers/protocol.js';
 import { providerFor } from '../providers/registry.js';
 import { Store, id } from '../storage/store.js';
 import { Configuration } from './settings.js';
-import { terminal } from '../core/lifecycle.js';
+import { terminal } from '../foundation/lifecycle.js';
 import { boundedReview } from './review-policy.js';
 // JSON producers may serialize identifiers as decimal strings. Normalize only
 // lossless integers; provenance still requires an exact source ID and quote.

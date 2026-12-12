@@ -36,7 +36,7 @@ import {
   qqSign,
   qqVerify,
 } from './chat-protocols.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 async function json(url: string, init: RequestInit = {}) {
   const response = await fetch(url, {
     ...init,

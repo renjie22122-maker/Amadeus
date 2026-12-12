@@ -3,7 +3,7 @@ import { stateRun } from './state-response.js';
 import type { MediaJob } from '../../shared/media.js';
 import type { Conversation } from '../../shared/types.js';
 import type { Runtime } from '../core/runtime.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { Teams } from '../services/team-space.js';
 import { rootRun, TaskBoard } from '../services/task-board.js';
 export function conversationViewRoutes(app: FastifyInstance, runtime: Runtime) {

@@ -1,3 +1,5 @@
+import { projectRoutes } from './project-routes.js';
+import { settingsRoutes } from './settings-routes.js';
 import { textPreviewName } from '../../shared/attachment-preview.js';
 import { officeProcess } from '../services/office-process.js';
 import { attachmentTarget, openLocalAttachment } from './attachment-local.js';
@@ -8,7 +10,6 @@ import { identifyAttachment } from '../services/attachment-identification.js';
 import { documentMime } from '../services/file-delivery.js';
 import { deliverFile } from '../services/file-delivery.js';
 import { tokenActivityRoutes } from './token-activity.js';
-import { createVideoAccountSettings } from '../services/video-account-settings.js';
 import { memoryReviewViews } from '../services/memory-conflict-review.js';
 import { ChatConnections } from '../services/chat-connections.js';
 import { mcpRoutes } from './mcp.js';
@@ -33,7 +34,6 @@ import { FileScope } from '../services/paths.js';
 import { deleteConversation } from '../services/conversation-delete.js';
 import { mediaRoutes } from './media.js';
 import { normalizeImage } from '../services/images.js';
-import { matchModel } from '../../shared/model-metadata.js';
 import { automationInput } from '../services/team-automation.js';
 import type { Run } from '../../shared/types.js';
 import { Teams } from '../services/team-space.js';
@@ -50,14 +50,12 @@ import { mkdir, readFile, mkdtemp, rm, open, rename } from 'node:fs/promises';
 import { basename, join, resolve, extname } from 'node:path';
 import { z } from 'zod';
 import type { Attachment, Conversation, Project, Skill } from '../../shared/types.js';
-import { AppError, assert, errorMessage } from '../core/errors.js';
-import { terminal } from '../core/lifecycle.js';
+import { AppError, assert, errorMessage } from '../foundation/errors.js';
 import { Runtime } from '../core/runtime.js';
-import { discoverModels, providerFor } from '../providers/registry.js';
 import { extract } from '../services/documents.js';
 import { pickFolder } from '../services/folder-picker.js';
 import { validateRoots } from '../services/paths.js';
-import { Configuration, profileSchema } from '../services/settings.js';
+import { Configuration } from '../services/settings.js';
 import { memoryTarget } from '../services/memory-learning.js';
 import { SkillClassification } from '../services/skill-classification.js';
 import { Skills } from '../services/skills.js';
@@ -670,49 +668,7 @@ export async function createApp(options: { directory: string; dist?: string; run
       reply.raw.off('close', disconnected);
     }
   });
-  app.post('/api/projects', async (req) => {
-    const data = z
-      .object({
-        name: z.string().trim().min(1).max(100),
-        folders: z.array(z.string()).min(1).max(12),
-      })
-      .parse(req.body);
-    return store.put('project', {
-      id: id(),
-      name: data.name,
-      folders: await validateRoots(data.folders, directory),
-      createdAt: Date.now(),
-    });
-  });
-  app.patch<{ Params: { id: string } }>('/api/projects/:id', async (req) => {
-    const data = z
-      .object({
-        name: z.string().trim().min(1).max(100),
-        folders: z.array(z.string()).min(1).max(12),
-      })
-      .parse(req.body);
-    const project = store.get<Project>('project', req.params.id);
-    const folders = await validateRoots(data.folders, directory);
-    // Recheck after filesystem awaits so task admission cannot race the update.
-    const conversations = store.conversations().filter((c) => c.projectId === project.id);
-    assert(
-      !conversations.some((c) => runtime.active(c.id)),
-      'RUN_ACTIVE',
-      'Stop project tasks before changing folders.',
-    );
-    return store.put('project', { ...project, ...data, folders, removedAt: null });
-  });
-  app.delete<{ Params: { id: string } }>('/api/projects/:id', async (req) => {
-    const project = store.get<Project>('project', req.params.id);
-    const conversations = store.conversations().filter((c) => c.projectId === project.id);
-    assert(
-      !conversations.some((c) => runtime.active(c.id)),
-      'RUN_ACTIVE',
-      'Stop project tasks before removing the project.',
-    );
-    // Retain the identity for history and memory scopes. Never delete user files.
-    return store.put('project', { ...project, removedAt: project.removedAt || Date.now() });
-  });
+  projectRoutes(app, store, runtime, directory);
   const classification = new SkillClassification(store, config);
   app.post('/api/skills/classify', async (req) => {
     const { profileId } = z
@@ -1335,110 +1291,7 @@ export async function createApp(options: { directory: string; dist?: string; run
       await rm(folder, { recursive: true, force: true });
     }
   });
-  const videoAccounts = createVideoAccountSettings(directory);
-  app.get('/api/settings/video-accounts', async () => ({
-    ...(await videoAccounts.read()),
-    conversations: store.conversations().map((c) => ({ id: c.id, title: c.title })),
-    connections: store.list<any>('chat-connection').map((c) => ({
-      conversationId: c.conversationId,
-      transport: c.transport,
-      peerType: c.peerType || 'private',
-      peerId: c.peerId,
-    })),
-  }));
-  app.put('/api/settings/video-accounts', async (req) => videoAccounts.save(req.body));
-  app.get('/api/settings', async () => config.public());
-  app.put('/api/settings', async (req) => {
-    assert(
-      !store.runMetadata().some((r) => !terminal(r.status)),
-      'RUN_ACTIVE',
-      'Stop running tasks before changing model settings.',
-    );
-    const saved = config.save(req.body);
-    await runtime.mcp.close(true);
-    return saved;
-  });
-  const candidate = (raw: any) => {
-    const old = config.get().profiles.find((p) => p.id === raw.id);
-    const p = profileSchema.parse({
-      ...raw,
-      apiKey:
-        raw.apiKey === undefined
-          ? old && new URL(old.baseUrl).origin === new URL(raw.baseUrl).origin
-            ? old.apiKey
-            : ''
-          : raw.apiKey,
-    });
-    const u = new URL(p.baseUrl);
-    assert(
-      !u.username &&
-        !u.password &&
-        !u.search &&
-        !u.hash &&
-        (u.protocol === 'https:' ||
-          (u.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname))),
-      'ENDPOINT',
-      'Use HTTPS or a local HTTP endpoint without query parameters.',
-    );
-    return p;
-  };
-  app.post('/api/models', async (req) =>
-    discoverModels(
-      candidate({ ...(req.body as any), model: (req.body as any)?.model || '__discovery__' }),
-    ),
-  );
-  app.post('/api/models/import', async (req) => {
-    assert(
-      !store.runMetadata().some((r) => !terminal(r.status)),
-      'RUN_ACTIVE',
-      'Stop running tasks before changing model settings.',
-    );
-    const source = candidate({
-        ...(req.body as any),
-        model: (req.body as any)?.model || '__discovery__',
-      }),
-      models = await discoverModels(source),
-      settings = config.get();
-    // The lookup is asynchronous: check again before committing configuration.
-    assert(
-      !store.runMetadata().some((r) => !terminal(r.status)),
-      'RUN_ACTIVE',
-      'A task started during discovery; settings were not changed.',
-    );
-    const added: string[] = [];
-    for (const metadata of models) {
-      if (
-        !metadata.id ||
-        settings.profiles.some(
-          (p) =>
-            p.baseUrl === source.baseUrl &&
-            p.transport === source.transport &&
-            p.model === metadata.id,
-        )
-      )
-        continue;
-      const profile = matchModel(
-        { ...source, id: id(), name: metadata.name || metadata.id },
-        metadata,
-      );
-      settings.profiles.push(profile);
-      added.push(profile.model);
-    }
-    config.save(settings);
-    return { added, models, settings: config.public() };
-  });
-
-  app.post('/api/test-connection', async (req) => {
-    const profile = candidate(req.body);
-    const result = await providerFor(profile).complete({
-      profile,
-      messages: [{ role: 'user', content: 'Reply with exactly: Connected' }],
-      tools: [],
-      signal: AbortSignal.timeout(profile.timeoutMs),
-      onText: () => {},
-    });
-    return { text: result.message.content, usage: result.usage, model: profile.model };
-  });
+  settingsRoutes(app, store, runtime, config, directory);
   app.get('/api/events', async (req, reply) => {
     if (!serving) return reply.code(503).send();
     reply.hijack();

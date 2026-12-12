@@ -1,3 +1,4 @@
+import type { Run } from '../shared/types.js';
 import { scopedVectorView } from '../server/services/scoped-vector-view.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -202,6 +203,40 @@ test('scoped view detects changes in inputs while leaving unrelated writes and r
   assert(next.changed());
 });
 
+test('descendant runs follow the parent index and exclude seeds and unrelated trees', (t) => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  for (const [id, parentRunId] of [
+    ['root', 'leaf'],
+    ['child', 'root'],
+    ['leaf', 'child'],
+    ['other-root', null],
+    ['other-child', 'other-root'],
+    ['unrelated', null],
+  ] as const)
+    store.put('run', { id, parentRunId, conversationId: id, createdAt: 1 });
+
+  const prepare = t.mock.method(store.db, 'prepare');
+  assert.deepEqual(store.descendantRuns([]), []);
+  assert.equal(prepare.mock.callCount(), 0);
+  const seeds = ['root', 'child', 'root', 'other-root'];
+  const descendants = store.descendantRuns(seeds);
+  assert.deepEqual(descendants.map((run) => run.id).sort(), ['leaf', 'other-child']);
+  assert.deepEqual(
+    store
+      .descendantRuns(['root'])
+      .map((run) => run.id)
+      .sort(),
+    ['child', 'leaf'],
+  );
+  const [sql] = prepare.mock.calls[0].arguments;
+  const plan = store.db.prepare('EXPLAIN QUERY PLAN ' + sql).all(JSON.stringify(seeds));
+  assert.ok(
+    plan.some((row) => /SEARCH child USING INDEX run_metadata_parent/.test(String(row.detail))),
+  );
+  assert.ok(!plan.some((row) => /SCAN (child|r)\b/.test(String(row.detail))));
+});
+
 test('reused member answers belong to the requested run; only active descendants consume capacity', async (t) => {
   const { DelegationManager } = await import('../server/core/delegation-manager.js'),
     { EventEmitter } = await import('node:events');
@@ -269,5 +304,101 @@ test('services import the tool context from the contract without loading the too
       /import\s+type\s*\{[^}]*\bToolContext\b[^}]*\}\s*from\s*['"]\.\.\/tools\/registry\.js['"]/,
       name,
     );
+  }
+});
+
+test('checkpoint deltas append in order, consolidate on save, and stay outside recovery', (t) => {
+  const s = new Store(':memory:');
+  t.after(() => s.close());
+  const base = [{ role: 'user', content: 'start' }] as const;
+  s.put('run', { id: 'r', conversationId: 'c', status: 'running', checkpoints: base });
+  const first = { role: 'tool', content: 'first' } as const;
+  const second = { role: 'tool', content: 'second' } as const;
+  const revision = s.runRevision('r');
+  const state = s.stateRevisions('test', 0);
+  const baseData = () => s.db.prepare("SELECT data FROM run_checkpoints WHERE id='r'").get()?.data;
+  const deltaCount = () =>
+    s.db.prepare("SELECT count(*) AS n FROM run_checkpoint_deltas WHERE run_id='r'").get()?.n;
+  s.db.exec(
+    "CREATE TRIGGER guard_base BEFORE UPDATE ON run_checkpoints BEGIN SELECT RAISE(ABORT,'base rewritten'); END",
+  );
+  s.appendCheckpoint('r', first, 'running');
+  assert.deepEqual(s.stateRevisions('test', 0), state);
+  s.appendCheckpoint('r', second, 'waiting_user');
+  assert.notDeepEqual(s.stateRevisions('test', 0), state);
+  assert.equal(s.runHeader('r').status, 'waiting_user');
+  assert.equal(s.runRevision('r'), revision + 2);
+  assert.equal(baseData(), JSON.stringify(base));
+  assert.equal(deltaCount(), 2);
+  const run = s.get<Run>('run', 'r');
+  assert.equal(run.status, 'waiting_user');
+  assert.deepEqual(run.checkpoints, [...base, first, second]);
+  s.db.exec('DROP TRIGGER guard_base');
+  for (const sql of [
+    "UPDATE run_checkpoints SET data='invalid' WHERE id='r'",
+    "UPDATE run_checkpoint_deltas SET data='invalid' WHERE run_id='r' AND seq=0",
+  ]) {
+    assert.throws(
+      () =>
+        s.transaction(() => {
+          s.db.exec(sql);
+          s.get('run', 'r');
+        }),
+      { code: 'RECORD_CORRUPT' },
+    );
+  }
+  s.put('run', run);
+  assert.equal(baseData(), JSON.stringify(run.checkpoints));
+  assert.equal(deltaCount(), 0);
+  s.appendCheckpoint('r', first);
+  const prepare = t.mock.method(s.db, 'prepare');
+  s.recover();
+  assert.ok(!prepare.mock.calls.some(({ arguments: [sql] }) => /run_checkpoint/.test(sql)));
+  assert.equal(s.runHeader('r').status, 'interrupted');
+  assert.equal(deltaCount(), 1);
+  s.remove('run', 'r');
+  assert.equal(deltaCount(), 0);
+  assert.equal(baseData(), undefined);
+});
+
+test('server imports respect foundation, storage, provider, service and contract boundaries', async () => {
+  const { readdir, readFile } = await import('node:fs/promises');
+  const { posix } = await import('node:path');
+  const { preProcessFile } = await import('typescript');
+  const allowedServiceCore = new Set([
+    'auto-review.ts -> core/pool.js',
+    'chat-connections.ts -> core/runtime.js',
+    'conversation-titles.ts -> core/model-session.js',
+    'learning-review.ts -> core/tool-outcome.js',
+    'personal-agent.ts -> core/runtime.js',
+    'recovery-actions.ts -> core/cognitive-policy.js',
+    'recovery-actions.ts -> core/recovery-planner.js',
+    'recovery-execution.ts -> core/tool-outcome.js',
+    'task-board.ts -> core/tool-outcome.js',
+    'task-challenges.ts -> core/tool-outcome.js',
+    'team-collaboration.ts -> core/limits.js',
+    'team-space.ts -> core/limits.js',
+  ]);
+  const forbidden: Record<string, string[]> = {
+    foundation: ['storage', 'providers', 'services', 'core', 'tools', 'http', 'contracts'],
+    storage: ['core'],
+    providers: ['core'],
+    services: ['core'],
+    contracts: ['services', 'core', 'tools'],
+  };
+  for (const [layer, blocked] of Object.entries(forbidden)) {
+    const dir = new URL('../server/' + layer + '/', import.meta.url);
+    for (const name of (await readdir(dir)).filter((name) => name.endsWith('.ts'))) {
+      const source = await readFile(new URL(name, dir), 'utf8');
+      for (const { fileName } of preProcessFile(source).importedFiles) {
+        if (!fileName.startsWith('.')) continue;
+        const target = posix.join(layer, fileName);
+        if (layer === 'services' && allowedServiceCore.has(name + ' -> ' + target)) continue;
+        assert.ok(
+          !blocked.includes(target.split('/')[0]),
+          layer + '/' + name + ' imports ' + fileName,
+        );
+      }
+    }
   }
 });

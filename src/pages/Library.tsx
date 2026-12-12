@@ -14,7 +14,7 @@ import { SkillPicker } from '../components/SkillPicker';
 import { Plus, Search, Upload } from 'lucide-react';
 import { useRef, useState, useEffect } from 'react';
 import { api } from '../api';
-export function Library({ page, state, selected, t, refresh, notify }: any) {
+export function Library({ page, state, selected, zh, t, refresh, notify }: any) {
   const selectable = libraryConversations(state.conversations, state.runs);
   const current = selectable.find((c: any) => c.id === selected);
   const [scope, setScope] = useState(
@@ -83,17 +83,12 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
               {t('import')}
             </button>
           </section>
-          <SkillPackagesPanel zh={t('settings') !== 'Settings'} refresh={refresh} notify={notify} />
-          <SkillClassificationPanel
-            state={state}
-            refresh={refresh}
-            notify={notify}
-            zh={t('settings') !== 'Settings'}
-          />
+          <SkillPackagesPanel zh={zh} refresh={refresh} notify={notify} />
+          <SkillClassificationPanel state={state} refresh={refresh} notify={notify} zh={zh} />
           <SkillPicker
             skills={state.skills}
             selected={[]}
-            zh={t('settings') !== 'Settings'}
+            zh={zh}
             disabled={busy}
             onDelete={(id) => void go(() => api('/skills/' + id, undefined, 'DELETE'))}
           />
@@ -106,7 +101,7 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
               onChange={setScope}
               projects={state.projects}
               conversations={selectable}
-              zh={t('settings') !== 'Settings'}
+              zh={zh}
             />
             <div className="row wrap">
               <button disabled={!scope || busy} onClick={() => file.current?.click()}>
@@ -137,7 +132,7 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
                 documents={state.documents || []}
                 projects={state.projects}
                 conversations={selectable}
-                zh={t('settings') !== 'Settings'}
+                zh={zh}
                 refresh={refresh}
                 notify={notify}
               />
@@ -151,7 +146,7 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
               profile={state.settings.profiles.find(
                 (p: any) => p.id === state.settings.defaultProfileId,
               )}
-              zh={t('settings') !== 'Settings'}
+              zh={zh}
               notify={notify}
             />
             <details>
@@ -209,9 +204,7 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
               </button>
             </div>
             <label>
-              {t('settings') === 'Settings'
-                ? 'As of (UTC, blank for current)'
-                : '历史时点（UTC，留空查当前）'}
+              {!zh ? 'As of (UTC, blank for current)' : '历史时点（UTC，留空查当前）'}
               <input
                 type="datetime-local"
                 value={knowledgeDate}
@@ -221,49 +214,45 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
             {visible && (
               <details className="search-result">
                 <summary>
-                  {t('settings') === 'Settings' ? 'Search details' : '本次检索详情'} ·{' '}
-                  {results.length} · {visible.data.retrievalDiagnostics.backend ?? '—'}
+                  {!zh ? 'Search details' : '本次检索详情'} · {results.length} ·{' '}
+                  {visible.data.retrievalDiagnostics.backend ?? '—'}
                 </summary>
                 <p>
-                  {t('settings') === 'Settings' ? 'Query' : '查询'}：{visible.query}
+                  {!zh ? 'Query' : '查询'}：{visible.query}
                 </p>
                 <p>
-                  {t('settings') === 'Settings' ? 'Semantic status' : '语义检索状态'}：
+                  {!zh ? 'Semantic status' : '语义检索状态'}：
                   {visible.data.retrievalDiagnostics.semanticStatus} ·{' '}
                   {visible.data.retrievalDiagnostics.vectorInputMode}
                 </p>
                 <p>
-                  {t('settings') === 'Settings'
+                  {!zh
                     ? 'Local vector rows read / eligible coverage'
                     : '本次读取的本地向量行 / 有效范围覆盖'}
                   ：{visible.data.retrievalDiagnostics.vectorRowsRead ?? '—'} /{' '}
                   {visible.data.retrievalDiagnostics.vectorCoverage ?? '—'}
                 </p>
                 <p>
-                  {t('settings') === 'Settings'
-                    ? 'Configured backend / index'
-                    : '配置的后端 / 索引'}
-                  ：{visible.data.retrievalDiagnostics.configuredVectorBackend} /{' '}
+                  {!zh ? 'Configured backend / index' : '配置的后端 / 索引'}：
+                  {visible.data.retrievalDiagnostics.configuredVectorBackend} /{' '}
                   {visible.data.retrievalDiagnostics.configuredIndex}
                 </p>
                 {visible.data.retrievalDiagnostics.effectiveIndex && (
                   <p>
-                    {t('settings') === 'Settings' ? 'Executed index' : '本次使用的索引'}：
+                    {!zh ? 'Executed index' : '本次使用的索引'}：
                     {visible.data.retrievalDiagnostics.effectiveIndex}
                   </p>
                 )}
                 {visible.data.retrievalDiagnostics.cachedBuildIndex && (
                   <p>
-                    {t('settings') === 'Settings'
-                      ? 'Index reported when cached'
-                      : '建立缓存时报告的索引'}
-                    ：{visible.data.retrievalDiagnostics.cachedBuildIndex}
+                    {!zh ? 'Index reported when cached' : '建立缓存时报告的索引'}：
+                    {visible.data.retrievalDiagnostics.cachedBuildIndex}
                   </p>
                 )}
                 {(visible.data.retrievalDiagnostics.reason ||
                   visible.data.retrievalDiagnostics.fallbackReason) && (
                   <p>
-                    {t('settings') === 'Settings' ? 'Fallback reason' : '降级原因'}：
+                    {!zh ? 'Fallback reason' : '降级原因'}：
                     {visible.data.retrievalDiagnostics.reason ||
                       visible.data.retrievalDiagnostics.fallbackReason}
                   </p>
@@ -289,7 +278,7 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
             statuses={indexStatuses}
             query={results.length ? visible!.query : ''}
             scope={scope}
-            zh={t('settings') !== 'Settings'}
+            zh={zh}
             go={go}
           />
         </>
@@ -298,14 +287,12 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
           <section className="panel">
             <div className="form-grid">
               <label>
-                {t('settings') === 'Settings' ? 'Storage scope' : '存储范围'}
+                {!zh ? 'Storage scope' : '存储范围'}
                 <select
                   value={scope.startsWith('project:') || scope.startsWith('chat:') ? scope : 'user'}
                   onChange={(e) => setScope(e.target.value)}
                 >
-                  <option value="user">
-                    {t('settings') === 'Settings' ? 'General conversations' : '普通对话'}
-                  </option>
+                  <option value="user">{!zh ? 'General conversations' : '普通对话'}</option>
                   {state.projects.map((p: any) => (
                     <option key={p.id} value={'project:' + p.id}>
                       {p.name}
@@ -315,7 +302,7 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
                     .filter((c: any) => c.remoteChatOnly || c.remoteMemoryOnly)
                     .map((c: any) => (
                       <option key={c.id} value={'chat:' + c.id}>
-                        {t('settings') === 'Settings' ? 'External chat · ' : '接入聊天 · '}
+                        {!zh ? 'External chat · ' : '接入聊天 · '}
                         {c.title}
                       </option>
                     ))}
@@ -324,7 +311,7 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
             </div>
             {scope.startsWith('chat:') && (
               <p>
-                {t('settings') === 'Settings'
+                {!zh
                   ? 'Automatic memory stays in this chat. No sharing with local chats, projects, other private peers or groups.'
                   : '自动记忆仅供这个私聊或群聊使用，与本地普通对话、项目及其他私聊和群双向隔离。'}
               </p>
@@ -334,14 +321,14 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
               scope={scope}
               conversations={selectable}
               currentConversationId={selected}
-              zh={t('settings') !== 'Settings'}
+              zh={zh}
               go={go}
             />
           </section>
           <MemoryDefaults
             scope={scope.startsWith('project:') || scope.startsWith('chat:') ? scope : 'user'}
             state={state}
-            zh={t('settings') !== 'Settings'}
+            zh={zh}
             notify={notify}
           />
           <button
@@ -355,22 +342,20 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
             }
           >
             {state.settings.embedding.backend === 'local'
-              ? t('settings') !== 'Settings'
+              ? zh
                 ? '本地索引当前范围的有效记忆'
                 : 'Index active memories locally'
-              : t('settings') !== 'Settings'
+              : zh
                 ? '为当前范围的有效记忆建立索引（发送到已配置的 embedding 服务）'
                 : 'Index active memories with the configured embedding API'}
           </button>
           <p className="muted">
-            {t('settings') === 'Settings'
+            {!zh
               ? 'Enable Automatic memory management in conversation details. Sourced facts are maintained automatically; uncertain conflicts are quarantined. Local embedding indexes learned active memories automatically. Documents belong in Knowledge.'
               : '在对话详情开启“自动管理记忆”，后台整理有来源的事实，不确定冲突自动隔离。本地 embedding 会自动索引新学习的有效记忆；原始文档请放入知识库。'}
           </p>
           <details>
-            <summary>
-              {t('settings') === 'Settings' ? 'Background memory activity' : '后台记忆处理记录'}
-            </summary>
+            <summary>{!zh ? 'Background memory activity' : '后台记忆处理记录'}</summary>
             {(state.memoryLearning || [])
               .filter(
                 (j: any) =>
@@ -381,41 +366,31 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
                 <p key={j.id}>
                   {j.at ? new Date(j.at).toLocaleString() : '—'} ·{' '}
                   {j.stage === 'relations'
-                    ? t('settings') === 'Settings'
+                    ? !zh
                       ? 'Relations'
                       : '实体关系'
                     : j.stage === 'index'
-                      ? t('settings') === 'Settings'
+                      ? !zh
                         ? 'Vector index'
                         : '向量索引'
-                      : t('settings') === 'Settings'
+                      : !zh
                         ? 'Memory extraction'
                         : '记忆提取'}{' '}
                   · {j.status} · {j.stage === 'index' ? j.indexed || 0 : j.added || 0}{' '}
-                  {j.stage === 'index'
-                    ? t('settings') === 'Settings'
-                      ? 'indexed'
-                      : '已索引'
-                    : t('settings') === 'Settings'
-                      ? 'added'
-                      : '新增'}{' '}
-                  · {j.stage === 'relations' ? j.deferred || 0 : j.candidates || 0}{' '}
+                  {j.stage === 'index' ? (!zh ? 'indexed' : '已索引') : !zh ? 'added' : '新增'} ·{' '}
+                  {j.stage === 'relations' ? j.deferred || 0 : j.candidates || 0}{' '}
                   {j.stage === 'relations'
-                    ? t('settings') === 'Settings'
+                    ? !zh
                       ? 'not adopted'
                       : '未采纳'
-                    : t('settings') === 'Settings'
+                    : !zh
                       ? 'candidates'
                       : '待确认'}{' '}
-                  {j.updated
-                    ? ` · ${j.updated} ${t('settings') === 'Settings' ? 'updated' : '修订'}`
-                    : ''}
-                  {j.reinforced
-                    ? ` · ${j.reinforced} ${t('settings') === 'Settings' ? 'reinforced' : '增强'}`
-                    : ''}
+                  {j.updated ? ` · ${j.updated} ${!zh ? 'updated' : '修订'}` : ''}
+                  {j.reinforced ? ` · ${j.reinforced} ${!zh ? 'reinforced' : '增强'}` : ''}
                   {j.reason || ''} {j.attempts ? ` · ${j.attempts}/5` : ''}{' '}
                   {j.nextAttemptAt && j.status !== 'completed'
-                    ? ` · ${t('settings') === 'Settings' ? 'Next retry' : '下次重试'} ${new Date(j.nextAttemptAt).toLocaleString()}`
+                    ? ` · ${!zh ? 'Next retry' : '下次重试'} ${new Date(j.nextAttemptAt).toLocaleString()}`
                     : ''}
                 </p>
               ))}
@@ -426,7 +401,7 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
             key={scope}
             scope={scope.startsWith('project:') || scope.startsWith('chat:') ? scope : 'user'}
             go={go}
-            zh={t('settings') !== 'Settings'}
+            zh={zh}
           />
           <MemoryList
             currentConversationId={selected}
@@ -434,7 +409,7 @@ export function Library({ page, state, selected, t, refresh, notify }: any) {
             memories={state.memories}
             conversations={state.conversations}
             scope={scope.startsWith('project:') || scope.startsWith('chat:') ? scope : 'user'}
-            zh={t('settings') !== 'Settings'}
+            zh={zh}
             go={go}
           />
         </>

@@ -3,7 +3,7 @@ import { lstat, readdir, readFile, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve, relative, dirname } from 'node:path';
 import { parseSkill } from './skills.js';
 import { Store, id } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 type File = { path: string; bytes: Buffer };
 async function snapshot(directory: string) {
   const root = resolve(directory),

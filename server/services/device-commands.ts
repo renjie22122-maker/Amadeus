@@ -1,5 +1,5 @@
 import { Store, id } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import type { PairedDevice } from './personal-agent.js';
 export class DeviceCommands {
   constructor(private store: Store) {}

@@ -1,7 +1,7 @@
-import { AppError as LimitError } from '../core/errors.js';
+import { AppError as LimitError } from '../foundation/errors.js';
 import { withToolImages } from './protocol.js';
 import { randomUUID } from 'node:crypto';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import type { ModelProvider, ModelRequest, ModelResult } from './protocol.js';
 import { emptyUsage, reasoningFields, request, sse, validateCalls } from './protocol.js';
 export function geminiPayload({ profile, messages, tools }: ModelRequest) {

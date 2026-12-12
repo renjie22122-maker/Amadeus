@@ -1,6 +1,6 @@
 import { filterSearch, type SourcePolicy } from './source-policy.js';
 import type { Settings, Profile, Usage } from '../../shared/types.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export function searchProfile(settings: Settings): Profile | undefined {
   const id = settings.web?.searchProfileId;
   return id

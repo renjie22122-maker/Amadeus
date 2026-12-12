@@ -1,7 +1,7 @@
 import type { Conversation } from '../../shared/types.js';
 import type { ToolContext } from './registry.js';
 import { executionSettings } from '../../shared/execution.js';
-import { NotStartedError } from '../core/errors.js';
+import { NotStartedError } from '../foundation/errors.js';
 /** Revalidate authority after an in-tool approval; the outer registry check preceded that wait. */
 export function approvalSnapshot(c: ToolContext) {
   const signature = () => {

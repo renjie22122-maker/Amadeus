@@ -5,7 +5,7 @@ import {
   removeChatSticker,
 } from '../services/chat-stickers.js';
 import { localChatBridge } from '../services/chat-interaction.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { id } from '../storage/store.js';
 import {
   notebookContext,

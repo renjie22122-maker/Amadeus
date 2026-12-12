@@ -53,8 +53,8 @@ import { FileScope } from '../services/paths.js';
 import { Configuration } from '../services/settings.js';
 import { Store, id } from '../storage/store.js';
 import { tools, type TeamPort, type ToolContext } from '../tools/registry.js';
-import { abortError, assert, errorMessage, AppError } from './errors.js';
-import { terminal } from './lifecycle.js';
+import { abortError, assert, errorMessage, AppError } from '../foundation/errors.js';
+import { terminal } from '../foundation/lifecycle.js';
 import { ModelPool } from './pool.js';
 export class Runtime implements TeamPort {
   readonly teamAutomation: TeamAutomation;

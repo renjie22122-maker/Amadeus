@@ -9,7 +9,7 @@ import {
   useLocalVoice,
   previewLocalVoice,
 } from '../services/local-voice-presets.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { z } from 'zod';
 export function localVoiceRoutes(app: FastifyInstance, config: Configuration, root: string) {
   app.get('/api/media/local-voice/status', async (_req, reply) => {

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Store } from '../storage/store.js';
-import { AppError } from './errors.js';
+import { AppError } from '../foundation/errors.js';
 
 // Rate-limit an unchanged failing delegation, not the lifetime of a productive task.
 export function delegationFingerprint(task: string, deliverable = '') {

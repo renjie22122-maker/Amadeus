@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { relative, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { executionSettings } from '../../shared/execution.js';
-import { NotStartedError } from '../core/errors.js';
+import { NotStartedError } from '../foundation/errors.js';
 import type { ToolRegistry, ToolContext } from './registry.js';
 const json = (data: unknown) => ({ content: JSON.stringify(data) });
 export function pythonCommand(code: string) {

@@ -3,7 +3,7 @@ import { QueryCache } from './query-cache.js';
 import { createHash } from 'node:crypto';
 import { localEncode } from './local-embedding.js';
 import type { Settings } from '../../shared/types.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export class Embeddings {
   private queryCache = new QueryCache<number[][]>();
   constructor(private settings: () => Settings['embedding']) {}

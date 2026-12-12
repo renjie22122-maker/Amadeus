@@ -8,6 +8,7 @@ import type { Action, RunView, UiState } from '../types';
 interface InspectorProps {
   tab: 'settings' | 'context' | 'files';
   setTab: (tab: 'settings' | 'context' | 'files') => void;
+  zh: boolean;
   t: (key: string) => string;
   setInspector: Dispatch<SetStateAction<boolean>>;
   conversation: Conversation | undefined;
@@ -19,6 +20,7 @@ interface InspectorProps {
   run: RunView | undefined;
 }
 export function Inspector({
+  zh,
   t,
   tab,
   setTab,
@@ -47,20 +49,10 @@ export function Inspector({
         ))}
       </nav>
       {conversation && tab === 'context' && (
-        <ContextPanel
-          key={conversation.id}
-          id={conversation.id}
-          zh={t('settings') !== 'Settings'}
-          live={!!running}
-        />
+        <ContextPanel key={conversation.id} id={conversation.id} zh={zh} live={!!running} />
       )}
       {conversation && tab === 'files' && (
-        <FilesPanel
-          key={conversation.id}
-          id={conversation.id}
-          zh={t('settings') !== 'Settings'}
-          live={!!running}
-        />
+        <FilesPanel key={conversation.id} id={conversation.id} zh={zh} live={!!running} />
       )}
       {tab === 'settings' &&
         (conversation ? (
@@ -92,7 +84,7 @@ export function Inspector({
             </p>
             <h4>{t('selectedSkills')}</h4>
             <p className="muted">
-              {t('settings') === 'Settings'
+              {!zh
                 ? 'Checked skills are preferred. The agent may discover other enabled library skills when relevant; disable a skill in the library to exclude it.'
                 : '勾选的技能优先使用；Agent 也可按需发现技能库中其他已启用技能。如需排除，请在技能库禁用。'}
             </p>
@@ -100,7 +92,7 @@ export function Inspector({
               skills={state.skills}
               selected={conversation.skillIds}
               disabled={!!running}
-              zh={t('settings') !== 'Settings'}
+              zh={zh}
               onChange={(skillIds) => void action(() => update({ skillIds }))}
             />
             {['knowledge'].map((k) => (
@@ -111,15 +103,11 @@ export function Inspector({
                   checked={(conversation as any)[k]}
                   onChange={(e) => void action(() => update({ [k]: e.target.checked }))}
                 />
-                {k === 'memory'
-                  ? t('settings') === 'Settings'
-                    ? 'Use existing memories'
-                    : '使用已有记忆'
-                  : t(k)}
+                {k === 'memory' ? (!zh ? 'Use existing memories' : '使用已有记忆') : t(k)}
               </label>
             ))}
             <p className="muted">
-              {t('settings') === 'Settings'
+              {!zh
                 ? project
                   ? 'Project memories only by default.'
                   : 'General chat recalls confirmed user preferences; no project memory.'
@@ -141,10 +129,10 @@ export function Inspector({
                 }
                 onChange={(e) => void action(() => update({ automaticMemory: e.target.checked }))}
               />
-              {t('settings') === 'Settings' ? 'Automatic memory management' : '自动管理记忆'}
+              {!zh ? 'Automatic memory management' : '自动管理记忆'}
             </label>
             <p className="muted">
-              {t('settings') === 'Settings'
+              {!zh
                 ? 'Automatic management uses this chat’s authorized model to review eligible messages and relevant same-scope memories; some verified tool outcomes can serve as evidence. This uses model quota. To stop using existing memories, turn off “Use existing memories” as well.'
                 : '自动管理使用本对话已授权的模型复审符合条件的消息及同范围的相关记忆；经验证的工具结果也可以作为依据。这会消耗模型额度。若还要停止召回已有记忆，请同时关闭“使用已有记忆”。'}
               <br />
@@ -154,9 +142,7 @@ export function Inspector({
               disabled={!!running}
               onClick={() => void action(() => update({ memoryPolicy: 'inherit' }))}
             >
-              {t('settings') === 'Settings'
-                ? 'Use scope memory defaults'
-                : '恢复继承本范围记忆设置'}
+              {!zh ? 'Use scope memory defaults' : '恢复继承本范围记忆设置'}
             </button>
             {project && (
               <label className="checkbox">
@@ -168,7 +154,7 @@ export function Inspector({
                     void action(() => update({ includeUserMemory: e.target.checked }))
                   }
                 />
-                {t('settings') === 'Settings' ? 'Also use user preferences' : '同时使用用户偏好'}
+                {!zh ? 'Also use user preferences' : '同时使用用户偏好'}
               </label>
             )}
             {run && (

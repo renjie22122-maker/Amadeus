@@ -2,7 +2,7 @@ import { goalProgress, goalProgressFields } from '../services/personal-goal-prog
 import { z } from 'zod';
 import type { ToolRegistry } from './registry.js';
 import { DeviceCommands } from '../services/device-commands.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import type { PairedDevice } from '../services/personal-agent.js';
 const text = (v: unknown) => ({ content: JSON.stringify(v) });
 export function installDeviceTools(registry: ToolRegistry) {

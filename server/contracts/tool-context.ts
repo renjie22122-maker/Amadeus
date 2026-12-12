@@ -1,13 +1,15 @@
+import type {
+  SourcePolicy,
+  MediaPort,
+  BackgroundPort,
+  ConfigurationPort,
+  InputPort,
+  FilePort,
+  KnowledgePort,
+  McpPort,
+} from './ports.js';
 import type { Run, ToolResult, Conversation, Usage, Profile } from '../../shared/types.js';
-import type { SourcePolicy } from '../services/source-policy.js';
-import type { MediaService } from '../services/media.js';
-import type { BackgroundCommands } from '../services/background-commands.js';
-import type { Configuration } from '../services/settings.js';
 import type { Store } from '../storage/store.js';
-import type { Inputs } from '../services/approvals.js';
-import type { FileScope } from '../services/paths.js';
-import type { Knowledge } from '../services/knowledge.js';
-import type { McpHub } from '../services/mcp.js';
 export interface TeamPort {
   awaitDiscussion?(
     run: Run,
@@ -62,8 +64,8 @@ export interface ToolContext {
     outcome?: import('../../shared/types.js').ToolOutcome;
     eventId: number;
   }>;
-  media: MediaService;
-  background: BackgroundCommands;
+  media: MediaPort;
+  background: BackgroundPort;
   callId?: string;
   commitCoordination?: (result: ToolResult) => void;
   bindEffect?: (protocol: 'media-job', jobId: string) => void;
@@ -72,13 +74,13 @@ export interface ToolContext {
   accountWeb?: (usage: Usage, profile: Profile) => void;
   run: Run;
   conversation: Conversation;
-  files: FileScope;
+  files: FilePort;
   store: Store;
-  inputs: Inputs;
-  config: Configuration;
-  knowledge: Knowledge;
+  inputs: InputPort;
+  config: ConfigurationPort;
+  knowledge: KnowledgePort;
   team: TeamPort;
-  mcp: McpHub;
+  mcp: McpPort;
   signal: AbortSignal;
   scopes: string[];
 }

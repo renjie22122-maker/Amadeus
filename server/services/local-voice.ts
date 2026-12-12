@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import type { MediaConnection } from '../../shared/media.js';
 import type { Configuration } from './settings.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 
 export function localVoiceConfig(root: string) {
   const path = join(root, 'voice-service/config.json');

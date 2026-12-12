@@ -1,5 +1,5 @@
 import { configuredLimit } from './limits.js';
-import { abortError } from './errors.js';
+import { abortError } from '../foundation/errors.js';
 export class ModelPool {
   private groups = new Map<string, { active: number; queue: Array<() => void> }>();
   constructor(private capacity: () => number) {}

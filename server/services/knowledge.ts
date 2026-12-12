@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { structuredChunks, documentAt, documentEligibilitySQL } from './knowledge-versions.js';
 import { AnnIndex } from './ann.js';
 import { createHash } from 'node:crypto';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { Store, id } from '../storage/store.js';
 import { Embeddings, cosine } from './embedding.js';
 export const terms = (text: string) => {

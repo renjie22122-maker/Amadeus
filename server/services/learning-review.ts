@@ -1,14 +1,14 @@
+import type { FilePort } from '../contracts/ports.js';
 import { createHash } from 'node:crypto';
 import type { Run, Memory } from '../../shared/types.js';
 import { Store } from '../storage/store.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { resultSucceeded } from '../core/tool-outcome.js';
 import { TaskBoard } from './task-board.js';
 import { Verification } from './verification.js';
 import { MemoryLifecycle } from './memory-lifecycle.js';
 import { MemoryChecks } from './memory-checks.js';
 import { sensitive } from './memory-learning.js';
-import type { FileScope } from './paths.js';
 export interface LessonInput {
   failureEventId: number;
   taskId: string;
@@ -21,7 +21,7 @@ export interface LessonInput {
 export async function proposeExperience(
   store: Store,
   run: Run,
-  files: FileScope,
+  files: FilePort,
   input: LessonInput,
 ) {
   const conversation = store.get<any>('conversation', run.conversationId);

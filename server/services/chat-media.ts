@@ -7,7 +7,7 @@ import { createHash, createDecipheriv } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import { join, extname, basename } from 'node:path';
 import { publicAddress } from './network.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 import { saveMediaStream } from './media-stream.js';
 import { attachmentMediaType, mediaAttachmentText } from './attachment-media.js';
 import { extract } from './documents.js';

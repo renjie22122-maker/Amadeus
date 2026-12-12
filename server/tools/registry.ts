@@ -55,7 +55,7 @@ import { installRecovery } from './recovery-tools.js';
 import { snapshot, changes } from '../services/changes.js';
 import { z } from 'zod';
 import type { Conversation, Memory, Run, ToolResult, ToolSpec } from '../../shared/types.js';
-import { assert, NotStartedError, errorMessage } from '../core/errors.js';
+import { assert, NotStartedError, errorMessage } from '../foundation/errors.js';
 import { searchWeb } from '../services/web-search.js';
 import { fetchPublic, fetchPublicImage } from '../services/network.js';
 import { execute } from '../services/process.js';

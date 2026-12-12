@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { ToolRegistry } from './registry.js';
-import { NotStartedError, errorMessage } from '../core/errors.js';
+import { NotStartedError, errorMessage } from '../foundation/errors.js';
 import { workflowValue, workflowObservation } from './workflow-data.js';
 import { retrieveTools } from './capability-retrieval.js';
 export function installComposition(registry: ToolRegistry) {

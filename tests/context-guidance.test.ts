@@ -5,13 +5,19 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../server/storage/store.js';
-import { Configuration } from '../server/services/settings.js';
+import { Configuration, profileSchema } from '../server/services/settings.js';
 import { tools } from '../server/tools/registry.js';
 import { workflowGuidance, refreshWorkflowGuidance } from '../server/core/workflow-guidance.js';
 import { RunEnvironment } from '../server/core/run-environment.js';
 import { ContextManager } from '../server/core/context-manager.js';
 import { ModelPool } from '../server/core/pool.js';
-import { TEAM_PROTOCOL, TEAM_ENTRY } from '../server/core/prompts.js';
+import { RUNTIME_FACTS } from '../server/core/context-reuse.js';
+import {
+  TEAM_PROTOCOL,
+  TEAM_ENTRY,
+  MEMBER_CONTINUITY,
+  BACKGROUND_GUIDANCE,
+} from '../server/core/prompts.js';
 import { latestContextSnapshots } from '../server/core/context-snapshots.js';
 import type { ModelMessage } from '../shared/types.js';
 
@@ -89,6 +95,52 @@ test('initial environment keeps workflow entry and omits disabled memory managem
   assert.ok(!system.includes('"memoryCheckGuidance"'));
   assert.ok(!system.includes('"historyGuidance"'));
   assert.ok(TEAM_PROTOCOL.length - TEAM_ENTRY.length > 3000);
+});
+
+test('system prefix stays stable across turns and matches run capabilities', async (t) => {
+  const { ctx, store, config, run, dir } = fixture(t);
+  const environment = new RunEnvironment(store, config, dir, {
+    recall: async () => ({
+      memories: [],
+      method: 'lexical',
+      fallback: undefined,
+      invalidVectors: 0,
+    }),
+  });
+  const profile = profileSchema.parse({
+    id: 'test',
+    name: 'Test',
+    model: 'test',
+    transport: 'openai-chat',
+    baseUrl: 'http://localhost',
+  });
+  const system = (pending: string[]) => environment.system(run, ctx, profile, pending);
+  ctx.conversation.memory = true;
+  const first = await system(['Find the project documentation']);
+  assert.ok(first.includes(RUNTIME_FACTS));
+  run.checkpoints.push({ role: 'user', content: 'Review the deployment plan' });
+  const next = await system(['Ask a teammate and schedule a reminder']);
+  assert.equal(next.split(RUNTIME_FACTS)[0], first.split(RUNTIME_FACTS)[0]);
+  for (const block of [TEAM_ENTRY, MEMBER_CONTINUITY, BACKGROUND_GUIDANCE, '"subagentModels"'])
+    assert.ok(next.includes(block));
+
+  store.put('run', { ...run, id: 'parent' });
+  run.parentRunId = 'parent';
+  run.depth = config.get().maxAgentDepth;
+  const child = await system([]);
+  for (const block of [TEAM_ENTRY, MEMBER_CONTINUITY, BACKGROUND_GUIDANCE, '"subagentModels"'])
+    assert.ok(!child.includes(block));
+  run.scheduledTaskId = 'schedule';
+  assert.ok((await system([])).includes(BACKGROUND_GUIDANCE));
+
+  run.parentRunId = null;
+  run.depth = 0;
+  delete run.scheduledTaskId;
+  ctx.conversation.teamStrategy = 'off';
+  const solo = await system([]);
+  assert.ok(solo.includes(BACKGROUND_GUIDANCE));
+  for (const block of [TEAM_ENTRY, MEMBER_CONTINUITY, '"subagentModels"'])
+    assert.ok(!solo.includes(block));
 });
 
 test('latest state selection preserves independent kinds and prefers refreshed task state', () => {

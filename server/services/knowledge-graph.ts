@@ -3,7 +3,7 @@ import { terms } from './memory-retrieval.js';
 import { memoryAccessible } from '../../shared/memory-scope.js';
 import { Store, id } from '../storage/store.js';
 import { MemoryLifecycle, memoryValid, normalizedMemory, sourceKey } from './memory-lifecycle.js';
-import { assert } from '../core/errors.js';
+import { assert } from '../foundation/errors.js';
 export interface GraphEvidence {
   type: 'memory' | 'document' | 'event';
   id: string;
