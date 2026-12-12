@@ -296,8 +296,25 @@ export interface Attachment {
   text: string;
   createdAt: number;
 }
+export interface SkillSourceStatus {
+  id: string;
+  name: string;
+  importedVersion?: string;
+  localVersion?: string;
+  status: 'current' | 'changed' | 'unavailable' | 'invalid' | 'unverified';
+  digest?: string;
+}
 export interface Skill {
-  manifest?: { requires: string[]; tools: string[]; verification: string[]; hasHooks: boolean };
+  entryHash?: string;
+  entryBytes?: number;
+  manifest?: {
+    version?: string;
+    anyBins?: string[];
+    requires: string[];
+    tools: string[];
+    verification: string[];
+    hasHooks: boolean;
+  };
   categories?: Array<{ id: string; labelEn: string; labelZh: string }>;
   sourceGroup?: string;
   id: string;

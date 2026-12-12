@@ -63,7 +63,7 @@ test('draft recovery, idempotent retry and microphone teardown survive a convers
   }
   try {
     const page = await browser.newPage();
-    page.setDefaultTimeout(5000);
+    // Use Playwright's standard 30-second action timeout on cold hosted Edge instances.
     const posts: any[] = [];
     const dotPosts: any[] = [];
     let screenshots = 0;

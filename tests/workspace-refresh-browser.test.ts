@@ -1,10 +1,49 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
 import { createApp } from '../server/http/app.js';
+import { Skills } from '../server/services/skills.js';
+
+test(
+  'the local skills page compares entry versions and refreshes only the checked revision',
+  { skip: process.env.AMADEUS_TEST_REFRESH !== '1', timeout: 90000 },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'skill-ui-'));
+    const { app, store } = await createApp({
+      directory,
+      dist: resolve(process.env.AMADEUS_TEST_UI_DIST || 'dist'),
+    });
+    let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+    t.after(async () => {
+      await browser?.close();
+      await app.close();
+      await rm(directory, { recursive: true, force: true });
+    });
+    const source = join(directory, 'SKILL.md');
+    const md = '---\nname: local-demo\ndescription: Fixture\nversion: 1.0.1\n---\nExample';
+    await writeFile(source, md);
+    const library = new Skills(store);
+    await library.import(directory);
+    await writeFile(source, md.replace('1.0.1', '1.0.2'));
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    browser = await chromium.launch({
+      channel: process.platform === 'win32' ? 'msedge' : undefined,
+      headless: true,
+    });
+    const page = await browser.newPage();
+    await page.addInitScript(() => localStorage.setItem('agentdemo.language', 'en'));
+    await page.goto('http://127.0.0.1:' + (app.server.address() as { port: number }).port);
+    await page.getByRole('button', { name: 'Skills', exact: true }).first().click();
+    await page.getByRole('button', { name: 'Check local versions' }).click();
+    await page.getByText('1.0.1 → 1.0.2').waitFor();
+    await page.getByRole('button', { name: 'Reimport local-demo' }).click();
+    await page.getByText('1.0.2 → 1.0.2').waitFor();
+    assert.equal((await library.checkSources())[0].status, 'current');
+  },
+);
 
 test(
   'workspace stays idle on unchanged heartbeat; changes refresh the active library',

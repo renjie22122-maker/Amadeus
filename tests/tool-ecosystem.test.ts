@@ -300,6 +300,53 @@ test('reimporting a disabled skill preserves the user decision and declared meta
   assert.deepEqual(second.manifest?.requires, ['python']);
 });
 
+test('folder imports retain alternative runtimes, reject mixed revisions and preserve classification on refresh', async (t) => {
+  const f = fixture(t);
+  const entry = join(f.dir, 'SKILL.md');
+  const source =
+    '---\nname: sample\ndescription: sample\nmetadata:\n  version: 1.2.3\n  openclaw:\n    requires:\n      anyBins: [node, bun]\n---\nBody';
+  writeFileSync(entry, source);
+  const library = new Skills(f.store);
+  const [skill] = await library.import(f.dir);
+  assert.equal(skill.manifest?.version, '1.2.3');
+  assert.deepEqual(skill.manifest?.anyBins, ['node', 'bun']);
+  const categories = [{ id: 'a', labelEn: 'Example', labelZh: '示例' }];
+  f.store.put('skill', { ...skill, categories });
+  const read = () => f.registry.invoke('read_skill', { id: skill.id }, f.ctx);
+  await read();
+  writeFileSync(entry, source.replace('1.2.3', '1.2.4'));
+  await assert.rejects(read(), { code: 'SKILL_SOURCE_CHANGED' });
+  const [changed] = await library.checkSources();
+  assert.equal(changed.status, 'changed');
+  assert.equal(changed.localVersion, '1.2.4');
+  assert.equal(changed.importedVersion, '1.2.3');
+  assert.ok(!JSON.stringify(changed).includes(f.dir));
+  writeFileSync(entry, source.replace('1.2.3', '1.2.4').replace('Body', 'Edit'));
+  await assert.rejects(library.refreshSource(skill.id, changed.digest!), { code: 'SKILL_CHANGED' });
+  const [checked] = await library.checkSources();
+  await library.refreshSource(skill.id, checked.digest!);
+  assert.equal((await library.checkSources())[0].status, 'current');
+  const [updated] = await library.import(f.dir);
+  assert.equal(updated.id, skill.id);
+  assert.equal(updated.manifest?.version, '1.2.4');
+  assert.deepEqual(updated.categories, categories);
+  await read();
+  writeFileSync(entry, 'invalid');
+  assert.equal((await library.checkSources())[0].status, 'invalid');
+  rmSync(entry);
+  assert.equal((await library.checkSources())[0].status, 'unavailable');
+});
+test('invalid skill entry leaves the entire directory import unchanged', async (t) => {
+  const f = fixture(t);
+  for (const name of ['a', 'b']) mkdirSync(join(f.dir, name));
+  writeFileSync(
+    join(f.dir, 'a', 'SKILL.md'),
+    '---\nname: a\ndescription: Sample\nversion: 2\n---\nBody',
+  );
+  writeFileSync(join(f.dir, 'b', 'SKILL.md'), 'incomplete');
+  await assert.rejects(new Skills(f.store).import(f.dir), { code: 'SKILL_FORMAT' });
+  assert.equal(f.store.list('skill').length, 0);
+});
 test('MCP discovery requires approval before process startup and rechecks permissions', async (t) => {
   const f = fixture(t),
     executor = new ToolExecutor(f.store, f.registry, f.dir);

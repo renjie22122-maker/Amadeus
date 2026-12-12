@@ -4,6 +4,7 @@ import { DocumentBrowser } from '../components/DocumentBrowser';
 import { MemoryCreate } from '../components/MemoryCreate';
 import { MemoryList } from '../components/MemoryList';
 import { SkillPackagesPanel } from '../components/SkillPackagesPanel';
+import { SkillSourceChecks } from '../components/SkillSourceChecks';
 import { KnowledgeScopePicker } from '../components/KnowledgeScopePicker';
 import { libraryConversations } from '../library-scopes';
 import { MemoryDefaults } from '../components/MemoryDefaults';
@@ -15,6 +16,7 @@ import { Plus, Search, Upload } from 'lucide-react';
 import { useRef, useState, useEffect } from 'react';
 import { api } from '../api';
 export function Library({ page, state, selected, zh, t, refresh, notify }: any) {
+  const [imports, setImports] = useState(0);
   const selectable = libraryConversations(state.conversations, state.runs);
   const current = selectable.find((c: any) => c.id === selected);
   const [scope, setScope] = useState(
@@ -75,7 +77,12 @@ export function Library({ page, state, selected, zh, t, refresh, notify }: any) 
               onClick={() =>
                 go(async () => {
                   const added = await api('/skills/import', { path: name });
-                  notify('Imported ' + added.length + ' skills');
+                  setImports((count) => count + 1);
+                  notify(
+                    zh
+                      ? '已导入 ' + added.length + ' 个技能'
+                      : 'Imported ' + added.length + ' skills',
+                  );
                 })
               }
             >
@@ -83,6 +90,12 @@ export function Library({ page, state, selected, zh, t, refresh, notify }: any) 
               {t('import')}
             </button>
           </section>
+          <SkillSourceChecks
+            key={imports + '-' + state.skills.length}
+            zh={zh}
+            refresh={refresh}
+            notify={notify}
+          />
           <SkillPackagesPanel zh={zh} refresh={refresh} notify={notify} />
           <SkillClassificationPanel state={state} refresh={refresh} notify={notify} zh={zh} />
           <SkillPicker

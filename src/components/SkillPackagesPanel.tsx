@@ -84,9 +84,11 @@ export function SkillPackagesPanel({ zh, refresh, notify }: any) {
           <ul>
             {preview.skills.map((s: any) => (
               <li key={s.path}>
-                {s.name} ·{' '}
-                {s.manifest?.requires?.join(', ') ||
-                  (zh ? '无依赖声明' : 'No dependencies declared')}
+                {s.name}
+                {s.manifest?.version && ' · ' + s.manifest.version} ·{' '}
+                {[s.manifest?.requires?.join(', '), s.manifest?.anyBins?.join(' / ')]
+                  .filter(Boolean)
+                  .join(', ') || (zh ? '无依赖声明' : 'No dependencies declared')}
               </li>
             ))}
           </ul>

@@ -14,6 +14,7 @@ export function SkillPicker({
     description: string;
     enabled: boolean;
     sourceGroup?: string;
+    manifest?: { version?: string; anyBins?: string[] };
     categories?: Array<{ id: string; labelEn: string; labelZh: string }>;
   }>;
   selected: string[];
@@ -127,12 +128,18 @@ export function SkillPicker({
             )}
             <span title={s.description}>
               {s.name}
+              {s.manifest?.version && ' · ' + s.manifest.version}
               <small>
                 {classifySkill(s)
                   .map((id) => categoryLabels.get(id) || id)
                   .join(' · ')}
               </small>
               {onDelete && <small>{s.description}</small>}
+              {onDelete && s.manifest?.anyBins?.length ? (
+                <small>
+                  {zh ? '任选一种运行工具' : 'Any one runtime'} · {s.manifest.anyBins.join(' / ')}
+                </small>
+              ) : null}
             </span>
             {onDelete && (
               <button

@@ -92,7 +92,7 @@ test('skill discovery is paginated, prioritizes selection and never exposes priv
     assert.equal(first.nextOffset, 1);
     assert(!JSON.stringify(first).includes('private-secret-path'));
     assert.equal((await defs.get('read_skill').run({ id: 'a' }, ctx)).content, 'instructions a');
-    assert.throws(() => defs.get('read_skill').run({ id: 'off' }, ctx), /disabled/);
+    await assert.rejects(defs.get('read_skill').run({ id: 'off' }, ctx), /disabled/);
     assert.equal(defs.get('materialize_skill_file').effect, 'write');
   } finally {
     store.close();

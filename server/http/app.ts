@@ -640,6 +640,11 @@ export async function createApp(options: { directory: string; dist?: string; run
     const { path } = z.object({ path: z.string().min(1) }).parse(req.body);
     return skills.import(path);
   });
+  app.post('/api/skills/check-sources', async () => skills.checkSources());
+  app.post<{ Params: { id: string } }>('/api/skills/:id/refresh-source', async (req) => {
+    const { digest } = z.object({ digest: z.string().regex(/^[0-9a-f]{64}$/) }).parse(req.body);
+    return skills.refreshSource(req.params.id, digest);
+  });
   app.delete<{ Params: { id: string } }>('/api/skills/:id', async (req) => {
     store.remove('skill', req.params.id);
     return { ok: true };

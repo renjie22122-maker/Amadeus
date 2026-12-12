@@ -11,10 +11,13 @@ const files = (directory, suffix) =>
 // Concurrency inside Runtime is still tested, including independent conversations.
 const runtime = 'tests/runtime.test.ts';
 const credentials = 'tests/credential-storage.test.ts';
+// Foreground and focus-sensitive browser fixtures need exclusive access on Windows.
+const composer = 'tests/composer-lifecycle.test.ts';
 const suites = [
   ['desktop lifecycle', ['--test', ...files('desktop', '.test.mjs')]],
   ['OS credential protection', ['--import', 'tsx', '--test', credentials]],
   ['runtime', ['--import', 'tsx', '--test', '--test-concurrency=1', runtime]],
+  ['composer and desktop Dot', ['--import', 'tsx', '--test', composer]],
   [
     'other tests',
     [
@@ -22,7 +25,9 @@ const suites = [
       'tsx',
       '--test',
       '--test-concurrency=2',
-      ...files('tests', '.test.ts').filter((file) => file !== runtime && file !== credentials),
+      ...files('tests', '.test.ts').filter(
+        (file) => ![runtime, credentials, composer].includes(file),
+      ),
     ],
   ],
   // PowerShell cold starts must not compete across test files on hosted Windows runners.

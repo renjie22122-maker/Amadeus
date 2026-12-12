@@ -6,6 +6,8 @@ Entries below describe repository changes, not a semantic-version release series
 
 ## 2026-12-12 — Task execution, editing and recovery
 
+- In Skills, use **Check local versions** to compare imported folders with each local `SKILL.md`. The list shows version changes, changed content, invalid entries and missing files. Reimport older entries to register checksums. Reimport verifies the checked revision and keeps the prior enabled state and categories. Supporting files are read on demand. Managed packages use the existing version selector.
+
 - The main window and desktop Dot send explicit attachment selections and reuse request IDs after uncertain delivery. Recovery, internal collaboration and scheduled triggers carry separate origins. Forks copy accepted text history. Reattach any required files in the new conversation.
 - Execution and permissions now includes shared task tree limits for requests, tokens, estimated cost and elapsed time, plus per-endpoint concurrency. Zero disables a limit. Actual usage may exceed reservations. See the [runtime report](docs/RUNTIME-REPORT.md).
 - File verification records evidence per task. Conversation deletion commits logical changes before removing files and retries incomplete cleanup at startup. Update the Android companion and its service together to reconcile paired delivery receipts.
