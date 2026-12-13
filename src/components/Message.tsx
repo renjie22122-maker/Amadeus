@@ -1,12 +1,11 @@
 import { canRememberApproval, rememberedApprovalScope } from '../../shared/approval-grants.js';
 import { ReadAloud } from './ReadAloud';
 import { AttachmentPreview } from './AttachmentPreview';
+import { CopyButton } from './CopyButton';
 import { approvalPresentation } from '../../shared/approval-presentation';
 import {
   AlertCircle,
-  Check,
   ChevronDown,
-  Copy,
   GitBranch,
   Sparkles,
   Terminal,
@@ -34,7 +33,6 @@ export function Message({
   completed: boolean;
   notify: (s: string) => void;
 }) {
-  const [copied, setCopied] = useState(false);
   const user = event.type === 'user.message';
   const scheduled = event.data.scheduledTrigger;
   return (
@@ -68,16 +66,7 @@ export function Message({
           </span>
         )}
         <div className="message-actions">
-          <button
-            title={t('copy')}
-            onClick={async () => {
-              await navigator.clipboard.writeText(event.data.text);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
-            }}
-          >
-            {copied ? <Check size={14} /> : <Copy size={14} />}
-          </button>
+          <CopyButton label={t('copy')} text={event.data.text || ''} zh={zh} />
           {!user && (
             <>
               {completed && event.data.final === true && !event.data.incomplete && (

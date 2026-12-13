@@ -3,7 +3,8 @@ import { diagramError } from '../diagram-source';
 import { previewHeight } from '../preview-height';
 import { chartDocument } from '../chart-spec';
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Eye, Code2, RotateCcw, Copy, Check, ShieldCheck, ArrowDownToLine, X } from 'lucide-react';
+import { Eye, Code2, RotateCcw, ShieldCheck, ArrowDownToLine, X } from 'lucide-react';
+import { CopyButton } from './CopyButton';
 import { previewDocument } from '../markdown-rich';
 import { PreviewContext } from '../preview-context';
 import { parsePreviewResult, type PreviewResult } from '../preview-results';
@@ -30,7 +31,6 @@ export function CodePreview({
   const [zoom, setZoom] = useState(100);
   const [direction, setDirection] = useState('auto');
   const [spacing, setSpacing] = useState(50);
-  const [copied, setCopied] = useState(false);
   const [results, setResults] = useState<(PreviewResult & { id: string; added: boolean })[]>([]);
   const [active, setActive] = useState(0);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -275,23 +275,13 @@ export function CodePreview({
             <option value="440">{label('Standard', '标准')}</option>
             <option value="640">{label('Tall', '宽敞')}</option>
           </select>
-          <button
-            type="button"
+          <CopyButton
             className="preview-icon"
-            title={label('Copy code', '复制代码')}
-            aria-label={label('Copy code', '复制代码')}
-            onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(source);
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1500);
-              } catch {
-                setCopied(false);
-              }
-            }}
-          >
-            {copied ? <Check size={15} /> : <Copy size={15} />}
-          </button>
+            label={label('Copy code', '复制代码')}
+            text={source}
+            zh={zh}
+            size={15}
+          />
           <button
             type="button"
             className="preview-icon"

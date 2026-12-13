@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { attachmentAction } from '../attachment-action';
 import { Download, FileText } from 'lucide-react';
+import { useCopyText } from './CopyButton';
 export function AttachmentPreview({
   attachment: a,
   compact = false,
@@ -58,14 +59,10 @@ export function AttachmentPreview({
       setNotice(e instanceof Error ? e.message : '无法打开附件');
     }
   };
+  const { copy: copyText, fallback } = useCopyText();
   const copy = async (text: string) => {
     setMenu(null);
-    try {
-      await navigator.clipboard.writeText(text);
-      setNotice('已复制 / Copied');
-    } catch {
-      setNotice('无法访问剪贴板 / Clipboard unavailable');
-    }
+    if (await copyText(text)) setNotice('已复制 / Copied');
   };
   return (
     <div
@@ -134,6 +131,7 @@ export function AttachmentPreview({
           </div>,
           document.body,
         )}
+      {fallback}
       {notice && <small role="alert">{notice}</small>}
       {!compact &&
         (attachmentKind(a) === 'video' ? (

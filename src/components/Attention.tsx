@@ -8,6 +8,7 @@ export function Attention({
   onSelect: (conversation: string, input: string) => void;
   zh?: boolean;
 }) {
+  const label = (cn: string, en: string) => (zh ? cn : en);
   const seen = useRef(
       new Set<string>(
         (() => {
@@ -19,7 +20,13 @@ export function Attention({
         })(),
       ),
     ),
-    [permission, setPermission] = useState('');
+    [permission, setPermission] = useState(''),
+    [enabled, setEnabled] = useState(
+      () =>
+        'Notification' in window &&
+        Notification.permission === 'granted' &&
+        localStorage.getItem('agentdemo.notifications') === 'yes',
+    );
   useEffect(() => {
     for (const q of items) {
       if (seen.current.has(q.id)) continue;
@@ -82,23 +89,43 @@ export function Attention({
                 return;
               }
               try {
-                const p = await Notification.requestPermission();
-                localStorage.setItem('agentdemo.notifications', p === 'granted' ? 'yes' : 'no');
-                setPermission(
-                  p === 'granted'
-                    ? zh
-                      ? '系统通知已开启'
-                      : 'System notifications enabled'
-                    : zh
-                      ? '未授权，请在浏览器设置中开启'
-                      : 'Not permitted; change browser notification settings',
-                );
+                if (enabled) {
+                  localStorage.setItem('agentdemo.notifications', 'no');
+                  setEnabled(false);
+                  setPermission(zh ? '系统通知已关闭' : 'System notifications disabled');
+                  return;
+                }
+                const allowed = (await Notification.requestPermission()) === 'granted';
+                localStorage.setItem('agentdemo.notifications', allowed ? 'yes' : 'no');
+                setEnabled(allowed);
+                const desktop = 'amadeusDesktop' in window;
+                if (allowed) {
+                  setPermission(
+                    desktop
+                      ? label('本次运行已开启系统通知', 'Notifications enabled for this session')
+                      : label('系统通知已开启', 'System notifications enabled'),
+                  );
+                } else {
+                  setPermission(
+                    desktop
+                      ? label(
+                          '未授权，仍可在“待处理”中查看提醒',
+                          'Not allowed. Check Needs attention for requests.',
+                        )
+                      : label(
+                          '未授权，请在浏览器设置中开启',
+                          'Check your browser notification settings.',
+                        ),
+                  );
+                }
               } catch {
                 setPermission(zh ? '通知不可用' : 'Notifications unavailable');
               }
             }}
           >
-            {zh ? '启用系统通知' : 'Enable desktop notifications'}
+            {enabled
+              ? label('关闭系统通知', 'Disable desktop notifications')
+              : label('启用系统通知', 'Enable desktop notifications')}
           </button>
           <small role="status">{permission}</small>
         </div>

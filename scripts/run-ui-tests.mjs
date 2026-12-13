@@ -11,6 +11,7 @@ const result = spawnSync(
     'tests/composer-lifecycle.test.ts',
     'tests/composer-height.test.ts',
     'tests/diagram-preview.test.ts',
+    'tests/clipboard-browser.test.ts',
     'tests/model-control.test.ts',
     'tests/knowledge-ui-polling.test.ts',
     'tests/conversation-workbench-browser.test.ts',

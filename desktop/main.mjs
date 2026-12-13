@@ -360,10 +360,52 @@ else {
         if (!backend.url || new URL(url).origin !== backend.url) event.preventDefault();
       });
       const session = window.webContents.session;
-      session.setPermissionCheckHandler(
-        (_contents, permission, origin) => origin === backend.url && permission === 'media',
-      );
+      // Only the app shell needs to copy or notify. Same-origin previews and
+      // attachments must not inherit these permissions from the shared session.
+      function appPage(contents, details) {
+        if (
+          !backend.url ||
+          window.isDestroyed() ||
+          contents !== window.webContents ||
+          !details.isMainFrame ||
+          !details.requestingUrl
+        )
+          return false;
+        const url = URL.parse(details.requestingUrl);
+        return url?.origin === backend.url && url.pathname === '/';
+      }
+      let notificationsAllowed = false;
+      session.setPermissionCheckHandler((contents, permission, origin, details) => {
+        if (permission === 'media') return origin === backend.url;
+        if (permission !== 'clipboard-sanitized-write' && permission !== 'notifications')
+          return false;
+        return (
+          appPage(contents, details) &&
+          URL.parse(origin)?.origin === backend.url &&
+          (permission === 'clipboard-sanitized-write' || notificationsAllowed)
+        );
+      });
       session.setPermissionRequestHandler(async (contents, permission, callback, details) => {
+        if (permission === 'clipboard-sanitized-write') {
+          callback(appPage(contents, details));
+          return;
+        }
+        if (permission === 'notifications') {
+          if (!appPage(contents, details)) return callback(false);
+          if (!notificationsAllowed) {
+            const answer = await dialog
+              .showMessageBox(window, {
+                message: '本次运行期间，允许 Amadeus 发送待处理任务通知？',
+                buttons: ['拒绝', '允许'],
+                defaultId: 0,
+                cancelId: 0,
+              })
+              .catch(() => null);
+            notificationsAllowed = answer?.response === 1;
+          }
+          callback(notificationsAllowed);
+          return;
+        }
         if (
           (contents !== window.webContents &&
             (!dot || dot.isDestroyed() || contents !== dot.webContents)) ||

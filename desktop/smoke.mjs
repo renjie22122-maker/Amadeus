@@ -98,9 +98,12 @@ try {
     id: 'chat',
     title: 'Desktop task fixture',
     permission: 'ask',
+    archived: false,
     createdAt: Date.now(),
   });
   store.put('run', run);
+  const code = 'const message = "中文";\n';
+  store.event('chat', 'run', 'assistant.message', { text: '```js\n' + code + '```', final: true });
   const effectId = store.beginEffect('run', 'mcp_background', { jobId: 'job' });
   store.put('mcp-job', {
     id: 'job',
@@ -136,6 +139,8 @@ try {
     AGENTDEMO_DATA_DIR: data,
   };
   delete env.ELECTRON_RUN_AS_NODE;
+  delete env.AMADEUS_BACKEND_URL;
+  delete env.AMADEUS_SHOW_DOT;
   if (packaged) delete env.AMADEUS_NODE_BINARY;
   enter('launch');
   desktop = await electron.launch({ executablePath, args, env, timeout: 90000 });
@@ -144,6 +149,73 @@ try {
   await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 90000 });
   await page.waitForLoadState('domcontentloaded');
   await page.locator('.desktop-titlebar').waitFor();
+  enter('clipboard and notification permissions');
+  // Check the actual Electron session without replacing the user's clipboard.
+  assert.deepEqual(
+    await page.evaluate(async () => {
+      const status = async (nav, name) => (await nav.permissions.query({ name })).state;
+      const frame = document.createElement('iframe');
+      document.body.append(frame);
+      try {
+        return await Promise.all([
+          status(navigator, 'clipboard-write'),
+          status(navigator, 'clipboard-read'),
+          status(frame.contentWindow.navigator, 'clipboard-write'),
+          status(navigator, 'notifications'),
+        ]);
+      } finally {
+        frame.remove();
+      }
+    }),
+    ['granted', 'denied', 'denied', 'denied'],
+  );
+  await desktop.evaluate(({ dialog }) => {
+    const original = dialog.showMessageBox;
+    let requests = 0;
+    dialog.showMessageBox = async () => {
+      if (++requests === 1) return { response: 0 };
+      dialog.showMessageBox = original;
+      return { response: 1 };
+    };
+  });
+  const attention = page.locator('.attention-bar');
+  await attention.locator('summary').click();
+  const enable = attention.getByRole('button', {
+    name: /启用系统通知|Enable desktop notifications/,
+  });
+  await enable.click();
+  await attention
+    .getByRole('status')
+    .filter({ hasText: /未授权|Not allowed/ })
+    .waitFor();
+  assert.equal(await page.evaluate(() => Notification.permission), 'denied');
+  await enable.click();
+  await attention
+    .getByRole('button', { name: /关闭系统通知|Disable desktop notifications/ })
+    .click();
+  assert.equal(await page.evaluate(() => localStorage.getItem('agentdemo.notifications')), 'no');
+  await attention.locator('summary').click();
+  enter('copy highlighted code and whole conversation');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, 'writeText', {
+      configurable: true,
+      value: async (text) => {
+        window.copiedText = text;
+      },
+    });
+  });
+  const chat = page.locator('[data-conversation-id="chat"]');
+  await chat.locator('.chat-select').click();
+  await page.locator('.code-bar button').click();
+  assert.equal(await page.evaluate(() => window.copiedText), code);
+  await chat.locator('.chat-more').click();
+  await page.getByRole('button', { name: /复制整个对话|Copy entire conversation/ }).click();
+  await page.waitForFunction(() => window.copiedText?.startsWith('# Desktop task fixture'));
+  assert.ok((await page.evaluate(() => window.copiedText)).includes(code));
+  await page.evaluate(() => {
+    delete navigator.clipboard.writeText;
+    delete window.copiedText;
+  });
   await desktop.evaluate(({ Menu }) =>
     Menu.getApplicationMenu()
       .items.flatMap((item) => item.submenu?.items || [])

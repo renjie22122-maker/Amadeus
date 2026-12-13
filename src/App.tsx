@@ -2,6 +2,7 @@ import { useConversationDetail } from './hooks/useConversationDetail';
 import { useLiveEvents } from './hooks/useLiveEvents';
 import { useToast } from './hooks/useToast';
 import { Modal } from './components/Modal';
+import { useCopyText } from './components/CopyButton';
 import { RunReceipt } from './components/RunReceipt';
 const WorkspacePage = lazy(() =>
   import('./pages/Workspace').then((m) => ({ default: m.WorkspacePage })),
@@ -87,7 +88,10 @@ export function App() {
   const [deleteTitle, setDeleteTitle] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [copying, setCopying] = useState<string | null>(null);
-  const [copyFallback, setCopyFallback] = useState<string | null>(null);
+  const { copy, fallback: copyFallback } = useCopyText(
+    language === 'zh',
+    language === 'zh' ? '完整对话' : 'Entire conversation',
+  );
   const [inspector, setInspector] = useState(false),
     [inspectorTab, setInspectorTab] = useState<'settings' | 'context' | 'files'>('settings'),
     [query, setQuery] = useState(''),
@@ -285,11 +289,8 @@ export function App() {
         state?.settings.agentName || 'Amadeus',
         language === 'zh',
       );
-      try {
-        await navigator.clipboard.writeText(text);
+      if (await copy(text)) {
         notify(language === 'zh' ? '已复制整个对话' : 'Entire conversation copied');
-      } catch {
-        setCopyFallback(text);
       }
       setMenu(null);
     } catch (e) {
@@ -1569,31 +1570,7 @@ export function App() {
           }}
         />
       )}
-      {copyFallback !== null && (
-        <Modal
-          label={language === 'zh' ? '手动复制对话' : 'Copy conversation manually'}
-          onDismiss={() => setCopyFallback(null)}
-        >
-          <h2>{language === 'zh' ? '浏览器未允许写入剪贴板' : 'Clipboard access unavailable'}</h2>
-          <p>
-            {language === 'zh'
-              ? '内容已选中，按 Ctrl+C 复制完整对话。'
-              : 'Text selected. Press Ctrl+C to copy the entire conversation.'}
-          </p>
-          <textarea
-            aria-label={language === 'zh' ? '完整对话' : 'Entire conversation'}
-            readOnly
-            value={copyFallback}
-            rows={12}
-            autoFocus
-            onFocus={(e) => e.currentTarget.select()}
-            style={{ width: '100%' }}
-          />
-          <button onClick={() => setCopyFallback(null)}>
-            {language === 'zh' ? '关闭' : 'Close'}
-          </button>
-        </Modal>
-      )}
+      {copyFallback}
       {toast && (
         <div
           className="toast"

@@ -7,7 +7,7 @@ import rehypeKatex from 'rehype-katex';
 import rehypeHighlight from 'rehype-highlight';
 import 'katex/dist/katex.min.css';
 import 'highlight.js/styles/github-dark.css';
-import { Check, Copy } from 'lucide-react';
+import { CopyButton } from './CopyButton';
 import React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -21,28 +21,20 @@ function Code({ children }: any) {
   const visual = /language-(html|html-preview|svg|mermaid|chart)(?:\s|$)/.test(
     children?.props?.className || '',
   );
-  const [copied, setCopied] = React.useState(false);
   return (
     <div className="code-block">
       {!visual && (
         <div className="code-bar">
           <span>{children?.props?.className?.match(/language-([^\s]+)/)?.[1] || 'code'}</span>
-          <button
-            aria-label="Copy code"
-            onClick={async () => {
-              await navigator.clipboard.writeText(plain(children));
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
-            }}
-          >
-            {copied ? <Check size={14} /> : <Copy size={14} />}{' '}
-            {copied ? (interaction.zh ? '已复制' : 'Copied') : interaction.zh ? '复制' : 'Copy'}
-          </button>
+          <CopyButton
+            label={interaction.zh ? '复制代码' : 'Copy code'}
+            text={() => plain(children)}
+            zh={interaction.zh}
+            showText
+          />
         </div>
       )}
-      {/language-(html|html-preview|svg|mermaid|chart)(?:\s|$)/.test(
-        children?.props?.className || '',
-      ) ? (
+      {visual ? (
         <CodePreview
           source={plain(children)}
           code={children}
