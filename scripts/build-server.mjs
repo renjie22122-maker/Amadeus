@@ -4,9 +4,14 @@ import { resolve, join, extname, dirname, basename } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
 const verify = process.argv.slice(2).includes('--verify');
 // A verification build has its own output tree and cannot replace the running service.
-const output = verify ? await mkdtemp(join(root, '.tmp-build-verify-')) : join(root, 'build');
+const stage = process.argv[2] === '--stage' ? process.argv[3] : undefined;
+if (stage !== undefined && !/^\.tmp-amadeus-[a-zA-Z0-9]{6}$/.test(stage))
+  throw Error('Invalid staging directory');
+const output = verify
+  ? await mkdtemp(join(root, '.tmp-build-verify-'))
+  : join(root, stage || '', 'build');
 try {
-  if (!verify) await rm(output, { recursive: true, force: true });
+  if (!verify && !stage) await rm(output, { recursive: true, force: true });
   const result = spawnSync(
     process.execPath,
     [

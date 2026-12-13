@@ -2,6 +2,9 @@ import { build, Platform, Arch } from 'electron-builder';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import sharp from 'sharp';
+import { existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 
 const root = resolve(import.meta.dirname, '..');
 if (process.platform !== 'win32' || process.arch !== 'x64')
@@ -11,7 +14,30 @@ const runtime = join(root, '.desktop-runtime');
 await mkdir(runtime, { recursive: true });
 // Preserve the standalone Node ABI used to install native backend dependencies.
 await copyFile(process.execPath, join(runtime, 'node.exe'));
-await copyFile(join(dirname(process.execPath), 'LICENSE'), join(runtime, 'NODE-LICENSE.txt'));
+const notice = join(runtime, 'NODE-LICENSE.txt');
+const local = ['LICENSE', 'LICENSE.txt', 'LICENSE.md']
+  .map((name) => join(dirname(process.execPath), name))
+  .concat(join(runtime, 'node-' + process.version + '-LICENSE'))
+  .find((path) => existsSync(path));
+if (local) await copyFile(local, notice);
+else {
+  // The Windows MSI omits the separate file. Retrieve only the pinned Node release notice.
+  const license = execFileSync(
+    'curl.exe',
+    [
+      '--fail',
+      '--silent',
+      '--show-error',
+      '--max-time',
+      '120',
+      'https://raw.githubusercontent.com/nodejs/node/' + process.version + '/LICENSE',
+    ],
+    { windowsHide: true },
+  );
+  if (!license.includes('Node.js') || !license.includes('Permission is hereby granted'))
+    throw Error('Invalid Node license');
+  await writeFile(notice, license);
+}
 await writeFile(
   join(runtime, 'version.json'),
   JSON.stringify({ node: process.version, arch: process.arch }),
@@ -36,6 +62,7 @@ await build({
     appId: 'io.amadeus.desktop',
     productName: 'Amadeus',
     electronVersion: manifest.devDependencies.electron,
+    electronDist: dirname(createRequire(import.meta.url)('electron')),
     directories: { output: 'release', buildResources: '.desktop-runtime' },
     extraMetadata: { main: 'desktop/main.mjs', author: 'Amadeus contributors' },
     asar: false,

@@ -10,6 +10,10 @@
 
 ## 快速开始
 
+**Windows 桌面版** 日常使用桌面快捷方式或 `Start-Amadeus-Desktop.cmd`，复用 8810 服务和原有工作区，不自动安装依赖或编译。首次使用源码版或拉取更新后，请先结束任务、退出桌面端并停止共享服务，再运行 `Update-Amadeus-Desktop.cmd`。它会备份同名快捷方式，安装原生启动器并执行维护。失败时可查看日志、重试或选择修复。维护在临时目录构建并验证前后端，切换失败会尝试恢复两个目录。依赖安装仍会修改 node_modules。
+
+独立安装包通过 `pnpm package:desktop` 生成在 `release` 下，使用独立的应用数据目录。需要原有源码版会话时请使用上述快捷方式。
+
 安装**包含 npm 的 Node.js 24+**，下载并完整解压仓库。
 
 **Windows：**双击 **First-Start-Amadeus.cmd**，自动安装锁定依赖、检查／构建、启动守护进程并打开 http://127.0.0.1:8810。以后使用 **Start-Amadeus.cmd**，无需全局安装 pnpm 或 Corepack。原生模块构建失败时可能需要 Python 和 Visual Studio C++ Build Tools；安装依赖需要联网。

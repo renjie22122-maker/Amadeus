@@ -1,4 +1,4 @@
-param([switch]$NoBrowser)
+param([switch]$NoBrowser, [switch]$PreparedOnly)
 $ErrorActionPreference = 'Stop'
 $taskRoot = $PSScriptRoot
 $taskUrl = 'http://127.0.0.1:8810'
@@ -23,7 +23,7 @@ if (-not $taskReady -and (Test-AmadeusSupervisor $taskData)) {
 }
 if ($taskReady) {
         Write-Progress -Id 81 -Activity 'Opening Amadeus' -Completed
-        if (-not (Test-AgentDemoStamp (Join-Path $taskRoot 'dist/.agentdemo-build') (Get-AgentDemoFingerprint $taskRoot))) {
+        if (-not $PreparedOnly -and -not (Test-AgentDemoStamp (Join-Path $taskRoot 'dist/.agentdemo-build') (Get-AgentDemoFingerprint $taskRoot))) {
             Write-Warning 'Local files have changed since the last build. Stop the running service when your tasks are finished, then run this launcher again to apply updates. Opening the existing service does not reload it.'
         }
         if (-not $NoBrowser) { Start-Process $taskUrl }
@@ -32,6 +32,11 @@ if ($taskReady) {
 }
 $taskNode = Get-AgentDemoNode
 $env:PATH = (Split-Path $taskNode) + ';' + $env:PATH
+if ($PreparedOnly) {
+    foreach ($file in @('build/server/main.js','dist/index.html','node_modules/fastify/package.json')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $taskRoot $file))) { throw "Missing $file. Use Repair or First-Start-Amadeus.cmd." }
+    }
+} else {
 if (-not (Test-Path -LiteralPath (Join-Path $taskRoot 'node_modules/tsx')) -or
     -not (Test-AgentDemoStamp (Join-Path $taskRoot 'node_modules/.agentdemo-dependencies') (Get-AgentDemoFingerprint $taskRoot -DependenciesOnly))) {
     Write-Host 'First launch or dependency update detected. Preparing dependencies and frontend...'
@@ -44,14 +49,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $taskRoot 'build/server/main.js')) -
     Write-Progress -Id 81 -Activity 'Opening Amadeus' -Status 'Building application' -PercentComplete -1
     Push-Location $taskRoot
     try {
-        & $taskNode node_modules/typescript/bin/tsc --noEmit
-        if ($LASTEXITCODE -ne 0) { throw 'TypeScript check failed.' }
-        & $taskNode scripts/build-server.mjs
-        if ($LASTEXITCODE -ne 0) { throw 'Server build failed; service was not started.' }
-        & $taskNode node_modules/vite/bin/vite.js build
-        if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed.' }
-        Set-Content -LiteralPath (Join-Path $taskRoot 'dist/.agentdemo-build') -Value (Get-AgentDemoFingerprint $taskRoot)
+        & $taskNode desktop/rebuild.mjs (Get-AgentDemoFingerprint $taskRoot)
+        if ($LASTEXITCODE -ne 0) { throw 'Update failed. Check the build log.' }
     } finally { Pop-Location }
+}
 }
 $taskData = if ($env:AGENTDEMO_DATA_DIR) { $env:AGENTDEMO_DATA_DIR } else { Join-Path $taskRoot '.data' }
 $taskLogs = Join-Path $taskData 'logs'
@@ -66,7 +67,7 @@ while ($taskWait.Elapsed.TotalSeconds -lt 90) {
     Start-Sleep -Milliseconds 250
     try {
         $taskHealth = Invoke-RestMethod "$taskUrl/api/health" -TimeoutSec 1
-        if ($taskHealth.application -in @('Amadeus', 'AgentDemo')) { $taskReady = $true; break }
+        if ($taskHealth.application -in @('Amadeus', 'AgentDemo') -and $taskHealth.ready -eq $true) { $taskReady = $true; break }
     } catch {}
     if ($taskSupervisor.HasExited) {
         if (Test-AmadeusSupervisor $taskData) {

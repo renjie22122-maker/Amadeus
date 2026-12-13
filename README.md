@@ -10,6 +10,10 @@ Named after Amadeus from _Steins;Gate_. Formerly AgentDemo. Built with TypeScrip
 
 ## Quick start
 
+**Windows desktop** Use the shortcut or `Start-Amadeus-Desktop.cmd` for everyday launches. It reuses the service on port 8810 without installing or compiling. For initial setup or after updating sources, finish tasks, quit the desktop app and stop the shared service before running `Update-Amadeus-Desktop.cmd`. It backs up the old shortcut, installs the native launcher and opens maintenance. Retry, repair and logs are available on failure. Maintenance builds and verifies both outputs in staging and attempts rollback if switching fails. Dependency installation still updates node_modules.
+
+Run `pnpm package:desktop` to create a standalone installer under `release`. It uses separate app data. Use the source launcher for existing workspace conversations.
+
 Install **Node.js 24+ including npm**, then download and fully extract this repository.
 
 **Windows:** double-click **First-Start-Amadeus.cmd**. It installs locked dependencies, checks/builds the app, starts the supervisor and opens http://127.0.0.1:8810. Later use **Start-Amadeus.cmd**. No global pnpm or Corepack installation is needed for these launchers. Native-module build failures may require Python and Visual Studio C++ Build Tools; installation needs internet access.

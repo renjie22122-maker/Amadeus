@@ -68,15 +68,16 @@ function Get-AmadeusPackageManager([string]$Node) {
             }
         } catch { }
     }
-    $taskNpm = Get-Command npm.cmd -ErrorAction SilentlyContinue
-    if ($taskNpm) {
-        return @{ File = $taskNpm.Source; Arguments = @('exec', '--yes', '--package=pnpm@11.19.0', '--', 'pnpm', 'install', '--frozen-lockfile') }
-    }
+    # Windows PowerShell can fail to run npm.cmd under a hidden transcript.
     foreach ($taskBase in $taskRoots) {
         $taskCli = Join-Path $taskBase 'node_modules/npm/bin/npm-cli.js'
         if (Test-Path -LiteralPath $taskCli) {
             return @{ File = $Node; Arguments = @($taskCli, 'exec', '--yes', '--package=pnpm@11.19.0', '--', 'pnpm', 'install', '--frozen-lockfile') }
         }
+    }
+    $taskNpm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if ($taskNpm) {
+        return @{ File = $taskNpm.Source; Arguments = @('exec', '--yes', '--package=pnpm@11.19.0', '--', 'pnpm', 'install', '--frozen-lockfile') }
     }
     throw "Node found at $Node, but npm or pnpm 11.19.0 was not found in PATH or beside this runtime. Install the official Node.js 24+ distribution including npm, then reopen First Start."
 }

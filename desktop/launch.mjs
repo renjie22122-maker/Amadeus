@@ -23,16 +23,22 @@ if (!env.AMADEUS_BACKEND_URL && env.AMADEUS_DESKTOP_STANDALONE !== '1') {
 }
 delete env.ELECTRON_RUN_AS_NODE;
 delete env.NODE_OPTIONS;
+const detach = process.argv.includes('--detach');
 const child = spawn(electron, [join(root, 'desktop/main.mjs')], {
   cwd: root,
   env,
-  stdio: 'inherit',
+  stdio: detach ? 'ignore' : 'inherit',
+  detached: detach,
   windowsHide: true,
 });
 child.on('error', (error) => {
   console.error(error.message);
   process.exitCode = 1;
 });
+if (detach) {
+  const timer = setTimeout(() => child.unref(), 1500);
+  child.once('exit', () => clearTimeout(timer));
+}
 child.on('exit', (code) => {
   process.exitCode = code ?? 1;
 });

@@ -7,7 +7,11 @@ $log=Join-Path $logs ('launcher-'+$Mode+'-'+(Get-Date -Format 'yyyyMMdd-HHmmss-f
 try {
     Start-Transcript -Path $log | Out-Null
     if ($Mode -eq 'main') { & (Join-Path $root 'Start-Amadeus.ps1') }
-    elseif ($Mode -eq 'desktop') { & (Join-Path $root 'Start-Amadeus-Desktop.ps1') }
+    elseif ($Mode -eq 'desktop') {
+        $launcher = Join-Path $root '.desktop-runtime/AmadeusLauncher.exe'
+        if (-not (Test-Path -LiteralPath $launcher)) { & (Join-Path $root 'desktop/Install-Launcher.ps1') }
+        Start-Process -FilePath $launcher -WorkingDirectory $root
+    }
     else {
         if (-not $Config) { $Config=Join-Path $root '.data/bot/config.json' }
         & (Join-Path $PSScriptRoot 'bot/Open-Bot.ps1') -Config $Config -Mode $Mode
