@@ -2,7 +2,7 @@ import { canRememberApproval, rememberedApprovalScope } from '../../shared/appro
 import { ReadAloud } from './ReadAloud';
 import { AttachmentPreview } from './AttachmentPreview';
 import { CopyButton } from './CopyButton';
-import { approvalPresentation } from '../../shared/approval-presentation';
+import { approvalPresentation, reviewSourceStatus } from '../../shared/approval-presentation';
 import {
   AlertCircle,
   ChevronDown,
@@ -143,6 +143,25 @@ export function ModelRetryNotice({ event, zh }: { event?: AgentEvent; zh: boolea
     </div>
   );
 }
+function backgroundLabel(data: AgentEvent['data'], zh: boolean) {
+  const parts = [zh ? '后台命令' : 'Background command'];
+  if (data.notStarted && data.errorCode === 'REVIEW_NEEDS_EVIDENCE')
+    parts.push(zh ? '未执行，需补充审核依据' : 'Not started, additional evidence needed');
+  else if (data.notStarted && data.errorCode === 'REVIEW_SOURCE_CHANGED')
+    parts.push(zh ? '未执行，审核期间文件已变化' : 'Not started, source changed during review');
+  else if (data.notStarted && data.errorCode === 'REVIEW_DEFERRED')
+    parts.push(zh ? '未执行，已暂缓待你核对' : 'Not started, deferred for your review');
+  else if (data.notStarted) parts.push(zh ? '未执行' : 'Not started', data.errorCode);
+  else parts.push(data.status);
+  parts.push(data.jobId || data.id);
+  if (
+    !data.notStarted ||
+    !['REVIEW_NEEDS_EVIDENCE', 'REVIEW_SOURCE_CHANGED', 'REVIEW_DEFERRED'].includes(data.errorCode)
+  )
+    parts.push((data.stdout || data.error || '').slice(-160));
+  return parts.filter(Boolean).join(' · ');
+}
+
 export function Activity({
   events,
   zh,
@@ -184,13 +203,7 @@ export function Activity({
                   stop: '重复循环已停止',
                 } as Record<string, string>))[e.data.action as string] || e.data.action)
           : e.type === 'command.background'
-            ? (!zh ? 'Background command' : '后台命令') +
-              ' · ' +
-              e.data.status +
-              ' · ' +
-              e.data.id +
-              ' · ' +
-              (e.data.stdout || e.data.error || '').slice(-160)
+            ? backgroundLabel(e.data, zh)
             : e.type === 'command.yielded'
               ? !zh
                 ? 'Command continues in background; independent work can proceed'
@@ -262,27 +275,32 @@ export function Activity({
                       ? 'Thinking · ' + e.data.model
                       : e.type === 'tool.started'
                         ? e.data.name + ' · ' + JSON.stringify(e.data.arguments)
-                        : e.type === 'tool.completed'
-                          ? (e.data.outcome?.code === 'RECOVERY_READ_ONLY' ||
-                            (e.data.outcome?.code === 'TOOL_DENIED' &&
-                              String(e.data.output).includes('did not execute: recovery-read-only'))
-                              ? !zh
-                                ? 'Deferred during read-only recovery · '
-                                : '只读恢复期间暂缓 · '
-                              : e.data.outcome?.status === 'denied' ||
-                                  ['TOOL_DENIED', 'POLICY_DENIED'].includes(e.data.outcome?.code)
+                        : e.type === 'tool.completed' && e.data.outcome?.code === 'REVIEW_DEFERRED'
+                          ? (zh ? '已暂缓，待你核对 · ' : 'Deferred for your review · ') +
+                            e.data.name
+                          : e.type === 'tool.completed'
+                            ? (e.data.outcome?.code === 'RECOVERY_READ_ONLY' ||
+                              (e.data.outcome?.code === 'TOOL_DENIED' &&
+                                String(e.data.output).includes(
+                                  'did not execute: recovery-read-only',
+                                ))
                                 ? !zh
-                                  ? 'Permission denied · '
-                                  : '权限未获准 · '
-                                : '') +
-                            e.data.name +
-                            ' · ' +
-                            String(e.data.output).slice(0, 100)
-                          : e.type === 'context.compacted'
-                            ? 'Context compacted'
-                            : e.type === 'child.started'
-                              ? 'Delegated · ' + e.data.task
-                              : e.type;
+                                  ? 'Deferred during read-only recovery · '
+                                  : '只读恢复期间暂缓 · '
+                                : e.data.outcome?.status === 'denied' ||
+                                    ['TOOL_DENIED', 'POLICY_DENIED'].includes(e.data.outcome?.code)
+                                  ? !zh
+                                    ? 'Permission denied · '
+                                    : '权限未获准 · '
+                                  : '') +
+                              e.data.name +
+                              ' · ' +
+                              String(e.data.output).slice(0, 100)
+                            : e.type === 'context.compacted'
+                              ? 'Context compacted'
+                              : e.type === 'child.started'
+                                ? 'Delegated · ' + e.data.task
+                                : e.type;
   return (
     <details
       className={'activity' + (quiet ? ' activity-quiet' : '')}
@@ -453,6 +471,7 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
   const [answer, setAnswer] = useState('');
   const [sending, setSending] = useState(false);
   const pending = input.status === 'pending';
+  const deferred = input.status === 'deferred';
   const risk = approvalPresentation(input.payload, zh);
   const inspection = input.kind === 'approval' && input.payload.action === 'resolve-effect';
   const { effectId, tool, evidence } = input.payload;
@@ -474,7 +493,7 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
     cancelled: zh ? '已中断' : 'Interrupted',
   };
   const respond = async (allow: boolean, alternative = false, remember = false) => {
-    if (sending || (inspection && allow && !canConfirm)) return;
+    if (!pending || sending || (inspection && allow && !canConfirm)) return;
     setSending(true);
     try {
       await api('/inputs/' + input.id, {
@@ -510,7 +529,7 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
       open={pending}
       id={'input-' + input.id}
       tabIndex={-1}
-      className={'input-card ' + (!pending ? 'answered' : '')}
+      className={'input-card ' + (deferred ? 'deferred' : !pending ? 'answered' : '')}
     >
       <summary className="input-title">
         <AlertCircle size={17} />
@@ -518,7 +537,11 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
           {inspection
             ? risk.label
             : input.kind === 'approval'
-              ? t('approval')
+              ? deferred
+                ? zh
+                  ? '操作审批记录'
+                  : 'Approval record'
+                : t('approval')
               : input.payload.question}
         </strong>
         {input.kind === 'approval' && !inspection && (
@@ -526,10 +549,48 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
             {risk.label}
           </span>
         )}
-        {!pending && !inspection && <span className="input-answer-preview">{input.answer}</span>}
-        <span className="pill">{inspection ? inspectionStatus[input.status] : input.status}</span>
+        {!pending && !deferred && !inspection && (
+          <span className="input-answer-preview">{input.answer}</span>
+        )}
+        <span className="pill">
+          {deferred
+            ? zh
+              ? '已暂缓'
+              : 'Deferred'
+            : inspection
+              ? inspectionStatus[input.status]
+              : input.kind === 'approval' && pending && zh
+                ? '待审批'
+                : input.status}
+        </span>
       </summary>
       <div className="input-content">
+        {deferred && (
+          <div className="review-question" role="note">
+            <strong>
+              {input.kind === 'question'
+                ? zh
+                  ? '问题已保留，仍需你回答'
+                  : 'Question saved for your answer'
+                : zh
+                  ? '操作未获批准，未执行'
+                  : 'No approval was granted. The action did not run.'}
+            </strong>
+            <p>
+              {zh
+                ? '这是暂缓记录，助手可继续独立工作。任务结束后，请核对这一步。若开启了持续值守，请在「权限与安全」中关闭后再继续。'
+                : 'This deferred record is read-only. Independent work can continue. Review this step when the run ends. If continuous review is on, turn it off under Access before continuing.'}
+            </p>
+            {input.payload.clarification && <p>{input.payload.clarification}</p>}
+            {input.kind === 'question' && !!input.payload.options?.length && (
+              <ul>
+                {input.payload.options.map((value: string, index: number) => (
+                  <li key={index}>{value}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
         {input.status === 'cancelled' && resume && (
           <div className="review-question">
             <p>
@@ -635,7 +696,7 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
                 ))}
               </ul>
             )}
-            {input.payload.background && (
+            {input.payload.background && !deferred && (
               <p className="muted">
                 {!zh
                   ? 'Deferred command: independent work may continue. This command starts only after approval; its execution timeout does not include approval waiting.'
@@ -715,12 +776,16 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
             {!!input.payload.autoReview?.sourceEvidence?.length && (
               <details>
                 <summary>
-                  {zh ? '自动审核读取的资料' : 'Sources inspected by automatic review'}
+                  {zh ? '自动审核资料与读取状态' : 'Automatic review sources and read status'}
                 </summary>
                 {input.payload.autoReview.sourceEvidence.map((source: any, i: number) => (
                   <p key={i}>
-                    <code>{source.path}</code> · {source.status}
-                    {source.truncated ? (zh ? ' · 已截断' : ' · truncated') : ''}
+                    {source.path && (
+                      <>
+                        <code>{source.path}</code> ·{' '}
+                      </>
+                    )}
+                    {reviewSourceStatus(source, zh)}
                     {source.sha256 && <small> · SHA-256 {source.sha256}</small>}
                   </p>
                 ))}
@@ -789,24 +854,26 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
                 {input.payload.cwd} · {input.payload.backend} · {input.payload.timeoutSeconds}s
               </small>
             )}
-            <p className="muted">
-              {input.payload.backend === 'media-service'
-                ? zh
-                  ? '请求内容将发送给所选媒体服务，可能产生费用。'
-                  : 'Request content is sent to the selected media provider and may incur charges.'
-                : input.payload.backend === 'approval-host'
+            {!deferred && (
+              <p className="muted">
+                {input.payload.backend === 'media-service'
                   ? zh
-                    ? '宿主执行：批准后可访问当前账号的文件和网络。工作目录不是隔离边界。'
-                    : 'Host execution: approval permits access to your account’s files and network. The working directory is not an isolation boundary.'
-                  : input.payload.backend
+                    ? '请求内容将发送给所选媒体服务，可能产生费用。'
+                    : 'Request content is sent to the selected media provider and may incur charges.'
+                  : input.payload.backend === 'approval-host'
                     ? zh
-                      ? '使用所示隔离后端；预检失败不会退回宿主。网络策略由设置决定。'
-                      : 'Uses the indicated isolation backend; no host fallback on preflight failure. Network policy is configured separately.'
-                    : t('trustedWarning')}
-            </p>
+                      ? '宿主执行：批准后可访问当前账号的文件和网络。工作目录不是隔离边界。'
+                      : 'Host execution: approval permits access to your account’s files and network. The working directory is not an isolation boundary.'
+                    : input.payload.backend
+                      ? zh
+                        ? '使用所示隔离后端；预检失败不会退回宿主。网络策略由设置决定。'
+                        : 'Uses the indicated isolation backend; no host fallback on preflight failure. Network policy is configured separately.'
+                      : t('trustedWarning')}
+              </p>
+            )}
           </>
         ) : null}
-        {inspection ? null : pending ? (
+        {inspection || deferred ? null : pending ? (
           <>
             <div className="choice-row">
               {input.payload.options?.map((s: string) => (

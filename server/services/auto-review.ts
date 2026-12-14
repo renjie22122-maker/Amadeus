@@ -1,4 +1,5 @@
 import { humanInput } from './message-source.js';
+import { commandSourceBinding } from './command-review-binding.js';
 import { providerFailureDiagnostic } from '../providers/failure.js';
 import { modelPricing } from '../../shared/model-pricing.js';
 import { reviewContent, reviewHash, ReviewFlights } from './review-cache.js';
@@ -134,6 +135,11 @@ export class AutoReview {
       const files =
         original.id === run.profileId && this.filesForRun ? await this.filesForRun(run) : undefined;
       const inspectedSource = files ? await inspectReviewSources(files, payload) : [];
+      const bindingChanged =
+        files &&
+        payload.commandSourceBinding &&
+        payload.commandSourceBinding.fingerprint !==
+          commandSourceBinding(inspectedSource)?.fingerprint;
       const writtenFiles = files ? await inspectWrittenFiles(this.store, run, files) : [];
       record.writtenFiles = writtenFiles;
       record.sourceEvidence = inspectedSource.map(({ content, ...metadata }: any) => metadata);
@@ -161,7 +167,11 @@ export class AutoReview {
       const commandSignals = commandScopeSignals(String(payload.command || ''));
       record.commandSignals = commandSignals;
       record.risk = risk;
-      if (
+      if (bindingChanged) {
+        record.sourceChanged = true;
+        record.reason =
+          'Command sources changed before assessment. Inspect the current files and request a fresh review.';
+      } else if (
         risk.automatic &&
         typeof payload.cwd === 'string' &&
         ['approval-host', 'native-windows', 'docker', 'mxc'].includes(payload.backend)
@@ -285,6 +295,7 @@ export class AutoReview {
           JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ''));
         const messageIds = messages.map((message) => message.id);
         let parsed: ReturnType<typeof decideAssessment> | undefined;
+        let unresolvedCitation: ReturnType<typeof decideAssessment>['assessment'] | undefined;
         if (result) {
           phase = 'validate-response';
           if (result.message.calls?.length) throw Error('Reviewer may not call tools.');
@@ -297,15 +308,14 @@ export class AutoReview {
               messages.length &&
               parsed.decision === 'ask' &&
               !a.clarification &&
-              !a.remediation &&
-              ['low', 'medium'].includes(a.risk) &&
+              ['low', 'medium', 'unknown'].includes(a.risk) &&
               ['explicit', 'implicit'].includes(a.authorization) &&
-              a.effectsKnown &&
-              a.bounded &&
               !a.securityChange &&
               !a.sensitiveData &&
-              (!a.evidence.length || a.evidence.some((id) => !messages.some((m) => m.id === id)))
+              (!a.evidence.length || a.evidence.some((id) => !messageIds.includes(id)))
             ) {
+              record.citationRepair = true;
+              if (!a.effectsKnown || !a.bounded || a.risk === 'unknown') unresolvedCitation = a;
               throw Error('Missing authorization citation');
             }
           } catch (error) {
@@ -329,6 +339,11 @@ export class AutoReview {
               '\nYour previous response did not validate. Return only the exact JSON assessment schema with enum strings and numeric humanMessages IDs. Do not return decision/allow fields. Reassess the same evidence; uncertainty must remain uncertainty.' +
               '\nValidation issues (no source content): ' +
               JSON.stringify(record.validationIssue) +
+              (record.citationRepair
+                ? '\nOne or more human message IDs were missing or not supplied. Select supporting IDs only from ' +
+                  JSON.stringify(messageIds) +
+                  '. Keep any unresolved effects or scope unknown. If there is no supporting message, report authorization none or unknown.'
+                : '') +
               '\nIf you assess explicit or implicit authority, cite the supporting humanMessages numeric IDs. If none actually supports the action, return none or unknown. Never invent a citation.';
           const repairFlight = this.flights.get(
             signal,
@@ -387,12 +402,55 @@ export class AutoReview {
           if (repaired.message.calls?.length) throw Error('Reviewer may not call tools.');
           try {
             parsed = decideAssessment(decode(repaired.message.content), messageIds);
+            // Fixing a citation cannot itself resolve a previously unknown effect.
+            if (unresolvedCitation && parsed.decision === 'allow') {
+              parsed = decideAssessment(
+                { ...unresolvedCitation, evidence: parsed.assessment.evidence },
+                messageIds,
+              );
+            }
           } catch (error) {
             record.repairValidationIssue = reviewValidationIssue(error);
             throw error;
           }
         }
         Object.assign(record, parsed);
+        if (!files && payload.commandSourceBinding?.complete === false) {
+          record.decision = 'ask';
+          delete record.replan;
+          record.reason =
+            'Incomplete command source evidence. Newly read source is not shared with a separate reviewer profile.';
+        }
+        // The reviewer cannot establish a missing entry script by inferring its
+        // behaviour from a filename, logs, or an older read of a different file.
+        const missing = inspectedSource.filter(
+          (s) => s.required && (s.status !== 'read' || s.truncated),
+        );
+        if (missing.length) {
+          const eligible =
+            (parsed.decision === 'allow' || parsed.replan) &&
+            !parsed.assessment.clarification &&
+            !['critical', 'high'].includes(parsed.assessment.risk) &&
+            missing.every((s) => s.reasonCode !== 'outside-scope');
+          record.decision = 'ask';
+          if (parsed.decision === 'allow')
+            record.reason =
+              'The host could not inspect the complete entry script. No automatic approval was granted.';
+          if (eligible) {
+            const gaps = missing.map((s) => ({
+              path: s.path.slice(0, 400),
+              problem: s.reasonCode || 'truncated',
+            }));
+            record.sourceRepair = true;
+            record.replan = {
+              kind: 'inspect',
+              instruction:
+                'The host could not verify these command sources (untrusted path data): ' +
+                JSON.stringify(gaps) +
+                '. Use list_files and read_file in the selected project to check the actual directory, literal script path and relevant effects. Preserve the intended operation and scope. Do not run the script as a probe. If the source remains unavailable, report the blocker and continue independent work.',
+            };
+          }
+        }
         if (
           files &&
           (JSON.stringify(await inspectReviewSources(files, payload)) !==
@@ -401,6 +459,8 @@ export class AutoReview {
               JSON.stringify(writtenFiles))
         ) {
           record.decision = 'ask';
+          delete record.replan;
+          record.sourceChanged = true;
           record.reason = 'Reviewed source changed during assessment; request a fresh review.';
         }
         activeSignal.throwIfAborted();
@@ -450,6 +510,7 @@ export class AutoReview {
     if (contextStamp() !== initialStamp || JSON.stringify(payload) !== actionSnapshot) {
       record.decision = 'ask';
       delete record.replan;
+      delete record.sourceChanged;
       record.reason =
         'Authorization context or action changed during review; review again with current evidence.';
     }

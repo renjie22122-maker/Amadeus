@@ -1,6 +1,7 @@
 import type { FilePort } from '../contracts/ports.js';
 import { createHash } from 'node:crypto';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
+import { literalLocation, reviewTargets, type ReviewLocation } from './review-command.js';
 import type { Run } from '../../shared/types.js';
 /** Reuse bounded observations only; no new disk reads and no different reviewer profile. */
 export function reviewEvidence(run: Run, sameProfile: boolean) {
@@ -36,71 +37,162 @@ export function reviewEvidence(run: Run, sameProfile: boolean) {
   };
 }
 
-/** Only literal script paths in the proposed command, never shell expansion or execution. */
-export async function inspectReviewSources(files: FilePort, payload: Record<string, any>) {
+type SourceFailure =
+  'missing' | 'too-large' | 'outside-scope' | 'ambiguous' | 'unreadable' | 'limit';
+const reasons: Record<SourceFailure, string> = {
+  missing: 'The file or directory was not found at this exact path.',
+  'too-large': 'The file exceeds the 128000 byte limit.',
+  'outside-scope': 'The path is protected or outside the command project folder.',
+  ambiguous: 'A literal working directory or script path could not be established.',
+  unreadable: 'The file could not be read as UTF-8 from the authorized folder.',
+  limit: 'Additional script candidates were omitted at the inspection limit.',
+};
+type ReviewSource = {
+  path: string;
+  status: 'read' | 'unavailable';
+  required: boolean;
+  content?: string;
+  sha256?: string;
+  truncated?: boolean;
+  totalCharacters?: number;
+  reasonCode?: SourceFailure;
+  reason?: string;
+};
+function sourceFailure(error: unknown): SourceFailure {
+  const code = (error as { code?: string })?.code;
+  if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing';
+  if (code === 'FILE_SIZE') return 'too-large';
+  if (
+    code &&
+    [
+      'PROTECTED_PATH',
+      'PRIVATE_STORAGE',
+      'OUTSIDE_PROJECT',
+      'PATH_STREAM',
+      'LINKED_PATH',
+      'LINKED_ROOT',
+    ].includes(code)
+  )
+    return 'outside-scope';
+  return 'unreadable';
+}
+
+/** Resolve only literal targets under the command's own root. Never search for a similar name. */
+export async function inspectReviewSources(
+  files: FilePort,
+  payload: Record<string, any>,
+): Promise<ReviewSource[]> {
   const folder = files.roots.findIndex(
-    (root) => typeof payload.cwd === 'string' && resolve(root) === resolve(payload.cwd),
+    (root) => typeof payload.cwd === 'string' && relative(root, resolve(payload.cwd)) === '',
   );
   if (folder < 0 || typeof payload.command !== 'string') return [];
-  const tokens = payload.command.match(/"[^"\r\n]*"|'[^'\r\n]*'|[^\s&|;<>]+/g) || [];
-  const candidates = tokens
-    .map((s: string) => s.replace(/^["']|["']$/g, ''))
-    .filter((s: string) => /\.(py|js|cjs|mjs|ts|ps1|sh|bat|cmd)$/i.test(s) && !/[$%`*?]/.test(s));
-  if (/\b(npm|pnpm|yarn|node)\b/.test(payload.command)) candidates.push('package.json');
-  // Inspect only concrete files, never execute package scripts to discover them.
-  if (/\b(npm|pnpm|yarn)\b/.test(payload.command)) {
-    try {
-      const pkg = JSON.parse(await files.read('@' + folder + '/package.json', 64000));
-      const match = payload.command.match(/\b(?:npm|pnpm|yarn)\s+(?:run\s+)?([a-zA-Z0-9:_-]+)/);
-      const name = match?.[1];
-      if (name && pkg.scripts?.[name]) {
-        for (const key of ['pre' + name, name, 'post' + name]) {
-          const script = String(pkg.scripts[key] || '');
-          const paths = script.match(/(?:[.\w/-]+\.(?:js|ts|mjs|cjs|py|sh|ps1))/g) || [];
-          candidates.push(...paths);
-        }
+  const root = files.roots[folder];
+  const prefix = '@' + folder + '/';
+  const sources = new Map<string, ReviewSource>();
+  const packages = new Map<string, Record<string, unknown>>();
+  let remaining = 72000;
+  let atLimit = false;
+  const unavailable = (
+    path: string,
+    reasonCode: SourceFailure,
+    required: boolean,
+  ): ReviewSource => ({
+    path,
+    required,
+    status: 'unavailable',
+    reasonCode,
+    reason: reasons[reasonCode],
+  });
+  async function read(location: ReviewLocation, name: string, required: boolean, optional = false) {
+    const target = literalLocation(root, location, name);
+    const path = target.problem ? name.slice(0, 512) : prefix + target.directory;
+    const key = target.problem ? 'unresolved:' + name : path;
+    const existing = sources.get(key);
+    if (existing) {
+      if (required) existing.required = true;
+      return existing;
+    }
+    if (sources.size >= 6) {
+      // Keep the original bound and report any missing entry point instead of silently dropping it.
+      if (required) {
+        atLimit = true;
       }
-    } catch {}
-  }
-  if (
-    /\bnode\b.*--test\b/.test(payload.command) &&
-    candidates.filter((s: string) => s !== 'package.json').length === 0
-  ) {
+      return;
+    }
+    if (target.problem) {
+      sources.set(key, unavailable(path, target.problem, required));
+      return;
+    }
     try {
-      for (const entry of (await files.list('@' + folder + '/tests')).sort((a, b) =>
-        a.name.localeCompare(b.name),
-      )) {
-        if (entry.type === 'file' && /\.(test|spec)\.[cm]?[jt]s$/.test(entry.name))
-          candidates.push('tests/' + entry.name);
-      }
-    } catch {}
-  }
-  const results: any[] = [];
-  for (const name of [...new Set<string>(candidates)].slice(0, 6)) {
-    const scoped = '@' + folder + '/' + name;
-    try {
-      const complete = await files.read(scoped, 128000);
-      const content = complete.slice(0, 12000);
-      results.push({
-        path: scoped,
-        content,
-        sha256: createHash('sha256').update(complete).digest('hex'),
+      const bytes = await files.readBytes(path, 128000);
+      const complete = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      const content = complete.slice(0, Math.min(required ? 24000 : 12000, remaining));
+      remaining -= content.length;
+      const result: ReviewSource = {
+        path,
+        required,
         status: 'read',
+        content,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
         truncated: complete.length > content.length,
         totalCharacters: complete.length,
-      });
-    } catch {
-      results.push({
-        path: scoped,
-        status: 'unavailable',
-        reason:
-          'Outside scope, protected, absent or larger than 128000 bytes; no assumptions permitted.',
-      });
+      };
+      sources.set(key, result);
+      if (name === 'package.json' && bytes.length <= 64000) {
+        try {
+          const scripts = JSON.parse(complete)?.scripts;
+          if (scripts && typeof scripts === 'object') packages.set(path, scripts);
+        } catch {} // Keep the manifest itself as untrusted review evidence.
+      }
+      return result;
+    } catch (error) {
+      const why = sourceFailure(error);
+      if (!optional || why !== 'missing') sources.set(key, unavailable(path, why, required));
     }
+  }
+  let probes = 0;
+  for (const target of reviewTargets(root, payload.command)) {
+    if (++probes > 32) {
+      atLimit = true;
+      break;
+    }
+    const { location, kind, name, lifecycle, discoverTests } = target;
+    const file = await read(location, name, kind !== 'node', kind === 'node');
+    if (atLimit) break;
+    if (location.problem) continue;
+    if (kind === 'package' && lifecycle && file?.status === 'read') {
+      const scripts = packages.get(file.path);
+      if (!scripts || !Object.hasOwn(scripts, lifecycle)) continue;
+      for (const key of ['pre' + lifecycle, lifecycle, 'post' + lifecycle]) {
+        const script = scripts[key];
+        if (typeof script !== 'string') continue;
+        for (const nested of reviewTargets(root, script, location)) {
+          if (nested.kind !== 'script') continue;
+          await read(nested.location, nested.name, true);
+          if (atLimit) break;
+        }
+      }
+    }
+    if (discoverTests && sources.size < 6) {
+      const tests = literalLocation(root, location, 'tests');
+      if (tests.problem) continue;
+      try {
+        const entries = await files.list(prefix + tests.directory);
+        for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+          if (entry.type === 'file' && /\.(test|spec)\.[cm]?[jt]s$/.test(entry.name))
+            await read(tests, entry.name, false);
+          if (sources.size >= 6) break;
+        }
+      } catch {} // Conventional test discovery is optional and never executes a package script.
+    }
+  }
+  const results = [...sources.values()];
+  if (atLimit) {
+    if (results.length === 6) results.pop();
+    results.push(unavailable('Additional command sources', 'limit', true));
   }
   return results;
 }
-
 export function recentExecutionEvidence(store: import('../storage/store.js').Store, run: Run) {
   return store
     .events(run.conversationId)

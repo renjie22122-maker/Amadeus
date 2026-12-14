@@ -568,6 +568,9 @@ export function Composer({
         </div>
         <div className="composer-foot">
           <span>
+            {conversation?.permission === 'auto' && conversation.continuousReview === true && (
+              <strong>{zh ? '持续值守已开启 · ' : 'Continuous review on · '}</strong>
+            )}
             {running
               ? t('draft')
               : project

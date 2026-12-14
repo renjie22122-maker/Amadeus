@@ -925,6 +925,7 @@ export class Runtime implements TeamPort {
           if (
             scheduled?.verifyExternalOutputs &&
             !run.recoveryOnly &&
+            !this.store.eventsForRun(key, ['input.deferred']).length &&
             scheduled.runId === key &&
             !this.store.maybe('schedule-report', key)
           ) {

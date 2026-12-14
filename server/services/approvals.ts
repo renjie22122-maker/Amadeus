@@ -1,9 +1,25 @@
 import { canRememberApproval } from '../../shared/approval-grants.js';
 import { ApprovalGrants } from './approval-grants.js';
+import { reviewHash } from './review-cache.js';
 import { approvalRisk } from '../../shared/approval-risk.js';
-import type { PendingInput, Run } from '../../shared/types.js';
+import type { Conversation, PendingInput, Run } from '../../shared/types.js';
 import { abortError, assert, NotStartedError } from '../foundation/errors.js';
 import { Store, id } from '../storage/store.js';
+
+// A long run may have many unrelated approval requests. Group retries by
+// operation identity without including the agent's phrasing or changing evidence.
+function repairScope(payload: Record<string, any>) {
+  const { action, tool, backend, cwd, command, path } = payload;
+  return reviewHash(JSON.stringify([action, tool, backend, cwd, command, path]));
+}
+const perOperation = 3;
+const perRun = 12;
+
+function deferredKey(kind: PendingInput['kind'], payload: Record<string, any>) {
+  const { reason, ...request } = payload;
+  return reviewHash(JSON.stringify([kind, request]));
+}
+
 export class Inputs {
   readonly grants: ApprovalGrants;
   private waiting = new Map<
@@ -15,6 +31,32 @@ export class Inputs {
     private review?: (run: Run, payload: Record<string, any>, signal: AbortSignal) => Promise<any>,
   ) {
     this.grants = new ApprovalGrants(store);
+  }
+  private defer(item: PendingInput, key: string): never {
+    const { conversationId, runId, kind } = item;
+    // A deferred card is a receipt only. With no waiter it cannot authorize
+    // execution via the UI, a remote connection or a stale response later.
+    if (!this.store.eventsForRun(runId, ['input.deferred']).some((e) => e.data.key === key)) {
+      this.store.transaction(() => {
+        item.status = 'deferred';
+        this.store.put('input', item);
+        this.store.event(conversationId, runId, 'input.requested', item);
+        this.store.event(conversationId, runId, 'input.deferred', {
+          id: item.id,
+          key,
+          kind,
+          executionStarted: false,
+          approved: false,
+        });
+      });
+    }
+    throw new NotStartedError(
+      'REVIEW_DEFERRED',
+      (kind === 'approval'
+        ? 'Local review required. The action was NOT approved and did NOT start.'
+        : 'Question saved for the user. No answer was supplied.') +
+        ' Do not repeat, rephrase or bypass this request. Continue independent authorized work, verify what succeeded and report the remaining decision.',
+    );
   }
   async request(
     run: Run,
@@ -34,6 +76,12 @@ export class Inputs {
       answer: null,
       createdAt: Date.now(),
     };
+    const conversation = this.store.maybe<Conversation>('conversation', run.conversationId);
+    const continuous =
+      conversation?.permission === 'auto' && conversation.continuousReview === true;
+    const key = continuous ? deferredKey(kind, payload) : undefined;
+    if (key && this.store.eventsForRun(run.id, ['input.deferred']).some((e) => e.data.key === key))
+      this.defer(item, key);
     if (kind === 'approval' && canRememberApproval(payload))
       item.payload.repeatableBinding = this.grants.binding(run.conversationId);
     const grant =
@@ -70,6 +118,16 @@ export class Inputs {
         };
         signal.throwIfAborted();
         if (
+          review.sourceChanged &&
+          review.decision === 'ask' &&
+          !review.failureCode &&
+          !payload.forceHuman
+        )
+          throw new NotStartedError(
+            'REVIEW_SOURCE_CHANGED',
+            'Command sources changed during review. Nothing started. Verify the current files and submit only with updated evidence.',
+          );
+        if (
           review.decision === 'ask' &&
           review.replan &&
           !review.failureCode &&
@@ -78,13 +136,16 @@ export class Inputs {
           !run.recoveryOnly &&
           this.store.get<any>('conversation', run.conversationId).permission === 'auto'
         ) {
-          const attempts = this.store
-            .list<any>('review-replan')
-            .filter((row) => row.runId === run.id);
+          const attempts = this.store.db
+            .prepare(
+              "SELECT json_extract(data,'$.operationKey') AS operationKey, json_extract(data,'$.evidenceKey') AS evidenceKey FROM records WHERE kind='review-replan' AND json_extract(data,'$.runId')=? LIMIT ?",
+            )
+            .all(run.id, perRun);
           const evidenceKey = review.cache?.requestHash;
-          // No action is executed. Repeated unchanged evidence and exhausted budgets go to the human.
+          const operationKey = repairScope(payload);
           if (
-            attempts.length < 3 &&
+            attempts.length < perRun &&
+            attempts.filter((row) => row.operationKey === operationKey).length < perOperation &&
             evidenceKey &&
             !attempts.some((row) => row.evidenceKey === evidenceKey)
           ) {
@@ -94,6 +155,7 @@ export class Inputs {
               conversationId: run.conversationId,
               reviewId: review.id,
               evidenceKey,
+              operationKey,
               kind: review.replan.kind,
               instruction: review.replan.instruction,
               at: Date.now(),
@@ -106,8 +168,19 @@ export class Inputs {
                 review.replan.kind +
                 ': ' +
                 review.replan.instruction +
-                ' Use only existing permissions for bounded inspection or a safer proposal; re-submit only with changed evidence. Do not bypass review or repeat the same operation. At most three evidence-repair opportunities per run; unresolved cases require human review.',
+                ' Use only existing permissions for bounded inspection or a safer proposal. Re-submit only with changed evidence. Do not bypass review or repeat the same operation. At most three repair opportunities per operation and twelve per run.',
             );
+          }
+          if (review.sourceRepair && evidenceKey) {
+            // Further approvals would only ask a person to certify a script we
+            // could not read. Leave this command unstarted and release the worker.
+            this.store.event(run.conversationId, run.id, 'approval.evidence_deferred', {
+              reviewId: review.id,
+              operationKey,
+              executionStarted: false,
+              approved: false,
+            });
+            this.defer(item, key ?? deferredKey(kind, payload));
           }
         }
         if (review.decision === 'allow') {
@@ -126,6 +199,7 @@ export class Inputs {
       }
     }
     signal.throwIfAborted();
+    if (key) this.defer(item, key);
     this.store.put('input', item);
     if (!options.background)
       this.store.transition(run.id, kind === 'approval' ? 'waiting_approval' : 'waiting_user');

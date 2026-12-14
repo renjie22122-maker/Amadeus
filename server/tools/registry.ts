@@ -10,6 +10,7 @@ import {
 } from '../services/conversation-history.js';
 import { conversationMemoryScope } from '../../shared/memory-scope.js';
 import { prepareFileReview, reviewableFileMutation } from '../services/file-review.js';
+import { prepareCommandReview } from '../services/command-review-binding.js';
 import { restrictedChat } from '../services/chat-access.js';
 import { installChatTools } from './chat-tools.js';
 import { rootRun } from '../services/task-board.js';
@@ -618,79 +619,66 @@ export function tools() {
     run: async (a, c) => {
       assert(c.files.roots[a.folder], 'FOLDER_UNKNOWN', 'Unknown project folder');
       await c.files.resolve('@' + a.folder + '/.');
-      const backend = effectiveSettings(c).commandBackend;
+      const approvedSettings = effectiveSettings(c);
+      const backend = approvedSettings.commandBackend;
       if (a.requiredBackend && backend !== a.requiredBackend)
         throw new NotStartedError(
           'BACKEND_MISMATCH',
           'Required isolated backend is not selected; no host fallback.',
         );
-      const sourceRequest = pythonSource(a.command);
       const approvedEnvironment = executionSignature(c);
       const requiresApproval =
         c.conversation.permission !== 'trusted' || (backend === 'approval-host' && c.run.depth > 0);
-      if (a.background && requiresApproval) {
-        const approvalId = id();
-        return text(
-          c.background.start(
-            c.run,
-            a.command,
-            c.files.roots[a.folder],
-            a.timeoutSeconds,
-            effectiveSettings(c),
-            c.signal,
-            a.readyText,
-            {
-              id: approvalId,
-              authorize: async (signal) => {
-                await c.inputs.request(
-                  c.run,
-                  'approval',
-                  {
-                    command: a.command,
-                    request: sourceRequest,
-                    cwd: c.files.roots[a.folder],
-                    reason: a.reason,
-                    backend,
-                    timeoutSeconds: a.timeoutSeconds,
-                    background: true,
-                  },
-                  signal,
-                  { id: approvalId, background: true },
-                );
-                signal.throwIfAborted();
-                if (executionSignature(c) !== approvedEnvironment)
-                  throw new NotStartedError(
-                    'EXECUTION_CHANGED',
-                    'Execution configuration changed; request fresh approval.',
-                  );
-                await c.files.resolve('@' + a.folder + '/.');
-              },
-            },
-          ),
-        );
-      }
       if (requiresApproval) {
-        await c.inputs.request(
-          c.run,
-          'approval',
-          {
-            command: a.command,
-            request: sourceRequest,
-            cwd: c.files.roots[a.folder],
-            reason: a.reason,
-            backend,
-            timeoutSeconds: a.timeoutSeconds,
-            background: a.background,
-          },
-          c.signal,
-        );
+        const request = {
+          command: a.command,
+          cwd: c.files.roots[a.folder],
+          backend,
+        };
+        const sources = await prepareCommandReview(c.files, request);
+        const authorize = async (signal: AbortSignal, approvalId?: string) => {
+          await c.inputs.request(
+            c.run,
+            'approval',
+            {
+              ...request,
+              request: pythonSource(a.command),
+              reason: a.reason,
+              timeoutSeconds: a.timeoutSeconds,
+              background: a.background,
+              ...(sources.binding && { commandSourceBinding: sources.binding }),
+            },
+            signal,
+            approvalId ? { id: approvalId, background: true } : undefined,
+          );
+          signal.throwIfAborted();
+          await c.files.resolve('@' + a.folder + '/.');
+          await sources.revalidate();
+          signal.throwIfAborted();
+          if (executionSignature(c) !== approvedEnvironment)
+            throw new NotStartedError(
+              'EXECUTION_CHANGED',
+              'Execution environment changed during approval. Request approval again.',
+            );
+        };
+        if (a.background) {
+          const approvalId = id();
+          return text(
+            c.background.start(
+              c.run,
+              a.command,
+              request.cwd,
+              a.timeoutSeconds,
+              approvedSettings,
+              c.signal,
+              a.readyText,
+              { id: approvalId, authorize: (signal) => authorize(signal, approvalId) },
+            ),
+          );
+        }
+        await authorize(c.signal);
       }
       c.signal.throwIfAborted();
-      if (executionSignature(c) !== approvedEnvironment)
-        throw new NotStartedError(
-          'EXECUTION_CHANGED',
-          'Execution environment changed during approval. Request approval again.',
-        );
       if (a.background)
         return text(
           c.background.start(
@@ -698,7 +686,7 @@ export function tools() {
             a.command,
             c.files.roots[a.folder],
             a.timeoutSeconds,
-            effectiveSettings(c),
+            approvedSettings,
             c.signal,
             a.readyText,
           ),
@@ -712,7 +700,7 @@ export function tools() {
           a.command,
           c.files.roots[a.folder],
           a.timeoutSeconds,
-          effectiveSettings(c),
+          approvedSettings,
           c.signal,
           a.readyText,
           undefined,
@@ -782,7 +770,7 @@ export function tools() {
           c.files.roots[a.folder],
           c.signal,
           a.timeoutSeconds * 1000,
-          effectiveSettings(c),
+          approvedSettings,
           (_stream, chunk) => {
             pendingOutput = (pendingOutput + chunk).slice(-2000);
             lastOutputAt = Date.now();

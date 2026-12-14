@@ -188,6 +188,10 @@ export class RunEnvironment {
           ? ctx.files.roots
           : 'No project. Only a private conversation artifact directory.',
         permission: ctx.conversation.permission,
+        continuousReview:
+          ctx.conversation.permission === 'auto' && ctx.conversation.continuousReview
+            ? 'User selected continuous work. Required human approvals and questions are saved without waiting. Deferred actions are unapproved and unexecuted. Do not rephrase or resubmit a blocked operation. Do not guess answers or treat silence as consent. Complete independent authorized steps, verify results, then report pending decisions and any affected deliverables.'
+            : undefined,
         ...(ctx.conversation.permission === 'read-only'
           ? {
               permissionGuidance:

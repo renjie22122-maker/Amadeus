@@ -569,9 +569,12 @@ export function App() {
         activity.push(e);
       else if (e.type === 'run.status' && e.data.error) {
         flush();
+        const deferred = /^Decisions deferred: (\d+)\./.exec(e.data.error);
         nodes.push(
-          <div key={e.id} className="notice error">
-            {e.data.error}
+          <div key={e.id} className={deferred ? 'notice' : 'notice error'}>
+            {deferred && language === 'zh'
+              ? `本轮暂缓了 ${deferred[1]} 项请求。请核对上方记录，补充决定后继续。暂缓的操作均未执行。`
+              : e.data.error}
           </div>,
         );
       }

@@ -208,6 +208,7 @@ export interface Conversation {
   reasoning: Reasoning;
   webSearch?: boolean;
   permission: PermissionMode;
+  continuousReview?: boolean;
   createdAt: number;
   updatedAt: number;
   pinned: boolean;
@@ -281,7 +282,7 @@ export interface PendingInput {
   conversationId: string;
   kind: 'approval' | 'question';
   payload: Record<string, any>;
-  status: 'pending' | 'answered' | 'denied' | 'cancelled';
+  status: 'pending' | 'answered' | 'denied' | 'cancelled' | 'deferred';
   answer: string | null;
   createdAt: number;
 }

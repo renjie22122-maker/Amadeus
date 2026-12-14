@@ -17,6 +17,8 @@ export function SecurityControl({
 }) {
   const effective = executionSettings(settings, conversation),
     readonly = conversation.permission === 'read-only';
+  const continuous = conversation.permission === 'auto' && conversation.continuousReview === true;
+  const continuousLabel = zh ? '持续值守' : 'Continuous review';
   const mode =
     effective.commandBackend === 'native-windows'
       ? 'native-' + (effective.nativeNetwork || 'deny')
@@ -36,7 +38,10 @@ export function SecurityControl({
   ];
   return (
     <ControlPopover
-      label={(zh ? '权限与安全 · ' : 'Access · ') + names[conversation.permission]}
+      label={
+        (zh ? '权限与安全 · ' : 'Access · ') +
+        (continuous ? continuousLabel : names[conversation.permission])
+      }
       icon={<Shield size={15} />}
       disabled={disabled}
     >
@@ -67,6 +72,29 @@ export function SecurityControl({
             ))}
           </select>
         </label>
+        {conversation.permission === 'auto' && (
+          <div>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label={continuousLabel}
+                checked={continuous}
+                disabled={disabled}
+                onChange={(event) => onChange({ continuousReview: event.target.checked })}
+              />
+              <strong>{continuousLabel}</strong>
+              <span className="control-value" aria-hidden="true">
+                {continuous ? (zh ? '已开启' : 'On') : zh ? '未开启' : 'Off'}
+              </span>
+            </label>
+            <p className="muted">
+              {zh
+                ? '自动审核和权限限制仍生效。开启后，需你审批或回答的步骤会暂缓，原操作不会执行或重复提交。助手可继续独立工作。任务结束后，关闭值守，核对暂缓项后再继续。'
+                : 'Automatic review and permission limits still apply. Steps that need your approval or answer are deferred without execution or resubmission. Independent work can continue. After the run, turn off continuous review, check deferred steps and continue.'}
+            </p>
+          </div>
+        )}
         <label>
           {zh ? '执行环境' : 'Execution environment'}
           <select
@@ -122,8 +150,8 @@ export function SecurityControl({
         {conversation.permission === 'auto' && (
           <p className="muted">
             {zh
-              ? '独立模型检查操作；危险、不确定或审查失败时询问你，不保证识别全部风险。'
-              : 'A separate model reviews actions; risky, uncertain or failed reviews ask you. Risk detection is not guaranteed.'}
+              ? '独立模型会审核操作，但无法保证识别所有风险。遇到风险、依据不足或审核失败时，可能需要你确认。'
+              : 'An independent model reviews actions but may miss risks. Risk, incomplete evidence or review failures may require your confirmation.'}
           </p>
         )}
         {!conversation.projectId && (

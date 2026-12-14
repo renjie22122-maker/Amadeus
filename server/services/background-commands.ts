@@ -5,6 +5,19 @@ import { execute } from './process.js';
 import { assert, abortError, errorMessage, NotStartedError } from '../foundation/errors.js';
 import type { CommandJob } from '../contracts/ports.js';
 export type { CommandJob } from '../contracts/ports.js';
+
+/** Give the same host guidance on both the completion notification and later job inspection. */
+export function backgroundGuidance(job: CommandJob) {
+  if (job.status === 'waiting_approval')
+    return 'Approval snapshot only. The reviewer may decide asynchronously. Inspect background_commands with jobId before reporting a blocker. Do not resubmit or ask the user to approve an already answered request.';
+  if (!job.notStarted) return;
+  if (job.errorCode === 'REVIEW_DEFERRED')
+    return 'No approval was granted. The command never started. Do not repeat the proposal. Finish independent work and report the pending decision.';
+  if (job.errorCode === 'REVIEW_NEEDS_EVIDENCE' || job.errorCode === 'REVIEW_SOURCE_CHANGED')
+    return 'Command did NOT start. No approval was granted. First do independent read-only checks within existing permissions. Do not repeat the original command. Only request a new review with changed evidence or a narrower proposal.';
+  return 'Command did not start. Respect the original decision and scope. Do not resubmit it automatically.';
+}
+
 export class BackgroundCommands {
   private active = new Map<string, { controller: AbortController; task: Promise<void> }>();
   private events = new EventEmitter();
@@ -27,15 +40,11 @@ export class BackgroundCommands {
     }
   }
   view(job: CommandJob) {
+    const guidance = backgroundGuidance(job);
     return {
       ...job,
       jobId: job.id,
-      ...(job.status === 'waiting_approval'
-        ? {
-            guidance:
-              'Approval snapshot only. The reviewer may decide asynchronously. Inspect background_commands with jobId before reporting a blocker. Do not resubmit or ask the user to approve an already answered request.',
-          }
-        : {}),
+      ...(guidance ? { guidance } : {}),
       stdout: job.stdout.slice(-12000),
       stderr: job.stderr.slice(-4000),
       result: job.result

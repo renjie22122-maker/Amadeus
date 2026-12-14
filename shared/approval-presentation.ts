@@ -1,5 +1,31 @@
 import { approvalRisk } from './approval-risk.js';
 
+export function reviewSourceStatus(
+  source: { status?: string; reasonCode?: string; truncated?: boolean },
+  zh: boolean,
+) {
+  if (source.status === 'read') {
+    if (source.truncated) return zh ? '仅读取了部分内容' : 'Partially read';
+    return zh ? '已读取' : 'Read';
+  }
+  switch (source.reasonCode) {
+    case 'missing':
+      return zh ? '未找到文件' : 'File not found';
+    case 'ambiguous':
+      return zh ? '无法确定工作目录或脚本路径' : 'Working directory or script path is ambiguous';
+    case 'outside-scope':
+      return zh ? '超出可读取范围' : 'Outside permitted scope';
+    case 'too-large':
+      return zh ? '文件超过审核大小上限' : 'File exceeds review size limit';
+    case 'limit':
+      return zh ? '已达本次审核资料上限' : 'Review evidence limit reached';
+    case 'unreadable':
+      return zh ? '文件无法读取' : 'File is unreadable';
+    default:
+      return zh ? '未能读取' : 'Could not read';
+  }
+}
+
 // Presentation only: never use these labels to authorize execution.
 export function approvalPresentation(payload: Record<string, any>, zh: boolean) {
   const risk = approvalRisk(payload);
@@ -162,10 +188,8 @@ export function approvalPresentation(payload: Record<string, any>, zh: boolean) 
   if (payload.forceHuman && !failure && a && !['high', 'critical'].includes(a.risk))
     label = pick('需要人工确认', 'Human confirmation required');
   for (const source of Array.isArray(review?.sourceEvidence) ? review.sourceEvidence : []) {
-    if (source.status === 'unavailable')
-      gaps.push(pick('未能读取：', 'Could not read: ') + source.path);
-    else if (source.truncated)
-      gaps.push(pick('仅审核了部分内容：', 'Only part of the source was reviewed: ') + source.path);
+    if (source.status === 'unavailable' || source.truncated)
+      gaps.push([reviewSourceStatus(source, zh), source.path].filter(Boolean).join(' · '));
   }
   return { level, label, detail, gaps: [...new Set(gaps)] };
 }

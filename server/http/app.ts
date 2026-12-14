@@ -427,6 +427,7 @@ export async function createApp(options: { directory: string; dist?: string; run
         reasoning: z.enum(['auto', 'none', 'low', 'medium', 'high', 'max']).optional(),
         webSearch: z.boolean().optional(),
         permission: z.enum(['read-only', 'ask', 'auto', 'trusted']).optional(),
+        continuousReview: z.boolean().optional(),
         execution: z
           .object({
             backend: z.enum(['approval-host', 'native-windows', 'docker', 'mxc']),
@@ -455,6 +456,14 @@ export async function createApp(options: { directory: string; dist?: string; run
         'Stop the current run before changing its configuration.',
         409,
       );
+    if ((data.permission ?? c.permission) !== 'auto') {
+      assert(
+        !data.continuousReview,
+        'REVIEW_MODE',
+        'Continuous review requires automatic approval.',
+      );
+      if (c.continuousReview) data.continuousReview = false;
+    }
     if (data.profileId) {
       config.profile(data.profileId);
       if (data.profileId !== c.profileId && data.reasoning === undefined) data.reasoning = 'auto';

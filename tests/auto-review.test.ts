@@ -207,7 +207,7 @@ test('new instructions, configuration or changed action invalidate approval', as
       const result = await reviewer.review(f.run, payload, new AbortController().signal);
       assert.equal(result.decision, 'ask');
       assert.match(result.reason, /changed/);
-      assert.equal(result.policyVersion, '2026-10-23.5');
+      assert.equal(result.policyVersion, '2026-12-14.1');
     } finally {
       f.store.close();
     }
@@ -585,6 +585,141 @@ test('an otherwise eligible review missing its authorization citation gets one i
     f.store.close();
   }
 });
+test('missing human citations in a partially understood action are repaired once without erasing uncertainty', async () => {
+  for (const second of [[0], [93]]) {
+    const f = await setup();
+    let calls = 0;
+    try {
+      const reviewer = new AutoReview(f.store, f.config, () => ({
+        complete: async (req) => {
+          calls++;
+          if (calls === 2) assert.match(req.messages[0].content, /only from \[0\]/);
+          return {
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({
+                ...JSON.parse(approved()),
+                risk: 'medium',
+                authorization: 'implicit',
+                evidence: calls === 1 ? [0, 92] : second,
+                effectsKnown: calls !== 1,
+              }),
+            },
+            usage: { input: 4, output: 2, cached: 0, measured: true },
+          };
+        },
+      }));
+      const review = await reviewer.review(
+        f.run,
+        { command: 'python script.py' },
+        new AbortController().signal,
+      );
+      assert.equal(calls, 2);
+      assert.equal(review.citationRepair, true);
+      assert.equal(review.decision, 'ask');
+      assert.equal(review.replan?.kind, second[0] === 0 ? 'inspect' : undefined);
+      assert.equal(review.usage.input, 8);
+    } finally {
+      f.store.close();
+    }
+  }
+});
+
+test('independent commands each receive their own evidence repair allowance up to the overall cap', async () => {
+  const f = await setup();
+  let n = 0;
+  try {
+    f.store.put('conversation', { id: 'chat', permission: 'auto', continuousReview: true });
+    const inputs = new Inputs(f.store, async () => ({
+      decision: 'ask',
+      cache: { requestHash: 'hash-' + ++n },
+      replan: { kind: 'inspect', instruction: 'Check the requested script.' },
+    }));
+    for (let i = 0; i < 12; i++)
+      await assert.rejects(
+        inputs.request(
+          f.run,
+          'approval',
+          { command: 'script ' + Math.floor(i / 3) },
+          new AbortController().signal,
+        ),
+        { code: 'REVIEW_NEEDS_EVIDENCE' },
+      );
+    assert.equal(f.store.list('review-replan').length, 12);
+    await assert.rejects(
+      inputs.request(f.run, 'approval', { command: 'script new' }, new AbortController().signal),
+      { code: 'REVIEW_DEFERRED' },
+    );
+    assert.equal(f.store.list('review-replan').length, 12);
+    assert.equal(f.store.pendingInputs().length, 0);
+  } finally {
+    f.store.close();
+  }
+});
+
+test('a script must be present and unchanged under the selected working directory even if a reviewer infers approval', async (t) => {
+  const { FileScope } = await import('../server/services/paths.js');
+  const { mkdir, writeFile, rm } = await import('node:fs/promises');
+  const { prepareCommandReview } = await import('../server/services/command-review-binding.js');
+  const root = await mkdtemp(join(tmpdir(), 'review-actual-script-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const f = await setup();
+  t.after(() => f.store.close());
+  const folder = join(root, 'episode');
+  const script = join(folder, 'check.py');
+  const files = new FileScope([root]);
+  const request = {
+    command: 'cd /d "episode" && python -X utf8 check.py audit > audit.log 2>&1',
+    cwd: root,
+    backend: 'approval-host',
+  };
+  await mkdir(folder);
+  await writeFile(join(root, 'check.py'), 'ROOT_DECOY');
+  let change = false;
+  const reviewer = new AutoReview(
+    f.store,
+    f.config,
+    () => ({
+      complete: async (req) => {
+        assert.doesNotMatch(req.messages[1].content, /ROOT_DECOY/);
+        if (change) await writeFile(script, 'modified');
+        return {
+          message: { role: 'assistant', content: approved() },
+          usage: { input: 10, output: 2, cached: 0, measured: true },
+        };
+      },
+    }),
+    async () => files,
+  );
+  const inputs = new Inputs(f.store, (...args) => reviewer.review(...args));
+  const signal = new AbortController().signal;
+  await assert.rejects(inputs.request(f.run, 'approval', request, signal), {
+    code: 'REVIEW_NEEDS_EVIDENCE',
+  });
+  await assert.rejects(inputs.request(f.run, 'approval', request, signal), {
+    code: 'REVIEW_DEFERRED',
+  });
+  assert.equal(f.store.pendingInputs().length, 0);
+  assert.equal(f.store.list<any>('input')[0].status, 'deferred');
+  assert.equal(f.store.list<any>('approval-review')[0].sourceEvidence[0].reasonCode, 'missing');
+  await writeFile(script, 'SCOPED_SCRIPT');
+  const { binding } = await prepareCommandReview(files, request);
+  const action = { ...request, commandSourceBinding: binding };
+  const reviewed = await reviewer.review(f.run, action, signal);
+  assert.equal(reviewed.decision, 'allow');
+  assert.equal(reviewed.sourceEvidence[0].path, '@0/episode/check.py');
+  assert.doesNotMatch(JSON.stringify(reviewed), /SCOPED_SCRIPT/);
+  change = true;
+  await assert.rejects(inputs.request(f.run, 'approval', action, signal), {
+    code: 'REVIEW_SOURCE_CHANGED',
+  });
+  const changed = await reviewer.review(f.run, action, signal);
+  assert.equal(changed.sourceChanged, true);
+  assert.equal(changed.decision, 'ask');
+  assert.equal(changed.usage, undefined);
+  assert.equal(f.store.unknownEffects('chat').length, 0);
+});
+
 test('concurrent malformed reviews share one bounded repair and count usage once', async () => {
   const f = await setup();
   let calls = 0;

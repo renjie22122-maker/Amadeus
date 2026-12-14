@@ -18,7 +18,9 @@ export async function finalizeRun(
     );
   };
   if (pending()) return 'input_pending';
-  if (run.recoveryOnly && store.unknownEffects(run.conversationId).length) {
+  const unresolved = run.recoveryOnly && store.unknownEffects(run.conversationId).length;
+  const deferred = store.eventsForRun(run.id, ['input.deferred']).length;
+  if (unresolved || deferred) {
     return store.transaction(() => {
       if (pending()) return 'input_pending' as const;
       if (candidate) {
@@ -33,7 +35,11 @@ export async function finalizeRun(
       store.transition(
         run.id,
         'interrupted',
-        'Read-only inspection finished. Some operation outcomes remain unresolved; no side effects were replayed.',
+        unresolved
+          ? 'Read-only inspection finished. Some operation outcomes remain unresolved; no side effects were replayed.'
+          : 'Decisions deferred: ' +
+              deferred +
+              '. Review the saved requests before continuing. No deferred action was executed.',
       );
       return 'interrupted' as const;
     });
