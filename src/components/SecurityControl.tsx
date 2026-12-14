@@ -6,12 +6,14 @@ export function SecurityControl({
   conversation,
   settings,
   disabled,
+  running = false,
   zh,
   onChange,
 }: {
   conversation: Conversation;
   settings: Settings;
   disabled: boolean;
+  running?: boolean;
   zh: boolean;
   onChange: (patch: Record<string, unknown>) => void;
 }) {
@@ -43,13 +45,21 @@ export function SecurityControl({
         (continuous ? continuousLabel : names[conversation.permission])
       }
       icon={<Shield size={15} />}
-      disabled={disabled}
+      disabled={false}
     >
       <div className="security-control">
         <strong>{zh ? '当前对话的权限与安全' : 'Access and security for this chat'}</strong>
+        {running && (
+          <p className="muted">
+            {zh
+              ? '运行中审批方式和执行环境保持不变。'
+              : 'Approval mode and execution environment stay fixed during this run.'}
+          </p>
+        )}
         <label>
           {zh ? '审批方式' : 'Approval'}
           <select
+            disabled={disabled || running}
             value={conversation.permission}
             onChange={(e) => {
               const permission = e.target.value;
@@ -88,17 +98,24 @@ export function SecurityControl({
                 {continuous ? (zh ? '已开启' : 'On') : zh ? '未开启' : 'Off'}
               </span>
             </label>
+            {running && (
+              <p className="muted">
+                {zh
+                  ? '更改从下一项请求生效，正在审核或等待你处理的请求保持原样。'
+                  : 'Changes apply to the next request. Reviews in progress and pending requests stay unchanged.'}
+              </p>
+            )}
             <p className="muted">
               {zh
-                ? '自动审核和权限限制仍生效。开启后，需你审批或回答的步骤会暂缓，原操作不会执行或重复提交。助手可继续独立工作。任务结束后，关闭值守，核对暂缓项后再继续。'
-                : 'Automatic review and permission limits still apply. Steps that need your approval or answer are deferred without execution or resubmission. Independent work can continue. After the run, turn off continuous review, check deferred steps and continue.'}
+                ? '开启后，需你审批或回答的步骤会暂缓，助手可继续独立工作。关闭后可核对暂缓项，原操作不会自动重试。'
+                : 'When on, steps needing your decision are deferred so independent work can continue. Turn it off to review deferred items. Actions are never retried automatically.'}
             </p>
           </div>
         )}
         <label>
           {zh ? '执行环境' : 'Execution environment'}
           <select
-            disabled={readonly}
+            disabled={disabled || running || readonly}
             value={mode}
             onChange={(e) => {
               const v = e.target.value;
@@ -163,11 +180,12 @@ export function SecurityControl({
         )}
         <small>
           {zh
-            ? '仅影响本对话；运行中不可修改。解释器与镜像在设置中配置。'
-            : 'Applies to this chat only; locked while running. Configure interpreters and images in Settings.'}
+            ? '仅影响本对话。解释器与镜像在设置中配置。'
+            : 'Applies to this chat only. Configure interpreters and images in Settings.'}
         </small>
         {conversation.execution && (
           <button
+            disabled={disabled || running}
             onClick={() => {
               if (
                 confirm(

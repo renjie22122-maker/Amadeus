@@ -149,6 +149,12 @@ function backgroundLabel(data: AgentEvent['data'], zh: boolean) {
     parts.push(zh ? '未执行，需补充审核依据' : 'Not started, additional evidence needed');
   else if (data.notStarted && data.errorCode === 'REVIEW_SOURCE_CHANGED')
     parts.push(zh ? '未执行，审核期间文件已变化' : 'Not started, source changed during review');
+  else if (data.notStarted && data.errorCode === 'REVIEW_INSTRUCTIONS_CHANGED')
+    parts.push(
+      zh
+        ? '未执行，启动前收到新指令，需重新核对'
+        : 'Not started, new instructions received before launch',
+    );
   else if (data.notStarted && data.errorCode === 'REVIEW_DEFERRED')
     parts.push(zh ? '未执行，已暂缓待你核对' : 'Not started, deferred for your review');
   else if (data.notStarted) parts.push(zh ? '未执行' : 'Not started', data.errorCode);
@@ -156,7 +162,12 @@ function backgroundLabel(data: AgentEvent['data'], zh: boolean) {
   parts.push(data.jobId || data.id);
   if (
     !data.notStarted ||
-    !['REVIEW_NEEDS_EVIDENCE', 'REVIEW_SOURCE_CHANGED', 'REVIEW_DEFERRED'].includes(data.errorCode)
+    ![
+      'REVIEW_NEEDS_EVIDENCE',
+      'REVIEW_SOURCE_CHANGED',
+      'REVIEW_INSTRUCTIONS_CHANGED',
+      'REVIEW_DEFERRED',
+    ].includes(data.errorCode)
   )
     parts.push((data.stdout || data.error || '').slice(-160));
   return parts.filter(Boolean).join(' · ');
@@ -473,6 +484,16 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
   const pending = input.status === 'pending';
   const deferred = input.status === 'deferred';
   const risk = approvalPresentation(input.payload, zh);
+  const clarification = !risk.superseded && input.payload.clarification;
+  const { autoReview } = input.payload;
+  const reviewSummary = [
+    risk.updates,
+    !risk.superseded && autoReview?.reason,
+    autoReview?.usage &&
+      ((autoReview.usage.input || 0) + (autoReview.usage.output || 0)).toLocaleString() + ' tokens',
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const inspection = input.kind === 'approval' && input.payload.action === 'resolve-effect';
   const { effectId, tool, evidence } = input.payload;
   const canConfirm =
@@ -581,7 +602,7 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
                 ? '这是暂缓记录，助手可继续独立工作。任务结束后，请核对这一步。若开启了持续值守，请在「权限与安全」中关闭后再继续。'
                 : 'This deferred record is read-only. Independent work can continue. Review this step when the run ends. If continuous review is on, turn it off under Access before continuing.'}
             </p>
-            {input.payload.clarification && <p>{input.payload.clarification}</p>}
+            {clarification && <p>{clarification}</p>}
             {input.kind === 'question' && !!input.payload.options?.length && (
               <ul>
                 {input.payload.options.map((value: string, index: number) => (
@@ -672,7 +693,7 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
               <div className="review-question" role="note">
                 <strong>{zh ? '需要你确认' : 'Your confirmation is needed'}</strong>
                 <p>
-                  {input.payload.clarification ||
+                  {clarification ||
                     (zh
                       ? '是否允许执行下方这一项具体操作？请核对对象、范围及审核原因；批准仅限本次。'
                       : 'May I carry out the exact operation below? Review its target, scope and assessment. Approval applies once only.')}
@@ -703,17 +724,7 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
                   : '后台审批：可先做独立工作；此命令获批后才执行，等待审批不计入命令执行时限。'}
               </p>
             )}
-            {input.payload.autoReview && (
-              <p className="review-rationale">
-                {input.payload.autoReview.reason} ·{' '}
-                {input.payload.autoReview.usage
-                  ? (
-                      (input.payload.autoReview.usage.input || 0) +
-                      (input.payload.autoReview.usage.output || 0)
-                    ).toLocaleString() + ' tokens'
-                  : ''}
-              </p>
-            )}
+            {reviewSummary && <p className="review-rationale">{reviewSummary}</p>}
             {input.payload.autoReview?.cache && (
               <details>
                 <summary>

@@ -207,7 +207,7 @@ test('new instructions, configuration or changed action invalidate approval', as
       const result = await reviewer.review(f.run, payload, new AbortController().signal);
       assert.equal(result.decision, 'ask');
       assert.match(result.reason, /changed/);
-      assert.equal(result.policyVersion, '2026-12-14.1');
+      assert.equal(result.policyVersion, '2026-12-14.2');
     } finally {
       f.store.close();
     }

@@ -1,4 +1,5 @@
 import { projectRoutes } from './project-routes.js';
+import { canAdjustRun, liveControls } from '../core/live-settings.js';
 import { messageRoutes } from './message-routes.js';
 import { decodePreview } from '../services/text-decoding.js';
 import { settingsRoutes } from './settings-routes.js';
@@ -408,8 +409,9 @@ export async function createApp(options: { directory: string; dist?: string; run
   });
   app.patch<{ Params: { id: string } }>('/api/conversations/:id', async (req) => {
     const c = store.get<Conversation>('conversation', req.params.id);
-    const data = z
+    const { liveRunId, ...data } = z
       .object({
+        liveRunId: z.string().min(1).optional(),
         title: z.string().min(1).max(120).optional(),
         pinned: z.boolean().optional(),
         archived: z.boolean().optional(),
@@ -449,7 +451,21 @@ export async function createApp(options: { directory: string; dist?: string; run
         memoryPolicy: z.enum(['inherit', 'override']).optional(),
       })
       .parse(req.body);
-    if (runtime.active(c.id))
+    const active = runtime.active(c.id);
+    if (liveRunId !== undefined) {
+      assert(
+        active && active.id === liveRunId && canAdjustRun(c, active),
+        'RUN_CHANGED',
+        'This task has ended, changed, or does not accept live settings.',
+        409,
+      );
+      assert(
+        Object.keys(data).every((k) => liveControls.some((field) => field === k)),
+        'RUN_ACTIVE',
+        'Permissions and execution boundaries cannot be changed on a running task.',
+        409,
+      );
+    } else if (active)
       assert(
         Object.keys(data).every((k) => ['title', 'pinned'].includes(k)),
         'RUN_ACTIVE',
@@ -468,6 +484,15 @@ export async function createApp(options: { directory: string; dist?: string; run
       config.profile(data.profileId);
       if (data.profileId !== c.profileId && data.reasoning === undefined) data.reasoning = 'auto';
     }
+    if (liveRunId && (data.profileId || data.reasoning))
+      assert(
+        config
+          .profile(data.profileId || c.profileId)
+          .efforts.includes(data.reasoning ?? c.reasoning),
+        'REASONING_UNAVAILABLE',
+        'Choose a reasoning level supported by the selected model.',
+        409,
+      );
     if (data.subagentModels) {
       if (data.subagentModels.defaultProfileId)
         config.profile(data.subagentModels.defaultProfileId);

@@ -8,6 +8,7 @@ export function ModelControl({
   profileId,
   policy,
   locked,
+  running = false,
   zh,
   onSave,
   onConfigure,
@@ -17,6 +18,7 @@ export function ModelControl({
   profileId: string;
   policy?: SubagentModels | null;
   locked: boolean;
+  running?: boolean;
   zh: boolean;
   onSave: (patch: Record<string, unknown>) => Promise<void>;
   onConfigure: () => void;
@@ -43,8 +45,37 @@ export function ModelControl({
   const changed =
     JSON.stringify(draft) !==
     JSON.stringify(policy || { defaultProfileId: null, allowedProfileIds: [] });
-  async function save(patch: Record<string, unknown>) {
+  async function save(patch: {
+    profileId?: string;
+    reasoning?: string;
+    subagentModels?: SubagentModels;
+  }) {
     if (busy || locked) return;
+    if (running) {
+      const next = patch.subagentModels;
+      const targets = new Set<string>();
+      if (patch.profileId && patch.profileId !== profileId) targets.add(patch.profileId);
+      if (next) {
+        if ((next.defaultProfileId || profileId) !== (policy?.defaultProfileId || profileId))
+          targets.add(next.defaultProfileId || profileId);
+        for (const id of next.allowedProfileIds)
+          if (!policy?.allowedProfileIds.includes(id)) targets.add(id);
+      }
+      if (targets.size) {
+        const destinations = profiles
+          .filter((p) => targets.has(p.id))
+          .map((p) => (p.name || p.model) + ' · ' + details(p))
+          .join('\n');
+        const notice = next
+          ? zh
+            ? '要为后续委派更改连接吗？新委派的对话和工具上下文可能发送至下列连接。正在运行的成员保持原样。'
+            : 'Change connections for future delegation? New delegated conversations and tool context may go to the following connections. Running members keep their settings.'
+          : zh
+            ? '要在运行中切换模型吗？从下一次主模型请求起，对话和工具上下文将发送到下列连接。已发出的请求不会重跑。'
+            : 'Switch models during this run? The next main request will send conversation and tool context to the connection below. Requests already sent will not run again.';
+        if (!confirm(notice + '\n\n' + destinations)) return;
+      }
+    }
     setBusy(true);
     onBusy(true);
     setError('');
@@ -109,9 +140,7 @@ export function ModelControl({
       </div>
       {locked && (
         <p className="control-description">
-          {zh
-            ? '任务运行或发送中，暂不能修改模型配置。'
-            : 'Model settings are locked while running or sending.'}
+          {zh ? '当前暂不能修改模型配置。' : 'Model settings are temporarily locked.'}
         </p>
       )}
       {!profiles.length && (
@@ -140,7 +169,15 @@ export function ModelControl({
                 className={'model-option' + (p.id === profileId ? ' selected' : '')}
                 aria-pressed={p.id === profileId}
                 disabled={locked || busy}
-                onClick={() => void save({ profileId: p.id, reasoning: 'auto' })}
+                onClick={() => {
+                  if (p.id === profileId) return;
+                  const reasoning = p.efforts?.includes('auto')
+                    ? 'auto'
+                    : p.efforts?.includes(p.reasoning)
+                      ? p.reasoning
+                      : p.efforts?.[0] || 'auto';
+                  void save({ profileId: p.id, reasoning });
+                }}
               >
                 <span>
                   <strong>{p.name || p.model}</strong>
@@ -162,8 +199,8 @@ export function ModelControl({
           </div>
           <p className="control-description">
             {zh
-              ? '切换保留对话记录，思考档位恢复自动。历史上下文会发送到所选 API；不同模型的费用、上下文和图片能力可能不同。'
-              : 'Switching keeps history and resets reasoning to Auto. Context is sent to the selected API; cost, context and vision capabilities may differ.'}
+              ? '切换从下次主模型请求生效，对话和工具上下文将发送至新连接。思考强度重置为该连接支持的默认档位，费用和能力可能变化。'
+              : 'The next main request will send conversation and tool context to the selected connection. Reasoning resets to a supported default. Costs and capabilities may change.'}
           </p>
         </>
       ) : (

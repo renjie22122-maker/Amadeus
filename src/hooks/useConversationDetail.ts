@@ -134,13 +134,18 @@ export function useConversationDetail({
   const update = async (data: any, targetId = selected) => {
     const key = targetId;
     if (!key) return;
-    const pending = { ...patches.current.get(key), ...data };
-    patches.current.set(key, pending);
-    setDetail((old) =>
-      old?.conversation.id === key
-        ? { ...old, conversation: { ...old.conversation, ...pending } }
-        : old,
-    );
+    // The run ID is a server precondition. During a run, wait for confirmation
+    // before showing a model destination or an approval preference as active.
+    const { liveRunId, ...changes } = data;
+    const pending = liveRunId ? undefined : { ...patches.current.get(key), ...changes };
+    if (pending) {
+      patches.current.set(key, pending);
+      setDetail((old) =>
+        old?.conversation.id === key
+          ? { ...old, conversation: { ...old.conversation, ...pending } }
+          : old,
+      );
+    }
     const operation = updateQueue.current
       .catch(() => {})
       .then(() => api('/conversations/' + key, data, 'PATCH'));
@@ -150,7 +155,7 @@ export function useConversationDetail({
       // Invalidate snapshots requested before this write, so they cannot undo the UI.
       loadVersions.current.set(key, (loadVersions.current.get(key) || 0) + 1);
       loading.current.delete(key);
-      if (patches.current.get(key) === pending) patches.current.delete(key);
+      if (pending && patches.current.get(key) === pending) patches.current.delete(key);
       const current = { ...saved, ...patches.current.get(key) };
       setDetail((old) => (old?.conversation.id === key ? { ...old, conversation: current } : old));
       const cached = detailCache.current.get(key);
@@ -161,8 +166,8 @@ export function useConversationDetail({
           : old,
       );
     } catch (error) {
-      if (patches.current.get(key) === pending) {
-        patches.current.delete(key);
+      if (!pending || patches.current.get(key) === pending) {
+        if (pending) patches.current.delete(key);
         loading.current.delete(key);
         await load(key);
       }

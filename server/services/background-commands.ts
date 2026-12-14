@@ -13,6 +13,8 @@ export function backgroundGuidance(job: CommandJob) {
   if (!job.notStarted) return;
   if (job.errorCode === 'REVIEW_DEFERRED')
     return 'No approval was granted. The command never started. Do not repeat the proposal. Finish independent work and report the pending decision.';
+  if (job.errorCode === 'REVIEW_INSTRUCTIONS_CHANGED')
+    return 'Nothing started. Consider the latest human instruction before proposing a new action. Do not repeat a cancelled action.';
   if (job.errorCode === 'REVIEW_NEEDS_EVIDENCE' || job.errorCode === 'REVIEW_SOURCE_CHANGED')
     return 'Command did NOT start. No approval was granted. First do independent read-only checks within existing permissions. Do not repeat the original command. Only request a new review with changed evidence or a narrower proposal.';
   return 'Command did not start. Respect the original decision and scope. Do not resubmit it automatically.';

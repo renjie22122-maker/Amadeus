@@ -4,6 +4,7 @@ import { ControlPopover } from './ControlPopover';
 export function DelegationControl({
   value,
   disabled,
+  running = false,
   onChange,
   zh = false,
   depth,
@@ -15,6 +16,7 @@ export function DelegationControl({
 }: {
   value: string;
   disabled: boolean;
+  running?: boolean;
   onChange: (v: string) => void;
   zh?: boolean;
   depth: number;
@@ -88,11 +90,15 @@ export function DelegationControl({
           <p className="control-description">
             {disabled
               ? zh
-                ? '当前任务运行中，协作方式暂时锁定。运行管理仍可使用。'
-                : 'Team setup is locked during a run. Runtime management remains available.'
-              : zh
-                ? '选择何时协作，以及团队如何组织。'
-                : 'Choose when to collaborate and how to organize the team.'}
+                ? '暂时无法更改协作方式，仍可查看运行管理。'
+                : 'Team setup is temporarily locked. Runtime management remains available.'
+              : running
+                ? zh
+                  ? '保存后用于后续委派。已在运行的成员会继续原任务。'
+                  : 'Changes apply to future delegation. Active members keep their current assignments.'
+                : zh
+                  ? '选择何时协作，以及团队如何组织。'
+                  : 'Choose when to collaborate and how to organize the team.'}
           </p>
           <div
             className="delegation-options"

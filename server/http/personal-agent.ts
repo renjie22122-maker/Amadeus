@@ -466,9 +466,10 @@ export function personalAgentRoutes(
     app.post(
       surface === 'dot' ? '/api/personal/dot/draft-suggestion' : '/api/composer/next-prompt',
       async (req, reply) => {
-        const { conversationId, draft, mode, profileKey } = z
+        const { conversationId, draft, mode, profileKey, profileId } = z
           .object({
             conversationId: z.string().min(1),
+            profileId: z.string().min(1).optional(),
             draft: z.string().max(2000),
             profileKey: z.string().length(64).optional(),
             mode: z.enum(['sentence', 'paragraph', 'grammar', 'followup']),
@@ -498,7 +499,12 @@ export function personalAgentRoutes(
                 .selectedEvents(conversationId, ['user.message', 'assistant.message'], 4)
                 .map((e) => ({ speaker: e.type, text: String(e.data.text || '').slice(-1200) }))
             : [];
-        if (surface === 'composer' && (!context.length || service.runtime.active(conversationId)))
+        if (
+          surface === 'composer' &&
+          (!context.length ||
+            (profileId && conversation.profileId !== profileId) ||
+            (service.runtime.active(conversationId) && (!draft.trim() || !profileId)))
+        )
           return { suggestion: '' };
         const original = service.runtime.config.profile(conversation.profileId);
         if (profileKey)

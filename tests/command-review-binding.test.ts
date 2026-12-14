@@ -124,6 +124,27 @@ test('a changed script invalidates foreground and background approval before eit
   }
 });
 
+test('steering between approval and source revalidation blocks both launch paths', async (t) => {
+  for (const background of [false, true]) {
+    const f = await fixture(t, 'auto');
+    await f.write('# test');
+    const read = f.ctx.files.readBytes.bind(f.ctx.files);
+    f.ctx.inputs = new Inputs(f.store, async () => {
+      f.ctx.files.readBytes = async (...args) => {
+        f.store.event('chat', 'run', 'user.message', {
+          origin: 'user',
+          text: 'Stop',
+          steering: true,
+        });
+        return read(...args);
+      };
+      return { decision: 'allow', reason: 'synthetic' };
+    });
+    await assert.rejects(f.invoke(background), { code: 'REVIEW_INSTRUCTIONS_CHANGED' });
+    assert.equal(f.launches(), 0);
+  }
+});
+
 test('legacy command grants cannot skip the first script review, and a changed script needs fresh consent', async (t) => {
   const f = await fixture(t);
   await f.write('print(1)');

@@ -1,4 +1,5 @@
 import { replaceOnce } from '../foundation/literal-edit.js';
+import { guardApprovedInstructions } from '../services/message-source.js';
 import { archiveExtension, readArchiveAttachment } from '../services/archive-reader.js';
 import { repairAttachmentText } from '../services/attachment-text-repair.js';
 import { installOfficeTools } from './office-tools.js';
@@ -233,6 +234,7 @@ export class ToolRegistry {
         'This isolated copy is merged or uncertain. Create a new isolated worker or reconcile the interrupted merge before modifying it.',
       );
     let reviewedFiles: Awaited<ReturnType<typeof prepareFileReview>>;
+    let checkInstructions: (() => void) | undefined;
     if (
       def.effect === 'write' &&
       (ctx.config.get().approveFileWrites ||
@@ -253,6 +255,7 @@ export class ToolRegistry {
         },
         ctx.signal,
       );
+      checkInstructions = guardApprovedInstructions(ctx.store, ctx.run.conversationId);
       if (
         !this.specs({
           ...ctx,
@@ -292,6 +295,7 @@ export class ToolRegistry {
         )
       : null;
     await reviewedFiles?.revalidate();
+    checkInstructions?.();
     try {
       if (ctx.callId && (def.atomic || def.coordination)) {
         const receipt = prepareCoordination(
@@ -652,9 +656,11 @@ export function tools() {
             approvalId ? { id: approvalId, background: true } : undefined,
           );
           signal.throwIfAborted();
+          const check = guardApprovedInstructions(c.store, c.run.conversationId);
           await c.files.resolve('@' + a.folder + '/.');
           await sources.revalidate();
           signal.throwIfAborted();
+          check();
           if (executionSignature(c) !== approvedEnvironment)
             throw new NotStartedError(
               'EXECUTION_CHANGED',

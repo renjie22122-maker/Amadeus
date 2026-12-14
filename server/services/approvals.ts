@@ -91,7 +91,7 @@ export class Inputs {
     if (grant) {
       item.status = 'answered';
       item.answer = 'Approved by remembered scope ' + grant.id;
-      item.payload = { ...item.payload, rememberedGrantId: grant.id };
+      item.payload = { ...item.payload, rememberedGrantId: grant.id, usedRememberedGrant: true };
       this.store.put('input', item);
       this.store.event(run.conversationId, run.id, 'input.requested', { ...item });
       this.store.event(run.conversationId, run.id, 'input.answered', {

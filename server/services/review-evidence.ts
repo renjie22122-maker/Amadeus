@@ -194,15 +194,17 @@ export async function inspectReviewSources(
   return results;
 }
 export function recentExecutionEvidence(store: import('../storage/store.js').Store, run: Run) {
-  return store
-    .events(run.conversationId)
-    .filter(
-      (e) =>
-        e.runId === run.id &&
-        e.type === 'tool.completed' &&
-        ['run_command', 'wait_background_command', 'background_commands'].includes(e.data.name),
+  const latest = store.db
+    .prepare(
+      `SELECT id,data FROM events
+      WHERE conversation_id=? AND run_id=? AND type='tool.completed'
+        AND json_extract(data,'$.name') IN ('run_command','wait_background_command','background_commands')
+      ORDER BY id DESC LIMIT 4`,
     )
-    .slice(-4)
+    .all(run.conversationId, run.id) as { id: number; data: string }[];
+  return latest
+    .reverse()
+    .map(({ id, data }) => ({ id, data: JSON.parse(data) }))
     .map((e) => ({
       eventId: e.id,
       tool: e.data.name,

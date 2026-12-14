@@ -99,6 +99,40 @@ export function Composer({
 }: ComposerProps) {
   const modelBusy = useRef(false);
   const [modelSaving, setModelSaving] = useState(false);
+  const [optionSaving, setOptionSaving] = useState(false);
+  const localChat =
+    !!conversation &&
+    !conversation.remoteChatOnly &&
+    !conversation.remoteMemoryOnly &&
+    !conversation.parentId &&
+    !conversation.isolationId &&
+    !conversation.archived;
+  const limitedRun =
+    !!running &&
+    (!localChat ||
+      !run ||
+      run.conversationId !== conversation?.id ||
+      !!run.parentRunId ||
+      run.depth > 0 ||
+      !!run.scheduledTaskId ||
+      !!run.recoveredFrom ||
+      !!run.recoveryOnly ||
+      !!run.controlTicket);
+  const optionsLocked = !ready || sending || modelSaving || optionSaving || limitedRun;
+  function saveOptions(patch: Record<string, unknown>, id = conversation?.id) {
+    return update(running && run ? { ...patch, liveRunId: run.id } : patch, id);
+  }
+  function changeOption(patch: Record<string, unknown>) {
+    if (optionsLocked) return;
+    void action(async () => {
+      setOptionSaving(true);
+      try {
+        await saveOptions(patch);
+      } finally {
+        setOptionSaving(false);
+      }
+    });
+  }
   const [preview, setPreview] = useState(false);
   useComposerHeight(draftRef, draft, preview);
   const [more, setMore] = useState(false);
@@ -111,18 +145,24 @@ export function Composer({
   const [composing, setComposing] = useState(false);
   const [candidate, setCandidate] = useState<{ key: string; text: string } | null>(null);
   const skipped = useRef('');
-  const suggestionKey = JSON.stringify([conversation?.id, run?.id, run?.status, draft]);
+  const suggestionFor = (text: string) =>
+    JSON.stringify([conversation?.id, conversation?.profileId, run?.id, run?.status, text]);
+  const suggestionKey = suggestionFor(draft);
   const eligible =
-    !!conversation &&
-    !conversation.remoteChatOnly &&
-    !conversation.remoteMemoryOnly &&
-    !running &&
+    localChat &&
+    ready &&
+    !limitedRun &&
+    !modelSaving &&
     !sending &&
     !preview &&
     !composing &&
     !uploading &&
     !pending &&
-    run?.status === 'completed';
+    (running ? !!draft.trim() : run?.status === 'completed');
+  useEffect(() => {
+    setCandidate(null);
+    skipped.current = '';
+  }, [conversation?.id, conversation?.profileId]);
   const visibleCandidate =
     suggestEnabled && eligible && candidate?.key === suggestionKey ? candidate.text : '';
   useEffect(() => {
@@ -133,7 +173,12 @@ export function Composer({
       try {
         const result = await api(
           '/composer/next-prompt',
-          { conversationId: conversation.id, draft: draft.slice(-2000), mode: 'followup' },
+          {
+            conversationId: conversation.id,
+            profileId: conversation.profileId,
+            draft: draft.slice(-2000),
+            mode: 'followup',
+          },
           'POST',
           {},
           controller.signal,
@@ -148,8 +193,8 @@ export function Composer({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [suggestEnabled, eligible, suggestionKey, conversation?.id, draft]);
-  const blocked = !ready || sending || uploading || modelSaving || !!pending;
+  }, [suggestEnabled, eligible, suggestionKey, conversation?.id, conversation?.profileId, draft]);
+  const blocked = !ready || sending || uploading || modelSaving || optionSaving || !!pending;
   const canSend =
     !blocked &&
     !attachmentIssue &&
@@ -388,7 +433,7 @@ export function Composer({
                 e.preventDefault();
                 if (e.key === 'Tab') {
                   const next = draft + visibleCandidate;
-                  skipped.current = JSON.stringify([conversation?.id, run?.id, run?.status, next]);
+                  skipped.current = suggestionFor(next);
                   setDraft(next);
                 } else skipped.current = suggestionKey;
                 setCandidate(null);
@@ -419,6 +464,7 @@ export function Composer({
                   localStorage.setItem('amadeus-next-prompt', suggestEnabled ? 'off' : 'on');
                   setSuggestEnabled(!suggestEnabled);
                   setCandidate(null);
+                  skipped.current = '';
                 }}
               >
                 {zh ? '输入建议' : 'Suggestions'}
@@ -427,16 +473,18 @@ export function Composer({
               {conversation && (
                 <>
                   <ReasoningSlider
+                    key={conversation.id + ':' + conversation.profileId + ':' + optionSaving}
                     label={t('reasoning')}
                     zh={zh}
-                    disabled={!!running}
+                    disabled={optionsLocked}
                     value={conversation.reasoning}
                     efforts={profile?.efforts || ['auto']}
-                    onChange={(reasoning) => void action(() => update({ reasoning }))}
+                    onChange={(reasoning) => changeOption({ reasoning })}
                   />
                   <DelegationControl
+                    running={!!running}
                     mode={conversation.teamMode || 'auto'}
-                    onModeChange={(teamMode) => void action(() => update({ teamMode }))}
+                    onModeChange={(teamMode) => changeOption({ teamMode })}
                     management={
                       detail?.teamSpace ? (
                         <TeamAutomationControls
@@ -450,13 +498,24 @@ export function Composer({
                       ) : undefined
                     }
                     value={conversation.teamStrategy || 'auto'}
-                    disabled={!!running}
+                    disabled={optionsLocked}
                     zh={zh}
-                    onChange={(teamStrategy) => void action(() => update({ teamStrategy }))}
+                    onChange={(teamStrategy) => changeOption({ teamStrategy })}
                     depth={state.settings.maxAgentDepth}
                     total={state.settings.maxChildren}
                     parallel={state.settings.maxParallelRuns}
                   />
+                  {running && (
+                    <small className="muted">
+                      {limitedRun
+                        ? zh
+                          ? '此任务运行时无法更改设置。'
+                          : 'Settings are fixed for this run.'
+                        : zh
+                          ? '模型和思考从下次主模型请求生效，协作设置仅影响后续委派。'
+                          : 'Model and reasoning changes apply to the next main request. Team changes apply to future delegation.'}
+                    </small>
+                  )}
                 </>
               )}
             </div>
@@ -487,7 +546,8 @@ export function Composer({
                 profiles={state.settings.profiles}
                 profileId={conversation?.profileId || state.settings.defaultProfileId}
                 policy={conversation?.subagentModels}
-                locked={!!running || sending}
+                running={!!running}
+                locked={!ready || limitedRun || sending || optionSaving}
                 zh={zh}
                 onConfigure={onConfigureModels}
                 onBusy={(busy) => {
@@ -496,7 +556,7 @@ export function Composer({
                 }}
                 onSave={async (patch) => {
                   const id = await ensureConversation();
-                  await update(patch, id);
+                  await saveOptions(patch, id);
                 }}
               />
               {conversation && (
@@ -504,9 +564,10 @@ export function Composer({
                   <SecurityControl
                     conversation={conversation}
                     settings={state.settings as any}
-                    disabled={!!running}
+                    running={!!running}
+                    disabled={optionsLocked}
                     zh={zh}
-                    onChange={(patch) => void action(() => update(patch))}
+                    onChange={changeOption}
                   />
                 </>
               )}

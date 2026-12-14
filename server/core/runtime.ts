@@ -42,6 +42,7 @@ import { profileKey } from './context-budget.js';
 import { ContextManager } from './context-manager.js';
 import { ToolExecutor } from './tool-executor.js';
 import { CognitiveController } from './cognitive-controller.js';
+import { applyLiveProfile, canAdjustRun, liveKey } from './live-settings.js';
 import { MemoryIndex } from '../services/memory-index.js';
 import { EventEmitter } from 'node:events';
 import { readFile, stat } from 'node:fs/promises';
@@ -512,7 +513,17 @@ export class Runtime implements TeamPort {
       const ctx = await this.context(run);
       await prepareResume(this.store, run, ctx.files);
       ctx.signal = signal;
-      const profile = { ...this.config.profile(run.profileId), reasoning: run.reasoning };
+      let profile = { ...this.config.profile(run.profileId), reasoning: run.reasoning };
+      const changedSettings = () => {
+        const current = this.store.get<Conversation>('conversation', run.conversationId);
+        if (!canAdjustRun(current, run)) return;
+        if (
+          liveKey(current) !== liveKey(ctx.conversation) ||
+          current.profileId !== profile.id ||
+          current.reasoning !== profile.reasoning
+        )
+          return current;
+      };
       const system = await this.system(run, ctx, profile);
       const [stableSystem, ...facts] = runtimeMessages(system);
       if (run.checkpoints[0]?.role === 'system') run.checkpoints[0] = stableSystem;
@@ -531,6 +542,31 @@ export class Runtime implements TeamPort {
       let lastPlanCheck: string | undefined;
       const cognitive = new CognitiveController(this.store);
       while (!signal.aborted) {
+        const next = changedSettings();
+        if (next) {
+          const selected = this.config.profile(next.profileId);
+          assert(
+            selected.efforts.includes(next.reasoning),
+            'REASONING_UNAVAILABLE',
+            'Choose a supported reasoning level.',
+          );
+          profile = { ...selected, reasoning: next.reasoning };
+          applyLiveProfile(run, profile);
+          ctx.conversation = restrictedChat(next);
+          const [instructions, ...snapshot] = runtimeMessages(await this.system(run, ctx, profile));
+          signal.throwIfAborted();
+          run.checkpoints[0] = instructions;
+          run.checkpoints.push(...snapshot);
+          this.store.put('run', run);
+          this.store.event(run.conversationId, run.id, 'run.settings_applied', {
+            profileId: profile.id,
+            reasoning: profile.reasoning,
+            teamStrategy: next.teamStrategy,
+            teamMode: next.teamMode,
+            continuousReview: next.continuousReview === true,
+          });
+          if (changedSettings()) continue;
+        }
         await checkUnattendedOutcomes(ctx);
         await this.dispatchTeam(run);
         const feedback = this.store.pendingRuntimeInbox(run.id);
@@ -652,18 +688,22 @@ export class Runtime implements TeamPort {
         const contextBudget = await this.contextManager.compact(run, profile, signal, modelTools);
         cognitive.context(run, contextBudget);
         this.store.put('run', run);
-        steps++;
+        if (changedSettings()) continue;
         const messageId = id();
-        this.streams.set(key, { conversationId: run.conversationId, messageId, text: '' });
-        this.store.event(run.conversationId, key, 'model.started', {
-          messageId,
-          model: profile.model,
-        });
         let result: ModelResult;
         try {
-          result = await this.modelPool.run(
+          const response = await this.modelPool.run<ModelResult | null>(
             signal,
             () => {
+              // Queue time is not a model step. Never spend a request on a
+              // connection that was superseded while waiting for the slot.
+              if (changedSettings()) return Promise.resolve(null);
+              steps++;
+              this.streams.set(key, { conversationId: run.conversationId, messageId, text: '' });
+              this.store.event(run.conversationId, key, 'model.started', {
+                messageId,
+                model: profile.model,
+              });
               const timeoutMs = recovery.start(profile.timeoutMs);
               if (!timeoutMs)
                 throw new AppError(
@@ -700,6 +740,8 @@ export class Runtime implements TeamPort {
             },
             this.executionScope(run),
           );
+          if (!response) continue;
+          result = response;
         } catch (error) {
           if (
             signal.aborted ||

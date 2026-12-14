@@ -26,6 +26,24 @@ export function reviewSourceStatus(
   }
 }
 
+function reviewUpdates(review: { messageUpdates?: number; refreshCount?: number }, zh: boolean) {
+  const { messageUpdates = 0, refreshCount = 0 } = review;
+  const parts: string[] = [];
+  if (Number.isSafeInteger(messageUpdates) && messageUpdates > 0)
+    parts.push(
+      zh
+        ? `审核已纳入 ${messageUpdates} 条新消息`
+        : `${messageUpdates} new message${messageUpdates === 1 ? '' : 's'} included in this review`,
+    );
+  if (Number.isSafeInteger(refreshCount) && refreshCount > 0)
+    parts.push(
+      zh
+        ? `自动复核 ${refreshCount} 轮`
+        : `${refreshCount} automatic recheck${refreshCount === 1 ? '' : 's'}`,
+    );
+  return parts.join(' · ');
+}
+
 // Presentation only: never use these labels to authorize execution.
 export function approvalPresentation(payload: Record<string, any>, zh: boolean) {
   const risk = approvalRisk(payload);
@@ -50,7 +68,38 @@ export function approvalPresentation(payload: Record<string, any>, zh: boolean) 
     'Check the target, read/write scope and external effects below; no complete assessment is available.',
   );
   const gaps: string[] = [];
+  // Older records have only this host-generated explanation and may retain a stale assessment.
+  const failureCode =
+    review?.failureCode ||
+    (review?.decision === 'ask' &&
+    review.reason ===
+      'Authorization context or action changed during review; review again with current evidence.'
+      ? 'REVIEW_AUTHORITY_CHANGED'
+      : undefined);
+  const superseded = [
+    'REVIEW_MESSAGES_CHANGED',
+    'REVIEW_AUTHORITY_CHANGED',
+    'REVIEW_USER_STOP',
+  ].includes(failureCode);
   const failures: Record<string, [string, string, string, string]> = {
+    REVIEW_MESSAGES_CHANGED: [
+      '新消息待核对',
+      'New messages need review',
+      '审核未能涵盖全部新消息。旧结论已失效，此操作未获自动批准。',
+      'The review could not cover all new messages. The previous assessment expired and no automatic approval was granted.',
+    ],
+    REVIEW_AUTHORITY_CHANGED: [
+      '审核依据已变化',
+      'Review context changed',
+      '审核期间，授权依据、设置或操作内容发生变化。旧结论已失效，此操作未获自动批准。',
+      'Authorization, settings or the action changed during review. The previous assessment expired and no automatic approval was granted.',
+    ],
+    REVIEW_USER_STOP: [
+      '已按要求停止审批',
+      'Review stopped at your request',
+      '你已要求停止。旧结论已失效，此操作未获自动批准。',
+      'You requested a stop. The previous assessment expired and no automatic approval was granted.',
+    ],
     UNSCOPED_PROCESS_TERMINATION: [
       '进程范围过宽',
       'Process scope too broad',
@@ -92,10 +141,11 @@ export function approvalPresentation(payload: Record<string, any>, zh: boolean) 
       'Evidence preparation failed. Check the source status and operation scope below.',
     ],
   };
-  const failure = failures[review?.failureCode];
+  const failure = failures[failureCode];
   if (failure) {
     label = pick(failure[0], failure[1]);
     detail = pick(failure[2], failure[3]);
+    if (superseded && level === 'low') level = 'unknown';
     if (review.failureCode === 'UNSCOPED_PROCESS_TERMINATION') level = 'high';
   } else if (a) {
     level = ['low', 'medium', 'high', 'critical', 'unknown'].includes(a.risk)
@@ -191,5 +241,12 @@ export function approvalPresentation(payload: Record<string, any>, zh: boolean) 
     if (source.status === 'unavailable' || source.truncated)
       gaps.push([reviewSourceStatus(source, zh), source.path].filter(Boolean).join(' · '));
   }
-  return { level, label, detail, gaps: [...new Set(gaps)] };
+  return {
+    level,
+    label,
+    detail,
+    gaps: [...new Set(gaps)],
+    superseded,
+    updates: review && reviewUpdates(review, zh),
+  };
 }
