@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { Run, Settings } from '../../shared/types.js';
 import { Store, id } from '../storage/store.js';
 import { execute } from './process.js';
+import { trackHostProcess } from './process-identity.js';
 import { assert, abortError, errorMessage, NotStartedError } from '../foundation/errors.js';
 import type { CommandJob } from '../contracts/ports.js';
 export type { CommandJob } from '../contracts/ports.js';
@@ -11,6 +12,8 @@ export function backgroundGuidance(job: CommandJob) {
   if (job.status === 'waiting_approval')
     return 'Approval snapshot only. The reviewer may decide asynchronously. Inspect background_commands with jobId before reporting a blocker. Do not resubmit or ask the user to approve an already answered request.';
   if (!job.notStarted) return;
+  if (job.errorCode === 'PROCESS_IDENTITY_CHANGED')
+    return 'Nothing started. Ownership changed. Never reuse a PID. Check the original job and prefer a non-disruptive alternative.';
   if (job.errorCode === 'REVIEW_DEFERRED')
     return 'No approval was granted. The command never started. Do not repeat the proposal. Finish independent work and report the pending decision.';
   if (job.errorCode === 'REVIEW_INSTRUCTIONS_CHANGED')
@@ -163,6 +166,7 @@ export class BackgroundCommands {
               save();
             }
           },
+          (child, before, after) => trackHostProcess(this.store, job, child, before, after),
         );
         job.result = result;
         job.stdout = result.stdout.slice(-64000);

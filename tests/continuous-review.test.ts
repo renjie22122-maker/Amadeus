@@ -313,3 +313,95 @@ test('human-only background requests remain unapproved and do not occupy a waite
   assert.equal(f.store.list('approval-review').length, 0);
   assert.equal((await f.answer('synthetic-request', true)).statusCode, 409);
 });
+
+test('an independently satisfied file goal closes without approving or replaying the deferred write', async (t) => {
+  let steps = 0;
+  const f = await fixture(t, async (req) => {
+    if (req.messages[0].content.includes('independent action authorization assessor'))
+      return assessment(false);
+    if (++steps === 1) return reply('', [write]);
+    // A separate producer supplied the exact target after the write was held.
+    await writeFile(join(f.workspace, 'result.txt'), 'generated', { flag: 'wx' });
+    return reply('The requested content is now present.');
+  });
+  await f.enable();
+  const run = f.runtime.start('chat', 'Ensure result.txt contains the word generated.');
+  const stopped = await f.wait(run.id);
+  assert.equal(stopped.status, 'completed', stopped.error || 'Unexpected terminal status');
+  assert.equal(steps, 2);
+  const [held] = f.store.list<PendingInput>('input');
+  assert.equal(held.status, 'deferred');
+  assert.equal(held.answer, null);
+  assert.deepEqual(held.payload.deferredResolution, { kind: 'file-match', files: 1 });
+  const [tool] = f.store.eventsForRun(run.id, ['tool.completed']);
+  assert.equal(tool.data.outcome.code, 'REVIEW_DEFERRED');
+  assert.equal(tool.data.outcome.executionStarted, false);
+  const receipts = f.store.eventsForRun(run.id, ['input.superseded']);
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].data.id, held.id);
+  assert.equal(receipts[0].data.approved, false);
+  assert.equal(receipts[0].data.executionStarted, false);
+  assert.equal(f.store.eventsForRun(run.id, ['input.answered']).length, 0);
+  assert.equal(f.runtime.inputs.grants.list('chat').length, 0);
+  assert.equal((await f.answer(held.id, true)).statusCode, 409);
+});
+
+test('an unverified process proposal prompts one independent check and does not loop on a blocked goal', async (t) => {
+  let steps = 0,
+    executions = 0;
+  const f = await fixture(t, async (req) => {
+    if (++steps === 1) return reply('', [{ id: 'guard', name: 'process_fixture', arguments: {} }]);
+    if (steps === 2) return reply('Cannot confirm process ownership.');
+    if (steps === 3) {
+      assert(req.messages.some((m) => m.content.includes('[Host continuous review')));
+      return reply('', [{ id: 'read', name: 'read_file', arguments: { path: 'notes.txt' } }]);
+    }
+    return reply('The notes were checked. The process decision remains unresolved.');
+  });
+  f.runtime.registry.add({
+    name: 'process_fixture',
+    effect: 'coordinate',
+    description: 'Synthetic process approval only. No process API or shell.',
+    schema: z.object({}),
+    run: async (_args, c) => {
+      await c.inputs.request(
+        c.run,
+        'approval',
+        {
+          command: 'Stop-Process -Id 7321',
+          backend: 'approval-host',
+          cwd: f.workspace,
+          reason: 'Synthetic cleanup proposal.',
+        },
+        c.signal,
+      );
+      executions++;
+      return { content: 'unreachable' };
+    },
+  });
+  await writeFile(join(f.workspace, 'notes.txt'), 'independent observation');
+  await f.enable();
+  const run = f.runtime.start('chat', 'Check the cleanup proposal and inspect notes.txt.', 6);
+  const stopped = await f.wait(run.id);
+  assert.equal(stopped.status, 'interrupted', stopped.error || 'Unexpected terminal status');
+  assert.equal(steps, 4);
+  assert.equal(executions, 0);
+  const [held] = f.store.list<PendingInput>('input');
+  assert.equal(held.status, 'deferred');
+  assert.equal(held.payload.autoReview.failureCode, 'UNVERIFIED_PROCESS_OWNER');
+  assert.equal(held.payload.deferredResolution, undefined);
+  assert.equal(f.store.pendingInputs().length, 0);
+  const replans = f.store
+    .eventsForRun(run.id, ['cognitive.intervention'])
+    .filter((e) => e.data.reason === 'CONTINUOUS_PROGRESS');
+  assert.equal(replans.length, 1);
+  const calls = f.store.eventsForRun(run.id, ['tool.completed']);
+  assert.deepEqual(
+    calls.map((e) => e.data.callId),
+    ['guard', 'read'],
+  );
+  assert.equal(calls[0].data.outcome.executionStarted, false);
+  assert.equal(calls[1].data.outcome.status, 'succeeded');
+  assert.match(calls[1].data.output, /independent observation/);
+  assert.equal(f.store.eventsForRun(run.id, ['input.answered', 'input.superseded']).length, 0);
+});

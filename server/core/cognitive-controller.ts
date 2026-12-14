@@ -135,12 +135,14 @@ export class CognitiveController {
     calls: unknown,
     outputs: string[],
     outcomes?: import('../../shared/types.js').ToolOutcome[],
+    hostWaited = false,
   ) {
     const saved = this.store.maybe<CognitiveState>('cognitive-state', run.id);
     const decision = cognitivePolicy(saved?.version === 1 ? saved : initialCognitiveState(), {
       calls,
       outputs,
       outcomes,
+      hostWaited,
       tasks: new TaskBoard(this.store).get(run).tasks,
     });
     const proposal =

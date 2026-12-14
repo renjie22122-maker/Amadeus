@@ -75,6 +75,25 @@ async function fixture(t: TestContext, permission = 'ask') {
   return { root, store, inputs, ctx, command, invoke, write, launches: () => launches };
 }
 
+test('cancellation is limited to an owned command from this run', async (t) => {
+  const { ctx } = await fixture(t, 'auto');
+  let owner = 'prior-run';
+  const cancelled: string[] = [];
+  ctx.background = {
+    get: (conversationId: string, id: string) => ({ conversationId, id, runId: owner }),
+    cancel: async (_conversationId: string, id: string) => {
+      cancelled.push(id);
+      return { id, status: 'cancelled' };
+    },
+  } as unknown as BackgroundPort;
+  const cancel = () => tools().invoke('cancel_background_command', { id: 'fixture-job' }, ctx);
+  await assert.rejects(cancel(), { code: 'COMMAND_SCOPE' });
+  assert.deepEqual(cancelled, []);
+  owner = ctx.run.id;
+  await cancel();
+  assert.deepEqual(cancelled, ['fixture-job']);
+});
+
 test('source digests cover path and full hash, omit contents and cannot grant incomplete evidence', () => {
   const row = {
     path: '@0/internal.py',

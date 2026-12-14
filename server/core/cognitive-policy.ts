@@ -41,6 +41,7 @@ export interface CognitiveState {
   };
 }
 export interface Observation {
+  hostWaited?: boolean;
   outcomes?: import('../../shared/types.js').ToolOutcome[];
   calls: unknown;
   outputs: string[];
@@ -131,7 +132,7 @@ export function cognitivePolicy(previous: CognitiveState, observation: Observati
     !lostVerification &&
     !reopened &&
     calls.length &&
-    calls.every((c) => Array.isArray(c) && waitTools.has(c[0])) &&
+    (observation.hostWaited || calls.every((c) => Array.isArray(c) && waitTools.has(c[0]))) &&
     (observation.outcomes
       ? observation.outcomes.every((o) => o.status === 'succeeded')
       : observation.outputs.every((o) => !o.startsWith('Tool error:') && !o.startsWith('DENIED')))

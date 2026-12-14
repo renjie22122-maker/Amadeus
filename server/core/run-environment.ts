@@ -190,7 +190,7 @@ export class RunEnvironment {
         permission: ctx.conversation.permission,
         continuousReview:
           ctx.conversation.permission === 'auto' && ctx.conversation.continuousReview
-            ? 'User selected continuous work. Required human approvals and questions are saved without waiting. Deferred actions are unapproved and unexecuted. Do not rephrase or resubmit a blocked operation. Do not guess answers or treat silence as consent. Complete independent authorized steps, verify results, then report pending decisions and any affected deliverables.'
+            ? 'User selected continuous work. Required human decisions are saved without waiting. A deferred method was not approved or executed. Preserve the goal, inspect the plan, and continue ready independent tasks. Seek a genuinely different authorized approach. Verify results using existing receipts and outputs. Never rephrase or replay a blocked operation or treat silence as consent. Keep external services running unless a stop is explicitly authorized and safe. Prefer the existing job ID and event-driven waits. For an owned job use cancel_background_command only when appropriate. Do not poll using repeated commands. Distinguish verified alternatives from remaining decisions in your report.'
             : undefined,
         ...(ctx.conversation.permission === 'read-only'
           ? {

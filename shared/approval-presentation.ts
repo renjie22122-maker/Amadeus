@@ -100,6 +100,12 @@ export function approvalPresentation(payload: Record<string, any>, zh: boolean) 
       '你已要求停止。旧结论已失效，此操作未获自动批准。',
       'You requested a stop. The previous assessment expired and no automatic approval was granted.',
     ],
+    UNVERIFIED_PROCESS_OWNER: [
+      '进程归属待确认',
+      'Process ownership unverified',
+      '已定位单个进程，但无法核实它是本任务启动的进程。保持现有服务运行，优先使用不打断服务的方案。',
+      'A single process was identified, but this task could not prove ownership. Keep it running and prefer an alternative that preserves the service.',
+    ],
     UNSCOPED_PROCESS_TERMINATION: [
       '进程范围过宽',
       'Process scope too broad',
@@ -146,7 +152,8 @@ export function approvalPresentation(payload: Record<string, any>, zh: boolean) 
     label = pick(failure[0], failure[1]);
     detail = pick(failure[2], failure[3]);
     if (superseded && level === 'low') level = 'unknown';
-    if (review.failureCode === 'UNSCOPED_PROCESS_TERMINATION') level = 'high';
+    if (['UNSCOPED_PROCESS_TERMINATION', 'UNVERIFIED_PROCESS_OWNER'].includes(review.failureCode))
+      level = 'high';
   } else if (a) {
     level = ['low', 'medium', 'high', 'critical', 'unknown'].includes(a.risk)
       ? a.risk === 'critical'

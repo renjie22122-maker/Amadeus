@@ -561,6 +561,9 @@ export function App() {
           'context.compacting',
           'context.compacted',
           'cognitive.intervention',
+          'unattended.wait',
+          'unattended.wake',
+          'deferred.checked',
           'model.protocol-repair',
           'model.reconnecting',
           'child.started',
@@ -573,7 +576,7 @@ export function App() {
         nodes.push(
           <div key={e.id} className={deferred ? 'notice' : 'notice error'}>
             {deferred && language === 'zh'
-              ? `本轮暂缓了 ${deferred[1]} 项请求。请核对上方记录，补充决定后继续。暂缓的操作均未执行。`
+              ? `仍有 ${deferred[1]} 项需要你决定。请查看标为“已暂缓”的记录，补充要求后继续。原操作均未执行。`
               : e.data.error}
           </div>,
         );

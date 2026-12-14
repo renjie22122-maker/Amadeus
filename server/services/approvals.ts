@@ -1,6 +1,7 @@
 import { canRememberApproval } from '../../shared/approval-grants.js';
 import { ApprovalGrants } from './approval-grants.js';
 import { reviewHash } from './review-cache.js';
+import { commandScopeSignals } from './process-review.js';
 import { approvalRisk } from '../../shared/approval-risk.js';
 import type { Conversation, PendingInput, Run } from '../../shared/types.js';
 import { abortError, assert, NotStartedError } from '../foundation/errors.js';
@@ -66,6 +67,14 @@ export class Inputs {
     options: { id?: string; background?: boolean } = {},
   ): Promise<string> {
     if (signal.aborted) throw abortError();
+    // Process identities expire even if the same command and PID are used again.
+    if (
+      kind === 'approval' &&
+      typeof payload.command === 'string' &&
+      commandScopeSignals(payload.command, payload.backend).processTermination
+    ) {
+      payload = { ...payload, processControl: true };
+    }
     const item: PendingInput = {
       id: options.id || id(),
       runId: run.id,

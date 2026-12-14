@@ -107,8 +107,8 @@ export function SecurityControl({
             )}
             <p className="muted">
               {zh
-                ? '开启后，需你审批或回答的步骤会暂缓，助手可继续独立工作。关闭后可核对暂缓项，原操作不会自动重试。'
-                : 'When on, steps needing your decision are deferred so independent work can continue. Turn it off to review deferred items. Actions are never retried automatically.'}
+                ? '需要你决定的步骤会暂缓。助手会尝试其他可行方案，核对结果并继续独立工作。仍有必要决定时才中断。复核可能产生模型费用，原操作不会自动重试。'
+                : 'Decisions are deferred while the assistant checks alternatives and advances independent work. Unresolved decisions can still interrupt a run. Review may use model credits. Deferred actions are never retried automatically.'}
             </p>
           </div>
         )}

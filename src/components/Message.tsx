@@ -149,6 +149,12 @@ function backgroundLabel(data: AgentEvent['data'], zh: boolean) {
     parts.push(zh ? '未执行，需补充审核依据' : 'Not started, additional evidence needed');
   else if (data.notStarted && data.errorCode === 'REVIEW_SOURCE_CHANGED')
     parts.push(zh ? '未执行，审核期间文件已变化' : 'Not started, source changed during review');
+  else if (data.notStarted && data.errorCode === 'PROCESS_IDENTITY_CHANGED')
+    parts.push(
+      zh
+        ? '未执行，无法再次核实进程归属，请勿复用原进程号'
+        : 'Not started. Process ownership changed. Do not reuse the PID.',
+    );
   else if (data.notStarted && data.errorCode === 'REVIEW_INSTRUCTIONS_CHANGED')
     parts.push(
       zh
@@ -165,6 +171,7 @@ function backgroundLabel(data: AgentEvent['data'], zh: boolean) {
     ![
       'REVIEW_NEEDS_EVIDENCE',
       'REVIEW_SOURCE_CHANGED',
+      'PROCESS_IDENTITY_CHANGED',
       'REVIEW_INSTRUCTIONS_CHANGED',
       'REVIEW_DEFERRED',
     ].includes(data.errorCode)
@@ -186,132 +193,149 @@ export function Activity({
 }) {
   const [expanded, setExpanded] = useState(false);
   const label = (e: AgentEvent) =>
-    e.type === 'tool.progress'
-      ? (e.data.name || 'Tool') +
-        ' · ' +
-        (e.data.phase || 'progress') +
-        (typeof e.data.elapsedMs === 'number'
-          ? ' · ' + Math.round(e.data.elapsedMs / 1000) + 's'
-          : ' · ' + (e.data.completed ?? e.data.completedCalls ?? 0))
-      : e.type === 'tool.hook'
-        ? 'Hook · ' + e.data.stage + ' · ' + e.data.message
-        : e.type === 'cognitive.intervention'
-          ? (!zh ? 'Runtime guidance' : '运行建议') +
-            ' · ' +
-            ((!zh
-              ? {
-                  'change-strategy': 'Change approach',
-                  'diagnose-blocker': 'Inspect tool failures',
-                  'review-plan': 'Review blocked tasks',
-                  verify: 'Check pending verification',
-                  stop: 'Repeated loop stopped',
-                }
-              : ({
-                  'change-strategy': '调整重复操作',
-                  'diagnose-blocker': '检查工具失败原因',
-                  'review-plan': '检查受阻任务',
-                  verify: '补充待完成验证',
-                  stop: '重复循环已停止',
-                } as Record<string, string>))[e.data.action as string] || e.data.action)
-          : e.type === 'command.background'
-            ? backgroundLabel(e.data, zh)
-            : e.type === 'command.yielded'
-              ? !zh
-                ? 'Command continues in background; independent work can proceed'
-                : '命令已转后台继续，可处理独立工作'
-              : e.type === 'command.progress'
-                ? (!zh ? 'Command running' : '命令执行中') +
+    e.type === 'unattended.wait'
+      ? zh
+        ? `等待原任务状态变化，最多 ${e.data.delayMs / 1000} 秒，期间不请求模型`
+        : `Waiting up to ${e.data.delayMs / 1000}s for the original job without model calls`
+      : e.type === 'unattended.wake'
+        ? zh
+          ? '等待结束，继续核对任务状态'
+          : 'Wait ended. Checking current progress.'
+        : e.type === 'deferred.checked'
+          ? zh
+            ? `核对替代结果，已确认 ${e.data.confirmed} 项`
+            : `Verified ${e.data.confirmed} alternative outcomes`
+          : e.type === 'tool.progress'
+            ? (e.data.name || 'Tool') +
+              ' · ' +
+              (e.data.phase || 'progress') +
+              (typeof e.data.elapsedMs === 'number'
+                ? ' · ' + Math.round(e.data.elapsedMs / 1000) + 's'
+                : ' · ' + (e.data.completed ?? e.data.completedCalls ?? 0))
+            : e.type === 'tool.hook'
+              ? 'Hook · ' + e.data.stage + ' · ' + e.data.message
+              : e.type === 'cognitive.intervention'
+                ? (!zh ? 'Runtime guidance' : '运行建议') +
                   ' · ' +
-                  e.data.elapsedSeconds +
-                  's / ' +
-                  e.data.timeoutSeconds +
-                  's · ' +
-                  (e.data.outputTail || (!zh ? 'Waiting for output' : '等待输出'))
-                : e.type === 'model.reconnecting'
-                  ? (e.data.extended
-                      ? zh
-                        ? '等待模型服务恢复'
-                        : 'Waiting for the model service'
-                      : zh
-                        ? '自动重连'
-                        : 'Reconnecting') +
-                    ' · ' +
-                    (e.data.failure?.code || '') +
-                    ' ' +
-                    e.data.attempt +
-                    '/' +
-                    e.data.maxAttempts +
-                    ' · ' +
-                    e.data.delayMs / 1000 +
-                    's'
-                  : e.type === 'model.protocol-repair'
-                    ? (e.data.code === 'RESPONSE_SIZE'
-                        ? zh
-                          ? '响应过大，已缩小本步输出上限'
-                          : 'Stream too large. Reducing this step’s output limit'
-                        : e.data.code === 'SCHEDULE_REPORT_MISSING'
-                          ? zh
-                            ? '正在补充本轮定时任务报告'
-                            : 'Requesting this run’s schedule report'
-                          : t(
-                              e.data.code === 'OUTPUT_LIMIT'
-                                ? 'Output truncated; retrying one smaller step'
-                                : 'Correcting model tool arguments',
-                            )) +
-                      [
-                        e.data.tool,
-                        e.data.issue === 'syntax'
-                          ? !zh
-                            ? 'invalid JSON'
-                            : 'JSON 格式错误'
-                          : e.data.issue === 'object_required'
-                            ? !zh
-                              ? 'expected object'
-                              : '参数必须为对象'
-                            : '',
-                        typeof e.data.offset === 'number'
-                          ? (!zh ? 'offset ' : '字符偏移 ') + e.data.offset
-                          : '',
-                        typeof e.data.characters === 'number'
-                          ? String(e.data.characters) + (!zh ? ' characters' : ' 字符')
-                          : '',
-                        e.data.attempt && e.data.maxAttempts
-                          ? e.data.attempt + '/' + e.data.maxAttempts
-                          : '',
-                      ]
-                        .filter(Boolean)
-                        .map((x) => ' · ' + x)
-                        .join('')
-                    : e.type === 'model.started'
-                      ? 'Thinking · ' + e.data.model
-                      : e.type === 'tool.started'
-                        ? e.data.name + ' · ' + JSON.stringify(e.data.arguments)
-                        : e.type === 'tool.completed' && e.data.outcome?.code === 'REVIEW_DEFERRED'
-                          ? (zh ? '已暂缓，待你核对 · ' : 'Deferred for your review · ') +
-                            e.data.name
-                          : e.type === 'tool.completed'
-                            ? (e.data.outcome?.code === 'RECOVERY_READ_ONLY' ||
-                              (e.data.outcome?.code === 'TOOL_DENIED' &&
-                                String(e.data.output).includes(
-                                  'did not execute: recovery-read-only',
-                                ))
+                  ((!zh
+                    ? {
+                        'change-strategy': 'Change approach',
+                        'diagnose-blocker': 'Inspect tool failures',
+                        'review-plan': 'Review blocked tasks',
+                        replan: 'Continue independent tasks',
+                        verify: 'Check pending verification',
+                        stop: 'Repeated loop stopped',
+                      }
+                    : ({
+                        'change-strategy': '调整重复操作',
+                        'diagnose-blocker': '检查工具失败原因',
+                        'review-plan': '检查受阻任务',
+                        replan: '重新规划，继续可独立完成的工作',
+                        verify: '补充待完成验证',
+                        stop: '重复循环已停止',
+                      } as Record<string, string>))[e.data.action as string] || e.data.action)
+                : e.type === 'command.background'
+                  ? backgroundLabel(e.data, zh)
+                  : e.type === 'command.yielded'
+                    ? !zh
+                      ? 'Command continues in background; independent work can proceed'
+                      : '命令已转后台继续，可处理独立工作'
+                    : e.type === 'command.progress'
+                      ? (!zh ? 'Command running' : '命令执行中') +
+                        ' · ' +
+                        e.data.elapsedSeconds +
+                        's / ' +
+                        e.data.timeoutSeconds +
+                        's · ' +
+                        (e.data.outputTail || (!zh ? 'Waiting for output' : '等待输出'))
+                      : e.type === 'model.reconnecting'
+                        ? (e.data.extended
+                            ? zh
+                              ? '等待模型服务恢复'
+                              : 'Waiting for the model service'
+                            : zh
+                              ? '自动重连'
+                              : 'Reconnecting') +
+                          ' · ' +
+                          (e.data.failure?.code || '') +
+                          ' ' +
+                          e.data.attempt +
+                          '/' +
+                          e.data.maxAttempts +
+                          ' · ' +
+                          e.data.delayMs / 1000 +
+                          's'
+                        : e.type === 'model.protocol-repair'
+                          ? (e.data.code === 'RESPONSE_SIZE'
+                              ? zh
+                                ? '响应过大，已缩小本步输出上限'
+                                : 'Stream too large. Reducing this step’s output limit'
+                              : e.data.code === 'SCHEDULE_REPORT_MISSING'
+                                ? zh
+                                  ? '正在补充本轮定时任务报告'
+                                  : 'Requesting this run’s schedule report'
+                                : t(
+                                    e.data.code === 'OUTPUT_LIMIT'
+                                      ? 'Output truncated; retrying one smaller step'
+                                      : 'Correcting model tool arguments',
+                                  )) +
+                            [
+                              e.data.tool,
+                              e.data.issue === 'syntax'
                                 ? !zh
-                                  ? 'Deferred during read-only recovery · '
-                                  : '只读恢复期间暂缓 · '
-                                : e.data.outcome?.status === 'denied' ||
-                                    ['TOOL_DENIED', 'POLICY_DENIED'].includes(e.data.outcome?.code)
+                                  ? 'invalid JSON'
+                                  : 'JSON 格式错误'
+                                : e.data.issue === 'object_required'
                                   ? !zh
-                                    ? 'Permission denied · '
-                                    : '权限未获准 · '
-                                  : '') +
-                              e.data.name +
-                              ' · ' +
-                              String(e.data.output).slice(0, 100)
-                            : e.type === 'context.compacted'
-                              ? 'Context compacted'
-                              : e.type === 'child.started'
-                                ? 'Delegated · ' + e.data.task
-                                : e.type;
+                                    ? 'expected object'
+                                    : '参数必须为对象'
+                                  : '',
+                              typeof e.data.offset === 'number'
+                                ? (!zh ? 'offset ' : '字符偏移 ') + e.data.offset
+                                : '',
+                              typeof e.data.characters === 'number'
+                                ? String(e.data.characters) + (!zh ? ' characters' : ' 字符')
+                                : '',
+                              e.data.attempt && e.data.maxAttempts
+                                ? e.data.attempt + '/' + e.data.maxAttempts
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .map((x) => ' · ' + x)
+                              .join('')
+                          : e.type === 'model.started'
+                            ? 'Thinking · ' + e.data.model
+                            : e.type === 'tool.started'
+                              ? e.data.name + ' · ' + JSON.stringify(e.data.arguments)
+                              : e.type === 'tool.completed' &&
+                                  e.data.outcome?.code === 'REVIEW_DEFERRED'
+                                ? (zh ? '已暂缓，待你核对 · ' : 'Deferred for your review · ') +
+                                  e.data.name
+                                : e.type === 'tool.completed'
+                                  ? (e.data.outcome?.code === 'RECOVERY_READ_ONLY' ||
+                                    (e.data.outcome?.code === 'TOOL_DENIED' &&
+                                      String(e.data.output).includes(
+                                        'did not execute: recovery-read-only',
+                                      ))
+                                      ? !zh
+                                        ? 'Deferred during read-only recovery · '
+                                        : '只读恢复期间暂缓 · '
+                                      : e.data.outcome?.status === 'denied' ||
+                                          ['TOOL_DENIED', 'POLICY_DENIED'].includes(
+                                            e.data.outcome?.code,
+                                          )
+                                        ? !zh
+                                          ? 'Permission denied · '
+                                          : '权限未获准 · '
+                                        : '') +
+                                    e.data.name +
+                                    ' · ' +
+                                    String(e.data.output).slice(0, 100)
+                                  : e.type === 'context.compacted'
+                                    ? 'Context compacted'
+                                    : e.type === 'child.started'
+                                      ? 'Delegated · ' + e.data.task
+                                      : e.type;
   return (
     <details
       className={'activity' + (quiet ? ' activity-quiet' : '')}
@@ -483,6 +507,7 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
   const [sending, setSending] = useState(false);
   const pending = input.status === 'pending';
   const deferred = input.status === 'deferred';
+  const resolution = deferred && input.payload.deferredResolution;
   const risk = approvalPresentation(input.payload, zh);
   const clarification = !risk.superseded && input.payload.clarification;
   const { autoReview } = input.payload;
@@ -575,9 +600,13 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
         )}
         <span className="pill">
           {deferred
-            ? zh
-              ? '已暂缓'
-              : 'Deferred'
+            ? resolution
+              ? zh
+                ? '目标已核实'
+                : 'Goal verified'
+              : zh
+                ? '已暂缓'
+                : 'Deferred'
             : inspection
               ? inspectionStatus[input.status]
               : input.kind === 'approval' && pending && zh
@@ -598,11 +627,26 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
                   : 'No approval was granted. The action did not run.'}
             </strong>
             <p>
-              {zh
-                ? '这是暂缓记录，助手可继续独立工作。任务结束后，请核对这一步。若开启了持续值守，请在「权限与安全」中关闭后再继续。'
-                : 'This deferred record is read-only. Independent work can continue. Review this step when the run ends. If continuous review is on, turn it off under Access before continuing.'}
+              {resolution
+                ? resolution.kind === 'file-match'
+                  ? zh
+                    ? '已核对所有目标文件，内容符合预期，无需重复写入。'
+                    : 'All target files match the requested contents. No repeat write is needed.'
+                  : zh
+                    ? '已通过后续任务回执核实替代方案，原请求不再阻塞本轮。'
+                    : 'A later verified receipt establishes the alternative result. This request no longer blocks the run.'
+                : zh
+                  ? '持续值守期间，助手可继续独立工作。核实替代结果后，这项记录不再阻塞任务。若仍需你决定，请在对话中补充要求后继续。'
+                  : 'During continuous review, independent work can continue. A verified alternative can clear this blocker. If a decision remains necessary, add your instructions in the chat.'}
+              {resolution?.jobId && (
+                <small>
+                  {' '}
+                  · {zh ? '回执 ' : 'Receipt '}
+                  {resolution.jobId}
+                </small>
+              )}
             </p>
-            {clarification && <p>{clarification}</p>}
+            {!resolution && clarification && <p>{clarification}</p>}
             {input.kind === 'question' && !!input.payload.options?.length && (
               <ul>
                 {input.payload.options.map((value: string, index: number) => (

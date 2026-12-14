@@ -4,6 +4,7 @@ import type { Run, ModelMessage } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
 import { Verification } from '../services/verification.js';
 import { assert } from '../foundation/errors.js';
+import { outstanding, reconcileFileGoals } from '../services/deferred-work.js';
 // Host completion authority. No model calls, scheduling or command execution.
 export async function finalizeRun(
   store: Store,
@@ -19,7 +20,9 @@ export async function finalizeRun(
   };
   if (pending()) return 'input_pending';
   const unresolved = run.recoveryOnly && store.unknownEffects(run.conversationId).length;
-  const deferred = store.eventsForRun(run.id, ['input.deferred']).length;
+  if (!unresolved && store.eventsForRun(run.id, ['input.deferred']).length)
+    await reconcileFileGoals(store, run, files, candidate?.signal);
+  const deferred = outstanding(store, run).length;
   if (unresolved || deferred) {
     return store.transaction(() => {
       if (pending()) return 'input_pending' as const;
@@ -39,7 +42,7 @@ export async function finalizeRun(
           ? 'Read-only inspection finished. Some operation outcomes remain unresolved; no side effects were replayed.'
           : 'Decisions deferred: ' +
               deferred +
-              '. Review the saved requests before continuing. No deferred action was executed.',
+              '. These decisions remain open after independent work. Deferred actions were not executed.',
       );
       return 'interrupted' as const;
     });

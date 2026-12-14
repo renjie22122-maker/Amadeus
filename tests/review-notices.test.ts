@@ -165,7 +165,7 @@ test('continuous review is visibly active only when explicitly enabled in auto m
 });
 
 test('deferred approvals and questions preserve context and have no active controls', () => {
-  const card = (kind: 'question' | 'approval', zh = true) =>
+  const card = (kind: 'question' | 'approval', zh = true, resolved = false) =>
     renderToStaticMarkup(
       createElement(InputCard, {
         input: {
@@ -190,6 +190,9 @@ test('deferred approvals and questions preserve context and have no active contr
                   },
                   clarification: 'Are these files needed?',
                   rememberedGrantId: 'legacy',
+                  deferredResolution: resolved
+                    ? { kind: 'alternative', jobId: 'proof-42' }
+                    : undefined,
                 },
         },
         zh,
@@ -198,6 +201,10 @@ test('deferred approvals and questions preserve context and have no active contr
       }),
     );
   const approval = card('approval');
+  const verified = card('approval', true, true);
+  assert.match(verified, /目标已核实/);
+  assert.match(verified, /proof-42/);
+  assert.doesNotMatch(verified, /<button|<input|<textarea|Are these files needed/);
   for (const phrase of [
     '未获批准，未执行',
     'Check render destination.',

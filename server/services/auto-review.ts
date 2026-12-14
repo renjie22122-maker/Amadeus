@@ -7,6 +7,7 @@ import {
   updatedInstructions,
 } from './review-context.js';
 import { commandSourceBinding } from './command-review-binding.js';
+import { inspectOwnedProcess } from './process-identity.js';
 import { providerFailureDiagnostic } from '../providers/failure.js';
 import { modelPricing } from '../../shared/model-pricing.js';
 import { reviewContent, reviewHash, ReviewFlights } from './review-cache.js';
@@ -148,6 +149,30 @@ export class AutoReview {
         };
         reviewSignal ??= AbortSignal.any([signal, AbortSignal.timeout(profile.timeoutMs)]);
         reviewSignal.throwIfAborted();
+        const commandSignals = commandScopeSignals(String(payload.command || ''), payload.backend);
+        if (
+          commandSignals.targetPid &&
+          payload.backend === 'approval-host' &&
+          payload.ownedProcess
+        ) {
+          const live = await inspectOwnedProcess(
+            this.store,
+            run,
+            commandSignals.targetPid,
+            reviewSignal,
+          );
+          if (
+            live &&
+            live.fingerprint === payload.ownedProcess.fingerprint &&
+            live.jobId === payload.ownedProcess.jobId &&
+            live.targetPid === payload.ownedProcess.targetPid
+          ) {
+            commandSignals.ownershipEstablished = true;
+            commandSignals.note =
+              'Host verified this live process belongs to a command job of this task. Still check active work, user intent and consequences. Ownership is not consent.';
+          }
+          reviewSignal.throwIfAborted();
+        }
         // The baseline must be the exact same snapshot sent to the reviewer.
         const prepared = sample();
         if (compare(prepared) === 'authority') throw new ReviewOutdated();
@@ -162,7 +187,6 @@ export class AutoReview {
         }));
         const messages = selectReviewMessages(allMessages, payload);
         const risk = approvalRisk(payload);
-        const commandSignals = commandScopeSignals(String(payload.command || ''));
         record.commandSignals = commandSignals;
         record.risk = risk;
         if (bindingChanged) {
@@ -183,6 +207,10 @@ export class AutoReview {
           record.reason =
             'Process cleanup is not scoped to this task. Select runtime-owned process identities before retrying; cwd does not constrain Stop-Process.';
           record.failureCode = 'UNSCOPED_PROCESS_TERMINATION';
+        } else if (commandSignals.processTermination && !commandSignals.ownershipEstablished) {
+          record.reason =
+            'A single target was identified, but the host cannot bind it to a running job of this task. Keep the service running. Use a non-disruptive alternative or obtain a new human decision.';
+          record.failureCode = 'UNVERIFIED_PROCESS_OWNER';
         } else if (payload.forceHuman || payload.forceManual)
           record.reason = 'Explicit human-only rule requires human approval: ' + risk.reason;
         else {

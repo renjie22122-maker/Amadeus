@@ -129,6 +129,8 @@ export function useLiveEvents({
               [
                 'input.requested',
                 'input.answered',
+                'input.superseded',
+                'input.reopened',
                 'input.reconciled',
                 'effect.reconciled',
                 'effect.review-deferred',

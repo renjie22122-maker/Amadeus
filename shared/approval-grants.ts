@@ -1,5 +1,5 @@
 export function approvalGrantMode(p: Record<string, any>): 'service' | 'exact' | undefined {
-  if (p.forceManual || p.action === 'resolve-effect') return;
+  if (p.forceManual || p.processControl || p.ownedProcess || p.action === 'resolve-effect') return;
   if (p.backend === 'media-service') {
     if (
       ['media-generation', 'media-transcription'].includes(p.repeatable?.kind) &&
@@ -11,6 +11,7 @@ export function approvalGrantMode(p: Record<string, any>): 'service' | 'exact' |
       return 'service';
     return;
   }
+  if (p.forceHuman) return;
   // An unreadable or partial source can only be considered for this request.
   if (
     p.commandSourceBinding !== undefined &&

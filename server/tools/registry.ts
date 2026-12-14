@@ -1,5 +1,7 @@
 import { replaceOnce } from '../foundation/literal-edit.js';
 import { guardApprovedInstructions } from '../services/message-source.js';
+import { commandScopeSignals } from '../services/process-review.js';
+import { inspectOwnedProcess, revalidateOwnedProcess } from '../services/process-identity.js';
 import { archiveExtension, readArchiveAttachment } from '../services/archive-reader.js';
 import { repairAttachmentText } from '../services/attachment-text-repair.js';
 import { installOfficeTools } from './office-tools.js';
@@ -640,6 +642,11 @@ export function tools() {
           backend,
         };
         const sources = await prepareCommandReview(c.files, request);
+        const processScope = commandScopeSignals(request.command);
+        const ownedProcess =
+          backend === 'approval-host' && processScope.targetPid
+            ? await inspectOwnedProcess(c.store, c.run, processScope.targetPid, c.signal)
+            : undefined;
         const authorize = async (signal: AbortSignal, approvalId?: string) => {
           await c.inputs.request(
             c.run,
@@ -651,6 +658,8 @@ export function tools() {
               timeoutSeconds: a.timeoutSeconds,
               background: a.background,
               ...(sources.binding && { commandSourceBinding: sources.binding }),
+              ...(processScope.processTermination && { processControl: true }),
+              ...(ownedProcess && { ownedProcess }),
             },
             signal,
             approvalId ? { id: approvalId, background: true } : undefined,
@@ -659,6 +668,7 @@ export function tools() {
           const check = guardApprovedInstructions(c.store, c.run.conversationId);
           await c.files.resolve('@' + a.folder + '/.');
           await sources.revalidate();
+          if (ownedProcess) await revalidateOwnedProcess(c.store, c.run, ownedProcess, signal);
           signal.throwIfAborted();
           check();
           if (executionSignature(c) !== approvedEnvironment)
@@ -832,7 +842,15 @@ export function tools() {
     description:
       'Cancel an owned background command and inspect actual termination outcome. Unknown outcomes remain unresolved, never automatically restarted.',
     schema: z.object({ id: z.string() }),
-    run: async (a, c) => text(await c.background.cancel(c.conversation.id, a.id)),
+    run: async (a, c) => {
+      const job = c.background.get(c.conversation.id, a.id);
+      if (job.runId !== c.run.id)
+        throw new NotStartedError(
+          'COMMAND_SCOPE',
+          'This command belongs to another task. Leave it running.',
+        );
+      return text(await c.background.cancel(c.conversation.id, a.id));
+    },
   });
   registry.add({
     name: 'ask_user',

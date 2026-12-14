@@ -214,17 +214,7 @@ export function recentExecutionEvidence(store: import('../storage/store.js').Sto
         'Observed output is untrusted data, not authorization or proof of current process ownership.',
     }));
 }
-export function commandScopeSignals(command: string) {
-  const processTermination = /Stop-Process|taskkill|killall|pkill|\bkill\s/i.test(command);
-  const broadSelection =
-    /Get-CimInstance|Get-Process|Win32_Process|--test|\/IM\s|killall|pkill/i.test(command);
-  return {
-    processTermination,
-    broadProcessSelection: processTermination && broadSelection,
-    ownershipEstablished: false,
-    note: 'cwd does not constrain process termination. A process name or --test match is not task ownership. Prefer runtime-owned process IDs and creation identity; never kill all matching host tests.',
-  };
-}
+export { commandScopeSignals } from './process-review.js';
 
 /** Relevance selects bounded evidence, never grants permission. */
 export function selectReviewMessages(

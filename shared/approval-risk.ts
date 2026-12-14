@@ -1,3 +1,14 @@
+import { literalBody, onlySearchTerms } from './search-arguments.js';
+
+const systemChange =
+  /\b(?:format(?!-(?:table|list|wide|custom|hex)\b)|diskpart|shutdown|reg\s+(?:add|delete)|remove-item|rm\s+-\S+|del(?=\s)|rmdir|git\s+push)\b/i;
+const external = /\b(install|download|curl|wget|pip|npm|npx)\b/i;
+function actionable(command: string, pattern: RegExp) {
+  if (!pattern.test(command)) return false;
+  const body = literalBody(command);
+  return !body || !onlySearchTerms(body, pattern);
+}
+
 export function approvalRisk(payload: Record<string, any>) {
   const command = typeof payload.command === 'string' ? payload.command.trim() : '';
   if (payload.forceHuman || payload.forceManual)
@@ -7,11 +18,7 @@ export function approvalRisk(payload: Record<string, any>) {
       zh: '此操作要求人工确认',
       automatic: false,
     };
-  if (
-    /\b(format|diskpart|shutdown|reg\s+(add|delete)|remove-item|rm\s+-|del\s|rmdir|git\s+push)\b/i.test(
-      command,
-    )
-  )
+  if (actionable(command, systemChange))
     return {
       level: 'high',
       reason: 'Deletion, system changes or publishing detected',
@@ -25,7 +32,7 @@ export function approvalRisk(payload: Record<string, any>) {
       zh: '无参数的内置环境查询',
       automatic: true,
     };
-  if (/\b(install|download|curl|wget|pip|npm|npx)\b/i.test(command) || payload.serviceId)
+  if (actionable(command, external) || payload.serviceId)
     return {
       level: 'medium',
       reason: 'Network, dependency or paid-service operation',

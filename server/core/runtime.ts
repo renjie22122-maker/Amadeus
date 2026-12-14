@@ -42,6 +42,9 @@ import { profileKey } from './context-budget.js';
 import { ContextManager } from './context-manager.js';
 import { ToolExecutor } from './tool-executor.js';
 import { CognitiveController } from './cognitive-controller.js';
+import { UnattendedProgress } from './unattended-progress.js';
+import { UnattendedWait } from './unattended-wait.js';
+import { outstanding, reconcileFileGoals } from '../services/deferred-work.js';
 import { applyLiveProfile, canAdjustRun, liveKey } from './live-settings.js';
 import { MemoryIndex } from '../services/memory-index.js';
 import { EventEmitter } from 'node:events';
@@ -541,6 +544,9 @@ export class Runtime implements TeamPort {
       let reportReminders = 0;
       let lastPlanCheck: string | undefined;
       const cognitive = new CognitiveController(this.store);
+      const unattendedWait = new UnattendedWait(this.store, this.bus);
+      const progress = new UnattendedProgress(this.store, this.config);
+      const canAdvance = () => (!run.maxSteps || steps < run.maxSteps) && this.budget.canRetry(run);
       while (!signal.aborted) {
         const next = changedSettings();
         if (next) {
@@ -952,14 +958,32 @@ export class Runtime implements TeamPort {
             continue;
           }
           if (this.mcp.jobs?.running(run.id).length) {
-            await Promise.all(
-              this.mcp.jobs
-                .running(run.id)
-                .map((job) => this.mcp.jobs!.wait(run.conversationId, job.id, 30, signal)),
-            );
-            signal.throwIfAborted();
+            while (this.mcp.jobs.running(run.id).length && !this.hasPending(key)) {
+              await Promise.all(
+                this.mcp.jobs
+                  .running(run.id)
+                  .map((job) => this.mcp.jobs!.wait(run.conversationId, job.id, 30, signal)),
+              );
+              signal.throwIfAborted();
+            }
             continue;
           }
+          if (this.store.eventsForRun(key, ['input.deferred']).length && !run.recoveryOnly) {
+            await reconcileFileGoals(this.store, run, ctx.files, signal);
+            if (canAdvance())
+              await progress.reconcile(run, profile, signal, (req) =>
+                this.modelPool.run(
+                  req.signal,
+                  () =>
+                    this.budget.complete(run, req, (input) =>
+                      this.resolveProvider(req.profile).complete(input),
+                    ),
+                  this.executionScope(run),
+                ),
+              );
+            if (this.hasPending(key)) continue;
+          }
+          if (canAdvance() && !reportOnly && progress.next(run)) continue;
           // Wait for pending inputs, jobs and receipts before demanding final reports.
           const scheduled = run.scheduledTaskId
             ? this.store.maybe<ScheduledWork>('scheduled-work', run.scheduledTaskId)
@@ -967,7 +991,7 @@ export class Runtime implements TeamPort {
           if (
             scheduled?.verifyExternalOutputs &&
             !run.recoveryOnly &&
-            !this.store.eventsForRun(key, ['input.deferred']).length &&
+            !outstanding(this.store, run).length &&
             scheduled.runId === key &&
             !this.store.maybe('schedule-report', key)
           ) {
@@ -1115,11 +1139,21 @@ export class Runtime implements TeamPort {
             final: false,
           });
         const outputs = await this.toolExecutor.batch(run, result.message.calls, ctx);
+        const hostWaited =
+          canAdvance() &&
+          (await unattendedWait.afterBatch(
+            run,
+            ctx.conversation,
+            result.message.calls,
+            outputs,
+            signal,
+          ));
         const decision = cognitive.observe(
           run,
           result.message.calls.map((c) => [c.name, c.arguments]),
           outputs,
           this.toolExecutor.takeOutcomes(run.id),
+          hostWaited,
         );
         if (decision.action === 'stop') throw new AppError('STAGNATION', decision.reason);
         if (decision.message) {

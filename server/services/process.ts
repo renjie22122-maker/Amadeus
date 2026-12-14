@@ -1,4 +1,5 @@
 import { executeMxc } from './mxc-process.js';
+import type { ChildProcess } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 import { dockerMetadataMasks } from './protected-metadata.js';
 import { executeNative } from './native-process.js';
@@ -15,6 +16,7 @@ export function execute(
   timeoutMs: number,
   settings: Settings,
   onOutput?: (stream: string, text: string) => void,
+  onHostSpawn?: (child: ChildProcess, before: number, after: number) => () => void,
 ): Promise<CommandResult> {
   if (signal.aborted) return Promise.reject(new AppError('CANCELLED', 'Cancelled'));
   if (settings.commandBackend === 'mxc')
@@ -94,6 +96,7 @@ export function execute(
   ])
     if (process.env[k]) env[k] = process.env[k];
   return new Promise((resolve, reject) => {
+    const before = Date.now();
     const child = spawn(executable, args, {
       cwd,
       env,
@@ -102,10 +105,21 @@ export function execute(
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    const after = Date.now();
     let spawned = false;
+    let untrack: (() => void) | undefined;
+    const release = () => {
+      untrack?.();
+      untrack = undefined;
+    };
     child.once('spawn', () => {
       spawned = true;
+      if (!docker && !signal.aborted && !settled && !deadline)
+        untrack = onHostSpawn?.(child, before, after);
     });
+    // An exited shell can leave pipes open in a detached descendant. Neither
+    // the pipes nor its old PID confer ownership once the shell has exited.
+    child.once('exit', release);
     let stdout = '',
       stderr = '',
       timedOut = false,
@@ -163,6 +177,7 @@ export function execute(
     };
     const kill = () => {
       if (deadline || settled) return;
+      release();
       forceReturn();
       if (docker)
         spawn('docker', ['rm', '-f', container], { windowsHide: true, stdio: 'ignore' }).on(
@@ -193,6 +208,7 @@ export function execute(
     signal.addEventListener('abort', kill, { once: true });
     if (signal.aborted) kill();
     const cleanup = () => {
+      release();
       clearTimeout(timer);
       clearTimeout(deadline);
       signal.removeEventListener('abort', kill);
