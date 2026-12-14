@@ -630,6 +630,34 @@ test('external receipt blocks the timer then wakes exactly once for review with 
   assert.equal(f.store.get<any>('output-watch', watch.id).state, 'consumed');
 });
 
+test('scheduling accepts only a finished job bound to the original operation and chat', (t) => {
+  for (const owner of ['c', 'unrelated']) {
+    const f = fixture(t);
+    f.save();
+    f.store.put('run', { id: 'past', conversationId: 'c', status: 'interrupted' });
+    const effectId = f.store.beginEffect('past', 'background_command', { command: 'once' });
+    f.store.put('effect-reference', {
+      id: effectId,
+      runId: 'past',
+      protocol: 'command-job',
+      jobId: 'original',
+    });
+    f.store.put('command-job', {
+      id: 'original',
+      runId: 'past',
+      effectId,
+      conversationId: owner,
+      status: 'completed',
+      result: { code: 0, timedOut: false },
+    });
+    f.scheduler.tick(1);
+    f.scheduler.tick(2);
+    assert.equal(f.calls.length, owner === 'c' ? 1 : 0);
+    assert.equal(f.store.unknownEffects('c').length, owner === 'c' ? 0 : 1);
+    assert.equal(f.store.list('command-job').length, 1);
+  }
+});
+
 test('scheduling reconciles only a documented pre-write guard from legacy runs', (t) => {
   const f = fixture(t);
   f.save();

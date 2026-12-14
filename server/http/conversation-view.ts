@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { stateRun } from './state-response.js';
+import { waitingForEffect } from '../services/recovery.js';
+import { pendingReview } from '../services/outcome-review.js';
 import type { MediaJob } from '../../shared/media.js';
 import type { Conversation } from '../../shared/types.js';
 import type { Runtime } from '../core/runtime.js';
@@ -133,7 +135,11 @@ export function conversationViewRoutes(app: FastifyInstance, runtime: Runtime) {
           }
         : null,
       taskBoard,
-      unknownEffects: store.unknownEffects(c.id),
+      unknownEffects: store.unknownEffects(c.id).map((effect) => ({
+        ...effect,
+        waitingFor: waitingForEffect(store, effect, c.id),
+        reviewEvidence: pendingReview(store, c.id, effect.id)?.evidence,
+      })),
       streams: [...runtime.streams.entries()]
         .filter(([, v]) => v.conversationId === c.id)
         .map(([runId, v]) => ({ runId, ...v })),

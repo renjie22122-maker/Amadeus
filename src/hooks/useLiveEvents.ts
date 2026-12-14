@@ -129,6 +129,11 @@ export function useLiveEvents({
               [
                 'input.requested',
                 'input.answered',
+                'input.reconciled',
+                'effect.reconciled',
+                'effect.review-deferred',
+                'effect.user-attested',
+                'effect.retry-authorized',
                 'run.status',
                 'attachment.added',
                 'attachment.removed',
@@ -159,6 +164,7 @@ export function useLiveEvents({
             [
               'input.requested',
               'input.answered',
+              'input.reconciled',
               'run.status',
               'usage',
               'conversation.title',

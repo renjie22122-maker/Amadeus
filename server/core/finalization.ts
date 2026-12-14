@@ -19,12 +19,24 @@ export async function finalizeRun(
   };
   if (pending()) return 'input_pending';
   if (run.recoveryOnly && store.unknownEffects(run.conversationId).length) {
-    store.transition(
-      run.id,
-      'interrupted',
-      'Read-only inspection finished. Some operation outcomes remain unresolved; no side effects were replayed.',
-    );
-    return 'interrupted';
+    return store.transaction(() => {
+      if (pending()) return 'input_pending' as const;
+      if (candidate) {
+        store.appendCheckpoint(run.id, candidate.message);
+        store.event(run.conversationId, run.id, 'assistant.message', {
+          messageId: candidate.messageId,
+          text: candidate.message.content,
+          final: false,
+          incomplete: true,
+        });
+      }
+      store.transition(
+        run.id,
+        'interrupted',
+        'Read-only inspection finished. Some operation outcomes remain unresolved; no side effects were replayed.',
+      );
+      return 'interrupted' as const;
+    });
   }
   assert(
     !store.unknownEffects(run.conversationId).length,

@@ -25,6 +25,7 @@ import { installAcceptance } from './acceptance.js';
 import { memoryStatus } from '../services/retrieval-status.js';
 import { Embeddings } from '../services/embedding.js';
 import { admissionGuidance, capabilityDecision } from '../services/capability-kernel.js';
+import { deferOutcomeReview, uncertainEffects } from '../services/outcome-review.js';
 import { memoryActivity } from '../services/memory-activity.js';
 import { relatedToolNames } from './discovery.js';
 import { installGitState } from './git-state.js';
@@ -185,6 +186,19 @@ export class ToolRegistry {
           (initialAdmission?.reason || 'unregistered-tool') +
           '. ' +
           admissionGuidance(initialAdmission?.reason || 'unregistered-tool'),
+      );
+    // A previous call in the same batch or workflow may just have lost its receipt.
+    // Check before hooks, policy prompts and execution. Preserve independent inspection.
+    if (
+      !ctx.run.recoveryOnly &&
+      !['read', 'network'].includes(def.effect) &&
+      name !== 'resolve_effect' &&
+      deferOutcomeReview(ctx.run, admittedConversation) &&
+      uncertainEffects(ctx.store, admittedConversation.id).length
+    )
+      throw new NotStartedError(
+        'RECOVERY_READ_ONLY',
+        'An earlier operation has no conclusive receipt. Use inspect_operations and independent reads. Do not retry or ask for approval.',
       );
     const related = relatedToolNames([name]);
     if (related.length > 1) {

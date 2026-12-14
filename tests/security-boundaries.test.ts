@@ -15,7 +15,11 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../server/storage/store.js';
 import { FileScope } from '../server/services/paths.js';
-import { inspectEffects } from '../server/services/recovery.js';
+import {
+  inspectEffects,
+  reconcileReceipts,
+  waitingForEffect,
+} from '../server/services/recovery.js';
 import { nativeReceipt } from '../server/services/native-receipt.js';
 import { execute } from '../server/services/process.js';
 import { TaskAcceptance, acceptanceStatus } from '../server/services/task-acceptance.js';
@@ -103,6 +107,7 @@ test('recovery uses bound same-conversation receipts; unknown non-idempotent eff
     });
     for (const [id, jobId] of [
       [valid, 'job'],
+      [unknown, 'job'],
       [foreign, 'foreign'],
     ])
       store.put('effect-reference', { id, runId: 'r', protocol: 'media-job', jobId });
@@ -114,6 +119,108 @@ test('recovery uses bound same-conversation receipts; unknown non-idempotent eff
   } finally {
     store.close();
   }
+});
+
+test('only bound running command and MCP jobs provide a wait target, never a verdict', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'waiting-receipt-'));
+  const store = new Store(join(dir, 's.sqlite'));
+  t.after(() => store.close());
+  const scope = { conversationId: 'c', runId: 'r' };
+  store.put('run', { id: 'r', conversationId: 'c', status: 'running' });
+  const command = store.beginEffect('r', 'background_command', { command: 'sample' });
+  store.put('effect-reference', { id: command, runId: 'r', protocol: 'command-job', jobId: 'cmd' });
+  const job = { id: 'cmd', ...scope, command: 'sample', effectId: command, status: 'running' };
+  store.put('command-job', job);
+  const args = { jobId: 'remote', serverId: 'server', tool: 'sample' };
+  const mcp = store.beginEffect('r', 'mcp_background', args);
+  const remote = {
+    ...scope,
+    id: args.jobId,
+    serverId: args.serverId,
+    tool: args.tool,
+    effectId: mcp,
+    status: 'running',
+  };
+  store.put('mcp-job', remote);
+  const result = await inspectEffects(store, new FileScope([dir]), 'c');
+  assert.deepEqual(result.resolved, []);
+  assert.deepEqual(result.unresolved.find((e) => e.id === command)?.waitingFor, {
+    jobId: job.id,
+    tool: 'wait_background_command',
+  });
+  assert.deepEqual(result.unresolved.find((e) => e.id === mcp)?.waitingFor, {
+    jobId: remote.id,
+    tool: 'mcp_job',
+  });
+  const effects = store.unknownEffects('c');
+  const waiting = (id: string) =>
+    waitingForEffect(
+      store,
+      effects.find((e) => e.id === id),
+      'c',
+    );
+  for (const change of [
+    { runId: 'different' },
+    { conversationId: 'other' },
+    { effectId: 'different' },
+    { status: 'unknown' },
+  ]) {
+    store.put('command-job', { ...job, ...change });
+    store.put('mcp-job', { ...remote, ...change });
+    assert.equal(waiting(command), undefined);
+    assert.equal(waiting(mcp), undefined);
+  }
+  for (const change of [
+    { serverId: 'other' },
+    { tool: 'other' },
+    { cancellationRequested: true },
+  ]) {
+    store.put('mcp-job', { ...remote, ...change });
+    assert.equal(waiting(mcp), undefined);
+  }
+  store.put('command-job', { ...job, notStarted: true });
+  assert.deepEqual(reconcileReceipts(store, 'c'), []);
+  assert.equal(waiting(command), undefined);
+  assert.equal(store.unknownEffects('c').length, 2);
+});
+
+test('receipt reconciliation is synchronous, idempotent and excludes ambiguous command results', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'command-receipt-'));
+  const store = new Store(join(dir, 's.sqlite'));
+  t.after(() => store.close());
+  store.put('run', { id: 'r', conversationId: 'c', status: 'interrupted' });
+  const add = (changes: Record<string, unknown>) => {
+    const id = store.beginEffect('r', 'background_command', {});
+    const jobId = 'cmd-' + id;
+    store.put('effect-reference', { id, runId: 'r', protocol: 'command-job', jobId });
+    store.put('command-job', {
+      id: jobId,
+      runId: 'r',
+      conversationId: 'c',
+      effectId: id,
+      status: 'failed',
+      ...changes,
+    });
+    return id;
+  };
+  const result = { code: 0, timedOut: false, aborted: false };
+  const completed = add({ status: 'completed', result });
+  const failed = add({ result: { ...result, code: 1 } });
+  const notStarted = add({ notStarted: true });
+  add({ result: { ...result, timedOut: true, code: 1 } });
+  add({ result: { ...result, aborted: true, code: 1 } });
+  add({ status: 'completed', effectId: 'foreign', result });
+  add({ status: 'running', result });
+  add({ status: 'completed', result: { ...result, code: null } });
+  assert.deepEqual(
+    new Set(reconcileReceipts(store, 'c')),
+    new Set([completed, failed, notStarted]),
+  );
+  assert.deepEqual(reconcileReceipts(store, 'c'), []);
+  assert.equal(store.unknownEffects('c').length, 5);
+  const receipts = store.selectedEvents('c', ['effect.reconciled']);
+  assert.equal(receipts.length, 3);
+  assert.ok(receipts.every((e) => e.data.replayed === false));
 });
 
 test('unknown backend and Docker root/mount ambiguity refuse execution', async () => {

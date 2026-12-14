@@ -1,4 +1,5 @@
 import { historyOverview } from '../services/conversation-history.js';
+import { deferOutcomeReview } from '../services/outcome-review.js';
 import { runtimeClock } from '../services/runtime-clock.js';
 import { conversationMemoryScope } from '../../shared/memory-scope.js';
 import { collaborationPolicy } from '../services/collaboration-policy.js';
@@ -197,6 +198,9 @@ export class RunEnvironment {
           .selectedEvents(run.conversationId, ['effect.retry-authorized'], 5)
           .map((e) => e.data),
         recoveryOnly: !!run.recoveryOnly,
+        outcomeReview: deferOutcomeReview(run, ctx.conversation)
+          ? 'Follow running jobs by their original IDs. For uncertain operations use inspect_operations. If still unknown, resolve_effect can save concrete findings for later local review. Finish independent read-only checks and report the blocker. Do not ask_user to confirm, replay or assume success.'
+          : 'Follow running jobs by their original IDs. Use inspect_operations before requesting local confirmation of an interrupted operation.',
         recoveryInstructions: run.recoveryOnly
           ? 'This run is read-only inspection of uncertain operations. Use inspect_operations and read tools to gather evidence. Historical experience may guide inspection. Memory-check dispositions are deferred until normal execution resumes; do not request or repeat resolve_memory_check in this turn. Do not replay writes/commands or delegate them. Explain unresolved outcomes; do not claim the original task completed. Once resolved, a subsequent user turn may continue normally.'
           : undefined,

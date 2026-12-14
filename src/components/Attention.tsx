@@ -38,7 +38,10 @@ export function Attention({
       ) {
         try {
           const n = new Notification('Amadeus', {
-            body: zh ? '有任务需要你的回答或授权' : 'A task needs your answer or approval',
+            body:
+              q.payload?.action === 'resolve-effect'
+                ? label('有中断操作的结果需要你核对', 'An interrupted operation needs verification')
+                : label('有任务需要你的回答或授权', 'A task needs your answer or approval'),
             tag: q.id,
           });
           n.onclick = () => {
@@ -68,13 +71,11 @@ export function Attention({
               }}
             >
               {q.kind === 'approval' ? '◇' : '↳'} {q.title || q.conversationId.slice(0, 8)} ·{' '}
-              {q.kind === 'approval'
-                ? zh
-                  ? '操作授权'
-                  : 'Approval'
-                : zh
-                  ? '回答问题'
-                  : 'Question'}
+              {q.payload?.action === 'resolve-effect'
+                ? label('核对操作结果', 'Verify outcome')
+                : q.kind === 'approval'
+                  ? label('操作授权', 'Approval')
+                  : label('回答问题', 'Question')}
             </button>
           ))}
           {!items.length && <span>{zh ? '暂无待处理请求' : 'No pending requests'}</span>}

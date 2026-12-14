@@ -128,9 +128,21 @@ export function execute(
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const forceReturn = () => {
       if (deadline || settled) return;
-      // Under load, Windows may need extra time to close the tree on cancellation.
-      const grace =
-        process.platform === 'win32' && !timedOut && child.exitCode === null ? 3500 : 2000;
+      // taskkill runs at the original deadline. Only wait longer for its close
+      // receipt on a live Windows host process, never for an exited shell's pipes.
+      let grace = 2000;
+      if (process.platform === 'win32' && child.exitCode === null) {
+        if (!timedOut) grace = 3500;
+        else if (
+          !docker &&
+          timeoutMs >= 5000 &&
+          spawned &&
+          child.pid !== undefined &&
+          child.pid > 0 &&
+          child.signalCode === null
+        )
+          grace = 8000;
+      }
       deadline = setTimeout(() => {
         if (settled) return;
         settled = true;

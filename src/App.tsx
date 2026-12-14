@@ -55,7 +55,13 @@ import { api } from './api';
 import { Composer } from './components/Composer';
 import { Inspector } from './components/Inspector';
 import { Markdown } from './components/LazyMarkdown';
-import { Activity, InputCard, Message, ModelRetryNotice } from './components/Message';
+import {
+  Activity,
+  InputCard,
+  InterruptedOperation,
+  Message,
+  ModelRetryNotice,
+} from './components/Message';
 import { ProjectDialog } from './components/ProjectDialog';
 import { Sidebar } from './components/Sidebar';
 import { translator, type Language } from './i18n';
@@ -80,6 +86,7 @@ export function App() {
     setAnchor,
   } = useNavigation();
   const detail = snapshot?.conversation.id === selected ? snapshot : null;
+  const waitingJobs = detail?.unknownEffects.filter((effect) => effect.waitingFor).length ?? 0;
   const [language, setLanguage] = useState<Language>(
       () => (localStorage.getItem('agentdemo.language') as Language) || 'en',
     ),
@@ -618,14 +625,17 @@ export function App() {
       const messages = group.events.filter((e) => e.type === 'assistant.message').length;
       const tools = group.events.filter((e) => e.type === 'tool.started').length;
       const count = group.events.length;
-      const approvals = group.events.filter((e) => e.type === 'input.requested');
-      const pendingApprovals = approvals.filter(
-        (e) => (detail?.inputs.find((q) => q.id === e.data.id) || e.data).status === 'pending',
-      ).length;
+      const requests = group.events
+        .filter((e) => e.type === 'input.requested')
+        .map((e) => detail?.inputs.find((q) => q.id === e.data.id) || e.data);
+      const pendingRequests = requests.filter((q) => q.status === 'pending').length;
+      const approvalsOnly = requests.every(
+        (q) => q.kind === 'approval' && q.payload?.action !== 'resolve-effect',
+      );
       const approvalLabel =
         language === 'zh'
-          ? `${approvals.length ? ` · ${approvals.length} 次审批` : ''}${pendingApprovals ? ` · ${pendingApprovals} 待审批（展开处理）` : ''}`
-          : `${approvals.length ? ` · ${approvals.length} approvals` : ''}${pendingApprovals ? ` · ${pendingApprovals} pending (expand to review)` : ''}`;
+          ? `${requests.length ? ` · ${requests.length} ${approvalsOnly ? '次审批' : '项请求'}` : ''}${pendingRequests ? ` · ${pendingRequests} 待处理（展开处理）` : ''}`
+          : `${requests.length ? ` · ${requests.length} ${approvalsOnly ? 'approvals' : 'requests'}` : ''}${pendingRequests ? ` · ${pendingRequests} pending (expand to review)` : ''}`;
       for (const segment of group.segments) {
         const contents: any[] = [];
         for (const node of segment.nodes) {
@@ -1267,20 +1277,35 @@ export function App() {
                       <details className="notice recovery-card" key={selected}>
                         <summary>
                           {language === 'zh'
-                            ? '待核对的中断操作'
-                            : 'Interrupted operations to inspect'}{' '}
-                          · {detail.unknownEffects.length}
+                            ? `结果待核对的操作 · ${detail.unknownEffects.length - waitingJobs}`
+                            : `Operations awaiting verification · ${detail.unknownEffects.length - waitingJobs}`}
+                          {!!waitingJobs &&
+                            (language === 'zh'
+                              ? ` · 后台执行中 ${waitingJobs}`
+                              : ` · Running ${waitingJobs}`)}
                         </summary>
                         <p>
                           {language === 'zh'
-                            ? '可以继续对话并进行只读检查；未知命令不会自动重跑。先自动核对，仍无法判断时再记录人工结论。'
-                            : 'You can continue chatting and inspect safely. Unknown commands are never replayed. Try automatic checks before recording a manual conclusion.'}
+                            ? '可以继续对话。自动核对只检查现有结果，不会重跑操作。任务结束后仍无法判断时，可在下方记录人工核对结果。'
+                            : 'You can continue chatting. Automatic checks inspect existing results without rerunning operations. If the result is still unclear after the task ends, record your findings below.'}
                         </p>
                         <button
                           onClick={() =>
                             void action(async () => {
-                              await api('/conversations/' + selected + '/recovery/check', {});
+                              const result = await api(
+                                '/conversations/' + selected + '/recovery/check',
+                                {},
+                              );
                               await load(selected!);
+                              const waiting = result.unresolved.filter(
+                                (item: any) => item.waitingFor,
+                              ).length;
+                              const unknown = result.unresolved.length - waiting;
+                              notify(
+                                language === 'zh'
+                                  ? `本次已核对 ${result.resolved.length} 项，仍待核对 ${unknown} 项，后台执行中 ${waiting} 项。`
+                                  : `Verified ${result.resolved.length} operations. ${unknown} still pending, ${waiting} running.`,
+                              );
                             })
                           }
                         >
@@ -1288,43 +1313,22 @@ export function App() {
                             ? '自动核对现有结果'
                             : 'Check existing results automatically'}
                         </button>
-                        {detail?.unknownEffects.map((e: any) => (
-                          <div className="notice" key={e.id}>
-                            <strong>{t('inspect')}</strong>
-                            <pre>{e.tool + ' ' + e.args}</pre>
-                            <p className="muted">
-                              {language === 'zh'
-                                ? '上次结果仍未知。允许重新尝试可能重复产生副作用；此按钮不立即执行，后续仍遵守正常权限与审批。'
-                                : 'The previous outcome remains unknown. Retrying may duplicate side effects. This button does not execute anything; normal permissions and approval still apply.'}
-                            </p>
-                            <button
-                              disabled={running}
-                              onClick={() =>
-                                void action(async () => {
-                                  await api('/effects/' + e.id + '/allow-retry', {});
-                                  await load(selected!);
-                                })
-                              }
-                            >
-                              {language === 'zh' ? '允许下次重新尝试' : 'Allow another attempt'}
-                            </button>
-
-                            <button
-                              onClick={() =>
-                                void action(async () => {
-                                  const note = prompt(
-                                    'Describe the actual outcome after inspecting the files/processes.',
-                                  );
-                                  if (note) {
-                                    await api('/effects/' + e.id + '/resolve', { note });
-                                    await load(selected!);
-                                  }
-                                })
-                              }
-                            >
-                              {t('Record inspected outcome')}
-                            </button>
-                          </div>
+                        {detail.unknownEffects.map((effect) => (
+                          <InterruptedOperation
+                            key={effect.id}
+                            effect={effect}
+                            zh={language === 'zh'}
+                            running={!!running}
+                            onDecision={(decision, note) =>
+                              action(async () => {
+                                await api(
+                                  '/effects/' + encodeURIComponent(effect.id) + '/' + decision,
+                                  note ? { note } : {},
+                                );
+                                await load(selected!);
+                              })
+                            }
+                          />
                         ))}
                       </details>
                     )}

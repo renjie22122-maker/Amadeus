@@ -113,6 +113,8 @@ export interface ConversationDetail {
   attachments: Omit<Attachment, 'path' | 'text'>[];
   unknownEffects: {
     id: string;
+    waitingFor?: { jobId: string; tool: string };
+    reviewEvidence?: string;
     run_id: string;
     tool: string;
     args: string;

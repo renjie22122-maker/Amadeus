@@ -3,6 +3,7 @@ import type { Runtime } from '../core/runtime.js';
 import type { Store } from '../storage/store.js';
 import { z } from 'zod';
 import { assert } from '../foundation/errors.js';
+import { attestEffect, requireStoppedEffect } from '../services/outcome-review.js';
 export function effectRoutes(app: FastifyInstance, store: Store, runtime: Runtime) {
   app.post<{ Params: { id: string } }>('/api/effects/:id/allow-retry', async (req) => {
     const effect = store.db
@@ -16,6 +17,7 @@ export function effectRoutes(app: FastifyInstance, store: Store, runtime: Runtim
       'Wait for the active run to finish.',
       409,
     );
+    requireStoppedEffect(store, effect, run.conversationId);
     store.endEffect(
       effect.id,
       'User explicitly permits another attempt. Prior outcome remains unknown; no command was replayed by this action.',
@@ -41,15 +43,7 @@ export function effectRoutes(app: FastifyInstance, store: Store, runtime: Runtim
       'Wait for active execution before attesting its outcome.',
       409,
     );
-    store.transaction(() => {
-      store.resolveEffect(req.params.id, note);
-      store.event(run.conversationId, run.id, 'effect.user-attested', {
-        effectId: effect.id,
-        note,
-        replayed: false,
-        verifiedByHost: false,
-      });
-    });
+    attestEffect(store, effect, run.conversationId, note);
     return { ok: true };
   });
 }

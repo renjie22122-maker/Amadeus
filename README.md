@@ -52,6 +52,7 @@ flowchart LR
 
 - Use **general chats** for conversation and session artifacts; choose a **project** to authorize local folders and commands. Projects can contain up to 12 non-overlapping folders.
 - Select supported reasoning, collaboration, approval and execution-isolation settings near the composer. An approved host command still has host-user permissions.
+- In automatic, trusted and scheduled runs, unresolved outcomes are saved for local review without waiting for confirmation. Running jobs keep their original IDs. Amadeus checks host receipts and exact file contents first. If uncertainty remains, it can finish independent read-only checks and leaves the task interrupted. Recording an outcome never retries a command. Execution approvals and permission limits still apply.
 - Add attachments or select skills; use the global attention menu for questions/approvals in other chats.
 - Read expandable steps, round navigation, file diffs, context and usage. HTML demos and Mermaid diagrams default to preview with a scrollable code tab.
 - Configure media providers separately. Images, video, audio and 3D outputs can be inspected/exported; compatible image/audio/video outputs can feed later generation. Dictation creates an editable draft.

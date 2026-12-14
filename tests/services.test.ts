@@ -268,6 +268,68 @@ test(
 );
 
 test(
+  'Windows host timeout requests termination once and bounds the wait for close',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'agentdemo-windows-close-'));
+    const config = new Configuration(join(dir, 'settings.json'));
+    const settings = { ...config.get(), commandBackend: 'approval-host' as const };
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    for (const mode of ['late-close', 'no-close', 'exited', 'short', 'cancel']) {
+      const controller = new AbortController();
+      const timeout = mode === 'short' ? 4999 : 5000;
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        pid: 424242,
+        exitCode: mode === 'exited' ? 0 : null,
+        signalCode: null,
+        unref() {},
+      });
+      const commands: string[] = [];
+      const mocked = t.mock.method(childProcess, 'spawn', (file: string) => {
+        commands.push(file);
+        return (commands.length === 1 ? child : new EventEmitter()) as any;
+      });
+      syncBuiltinESMExports();
+      try {
+        const pending = execute('fixture', dir, controller.signal, timeout, settings);
+        child.emit('spawn');
+        if (mode === 'cancel') controller.abort();
+        else {
+          t.mock.timers.tick(timeout - 1);
+          assert.equal(commands.length, 1);
+          t.mock.timers.tick(1);
+        }
+        if (mode === 'exited') assert.equal(commands.length, 1);
+        else assert.match(commands[1], /taskkill\.exe$/i);
+        if (mode === 'late-close') {
+          t.mock.timers.tick(3000);
+          child.emit('close', 0);
+          const result = await pending;
+          assert.equal(result.timedOut, true);
+          assert.equal(result.aborted, false);
+        } else {
+          const grace = mode === 'no-close' ? 8000 : mode === 'cancel' ? 3500 : 2000;
+          t.mock.timers.tick(grace - 1);
+          assert.equal(child.stdout.destroyed, false, mode);
+          controller.abort();
+          t.mock.timers.tick(1);
+          await assert.rejects(pending, { code: 'EXECUTION_OUTCOME_UNKNOWN' });
+          assert(child.stdout.destroyed && child.stderr.destroyed);
+        }
+        assert.equal(commands.length, mode === 'exited' ? 1 : 2);
+      } finally {
+        mocked.mock.restore();
+        syncBuiltinESMExports();
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
+    }
+  },
+);
+
+test(
   'missing close after termination returns an unknown outcome within the grace period',
   { timeout: 8000 },
   async (t) => {

@@ -199,7 +199,8 @@ export function installMcp(registry: ToolRegistry) {
         'MCP_SCOPE',
         'MCP access is no longer available.',
       );
-      c.beforeExecution?.();
+      // McpJobs.start records the job and its effect atomically before dispatch.
+      // Only inline calls need an effect owned by the outer tool invocation.
       if (a.background)
         return {
           content: JSON.stringify(
@@ -213,6 +214,7 @@ export function installMcp(registry: ToolRegistry) {
             ),
           ),
         };
+      c.beforeExecution?.();
       const result: any = await c.mcp.call(
         server,
         a.tool,

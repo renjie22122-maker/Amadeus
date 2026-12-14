@@ -318,25 +318,182 @@ export function Activity({
     </details>
   );
 }
+function OutcomeEvidence({ evidence, zh }: { evidence: string; zh: boolean }) {
+  return (
+    <div className="review-question" role="note">
+      <strong>
+        {zh ? '模型提供的核对依据 · 尚未经系统验证' : 'Model evidence · unverified by the system'}
+      </strong>
+      <pre dir="auto" style={{ maxHeight: 'min(40vh, 24rem)' }}>
+        {evidence}
+      </pre>
+    </div>
+  );
+}
+
+function OutcomeHint({ tool, zh }: { tool?: string; zh: boolean }) {
+  if (tool !== 'background_command' && tool !== 'run_command') return null;
+  return (
+    <p className="muted">
+      {zh
+        ? '系统未取得完整的执行结果。请先核对原任务日志、输出文件和进程状态，避免重复启动。'
+        : 'The execution result is incomplete. Check the original logs, output files and process state before considering another attempt.'}
+    </p>
+  );
+}
+
+export function InterruptedOperation({
+  effect,
+  zh,
+  running,
+  onDecision,
+}: {
+  effect: {
+    id: string;
+    tool: string;
+    args?: string;
+    waitingFor?: { jobId: string; tool: string };
+    reviewEvidence?: string;
+  };
+  zh: boolean;
+  running: boolean;
+  onDecision: (decision: 'resolve' | 'allow-retry', note?: string) => Promise<unknown>;
+}) {
+  const [note, setNote] = useState('');
+  const [sending, setSending] = useState(false);
+  const { id, tool, args, waitingFor, reviewEvidence } = effect;
+  const valid = note.trim().length >= 5 && note.length <= 4000;
+  const submit = async (decision: 'resolve' | 'allow-retry') => {
+    if (waitingFor || running || sending || (decision === 'resolve' && !valid)) return;
+    setSending(true);
+    try {
+      await onDecision(decision, decision === 'resolve' ? note.trim() : undefined);
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <div className="notice">
+      <strong>{tool}</strong> · {zh ? '操作编号' : 'Operation ID'}{' '}
+      <code style={{ overflowWrap: 'anywhere' }}>{id}</code>
+      {args && (
+        <details>
+          <summary>{zh ? '查看原操作参数' : 'Original parameters'}</summary>
+          <pre>{args}</pre>
+        </details>
+      )}
+      {waitingFor ? (
+        <div className="review-question" role="status">
+          <strong>{zh ? '后台任务仍在执行' : 'Background job still running'}</strong>
+          <pre>
+            {waitingFor.tool} · {waitingFor.jobId}
+          </pre>
+          <p>
+            {zh
+              ? '请等待任务结束后再核对。执行期间无法记录结论或允许重试。'
+              : 'Wait for the job to finish. Recording an outcome and authorizing a retry are disabled while it runs.'}
+          </p>
+        </div>
+      ) : (
+        <>
+          <OutcomeHint tool={tool} zh={zh} />
+          {reviewEvidence?.trim() && <OutcomeEvidence evidence={reviewEvidence} zh={zh} />}
+          {running ? (
+            <p className="muted">
+              {zh
+                ? '当前任务仍在进行。如有核对卡片，请在卡片中处理。任务结束后可在这里手动记录。'
+                : 'The task is active. Use the verification card if shown, or record your findings here once the task ends.'}
+            </p>
+          ) : (
+            <>
+              <details>
+                <summary>{zh ? '记录人工核对结果' : 'Record inspected outcome'}</summary>
+                <label>
+                  {zh
+                    ? '请写下你实际核实的结果（5 至 4000 字）。记录后不会执行操作或授权重试。'
+                    : 'Describe the outcome you verified (5–4000 characters). Recording it will neither execute the operation nor authorize a retry.'}
+                  <textarea
+                    value={note}
+                    maxLength={4000}
+                    rows={3}
+                    disabled={sending}
+                    onChange={(event) => setNote(event.target.value)}
+                  />
+                </label>
+                <button
+                  className="primary"
+                  disabled={sending || !valid}
+                  onClick={() => void submit('resolve')}
+                >
+                  {zh ? '保存核对结果' : 'Save outcome'}
+                </button>
+              </details>
+              <details>
+                <summary>
+                  {zh ? '结果无法确定，需要再次尝试' : 'Outcome unknown, consider a retry'}
+                </summary>
+                <p className="muted">
+                  {zh
+                    ? '再次尝试可能重复产生副作用。此按钮不立即执行，后续仍遵守正常权限与审批。'
+                    : 'Retrying may duplicate side effects. This button does not execute anything. Normal permissions and approval still apply.'}
+                </p>
+                <button disabled={sending} onClick={() => void submit('allow-retry')}>
+                  {zh ? '允许下次重新尝试' : 'Allow another attempt'}
+                </button>
+              </details>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
   const [answer, setAnswer] = useState('');
   const [sending, setSending] = useState(false);
   const pending = input.status === 'pending';
   const risk = approvalPresentation(input.payload, zh);
+  const inspection = input.kind === 'approval' && input.payload.action === 'resolve-effect';
+  const { effectId, tool, evidence } = input.payload;
+  const canConfirm =
+    typeof effectId === 'string' &&
+    effectId.trim().length > 0 &&
+    typeof evidence === 'string' &&
+    evidence.trim().length > 0;
+  const inspectionStatus: Record<string, string> = {
+    pending: sending ? (zh ? '提交中…' : 'Submitting…') : zh ? '待核对' : 'Needs verification',
+    answered: input.payload.hostReconciled
+      ? zh
+        ? '系统已核对'
+        : 'Verified by host'
+      : zh
+        ? '已确认'
+        : 'Confirmed',
+    denied: zh ? '未确认' : 'Unconfirmed',
+    cancelled: zh ? '已中断' : 'Interrupted',
+  };
   const respond = async (allow: boolean, alternative = false, remember = false) => {
-    if (sending) return;
+    if (sending || (inspection && allow && !canConfirm)) return;
     setSending(true);
     try {
       await api('/inputs/' + input.id, {
-        answer:
-          answer ||
-          (alternative
-            ? 'Do not execute this operation. Propose a safer or narrower alternative and explain it.'
-            : allow
-              ? remember
-                ? 'Approved with the displayed bounded remembered scope.'
-                : 'Approved once for the exact operation shown.'
-              : 'Denied'),
+        answer: inspection
+          ? allow
+            ? zh
+              ? '已核实结果，未授权重试。'
+              : 'Outcome confirmed. No retry authorized.'
+            : zh
+              ? '无法核实结果，保留待核对。'
+              : 'Outcome unconfirmed. Keep for inspection.'
+          : answer ||
+            (alternative
+              ? 'Do not execute this operation. Propose a safer or narrower alternative and explain it.'
+              : allow
+                ? remember
+                  ? 'Approved with the displayed bounded remembered scope.'
+                  : 'Approved once for the exact operation shown.'
+                : 'Denied'),
         allow,
         remember,
       });
@@ -357,22 +514,32 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
     >
       <summary className="input-title">
         <AlertCircle size={17} />
-        <strong>{input.kind === 'approval' ? t('approval') : input.payload.question}</strong>
-        {input.kind === 'approval' && (
+        <strong>
+          {inspection
+            ? risk.label
+            : input.kind === 'approval'
+              ? t('approval')
+              : input.payload.question}
+        </strong>
+        {input.kind === 'approval' && !inspection && (
           <span className={'risk-badge risk-' + risk.level} title={risk.detail}>
             {risk.label}
           </span>
         )}
-        {!pending && <span className="input-answer-preview">{input.answer}</span>}
-        <span className="pill">{input.status}</span>
+        {!pending && !inspection && <span className="input-answer-preview">{input.answer}</span>}
+        <span className="pill">{inspection ? inspectionStatus[input.status] : input.status}</span>
       </summary>
       <div className="input-content">
         {input.status === 'cancelled' && resume && (
           <div className="review-question">
             <p>
-              {zh
-                ? '等待已因任务停止或服务重启而中断，并非审批超时。继续会重新核对请求，不会把旧请求直接当作已批准。'
-                : 'Waiting was interrupted by a stopped run or service restart, not approval expiry. Continue to reassess; the old request is not approved.'}
+              {inspection
+                ? zh
+                  ? '任务已停止或服务已重启。继续后将重新核对，不会自动重试。'
+                  : 'The task stopped or the service restarted. Continuing will recheck the outcome without retrying.'
+                : zh
+                  ? '等待已因任务停止或服务重启而中断，并非审批超时。继续会重新核对请求，不会把旧请求直接当作已批准。'
+                  : 'Waiting was interrupted by a stopped run or service restart, not approval expiry. Continue to reassess; the old request is not approved.'}
             </p>
             <button
               disabled={sending}
@@ -380,7 +547,7 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
                 setSending(true);
                 try {
                   await resume(
-                    'Continue the unfinished task. First inspect existing results and interrupted approval ' +
+                    'Continue the unfinished task. First inspect existing results and interrupted request ' +
                       input.id +
                       '. Reassess any unapproved action using current scope. Do not replay completed or unknown side effects.',
                   );
@@ -395,7 +562,7 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
             </button>
           </div>
         )}
-        {pending && (
+        {pending && !inspection && (
           <p className="muted">
             {zh
               ? '等待你的决定；等待不计入命令执行时限，可稍后返回处理。'
@@ -403,7 +570,42 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
           </p>
         )}
 
-        {input.kind === 'approval' ? (
+        {inspection ? (
+          <>
+            <p>
+              {zh ? '中断操作' : 'Interrupted operation'} ·{' '}
+              {typeof tool === 'string' && <strong>{tool} · </strong>}
+              <code style={{ overflowWrap: 'anywhere' }}>
+                {typeof effectId === 'string' ? effectId : '—'}
+              </code>
+            </p>
+            {pending && <p>{risk.detail}</p>}
+            {pending && <OutcomeHint tool={tool} zh={zh} />}
+            {canConfirm ? (
+              <OutcomeEvidence evidence={evidence} zh={zh} />
+            ) : (
+              <p>
+                {zh
+                  ? '缺少操作编号或核对依据，请保留待核对。'
+                  : 'Missing operation ID or evidence. Leave this outcome unconfirmed.'}
+              </p>
+            )}
+            {pending && (
+              <div className="row end">
+                <button disabled={sending} onClick={() => void respond(false)}>
+                  {zh ? '保留待核对' : 'Leave unconfirmed'}
+                </button>
+                <button
+                  className="primary"
+                  disabled={sending || !canConfirm}
+                  onClick={() => void respond(true)}
+                >
+                  {zh ? '确认并记录结果' : 'Confirm and record'}
+                </button>
+              </div>
+            )}
+          </>
+        ) : input.kind === 'approval' ? (
           <>
             {pending && input.payload.autoReview?.decision === 'ask' && (
               <div className="review-question" role="note">
@@ -604,7 +806,7 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
             </p>
           </>
         ) : null}
-        {pending ? (
+        {inspection ? null : pending ? (
           <>
             <div className="choice-row">
               {input.payload.options?.map((s: string) => (

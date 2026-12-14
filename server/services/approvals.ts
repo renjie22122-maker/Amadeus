@@ -158,6 +158,43 @@ export class Inputs {
       if (signal.aborted) abort();
     });
   }
+  // A local receipt check may finish while the user is looking at the card.
+  // Release that exact waiter without synthesizing a user decision or an execution grant.
+  releaseInspected(conversationId: string, ids: string[]) {
+    if (!ids.length || !this.waiting.size) return;
+    for (const item of this.store.pendingInputs()) {
+      const waiter = this.waiting.get(item.id);
+      if (
+        !waiter ||
+        item.conversationId !== conversationId ||
+        item.kind !== 'approval' ||
+        item.payload.action !== 'resolve-effect' ||
+        !ids.includes(item.payload.effectId)
+      )
+        continue;
+      if (
+        !this.store.db
+          .prepare(
+            "SELECT 1 FROM effects e JOIN run_metadata r ON r.id=e.run_id WHERE e.id=? AND r.conversation_id=? AND e.state='inspected'",
+          )
+          .get(item.payload.effectId, conversationId)
+      )
+        continue;
+      const answer = 'Host receipt verified. No retry authorized.';
+      this.store.put('input', {
+        ...item,
+        status: 'answered',
+        answer,
+        payload: { ...item.payload, hostReconciled: true },
+      });
+      this.store.event(conversationId, item.runId, 'input.reconciled', {
+        id: item.id,
+        effectId: item.payload.effectId,
+        replayed: false,
+      });
+      waiter.resolve(answer);
+    }
+  }
   answer(key: string, answer: string, allow: boolean, remember = false) {
     const q = this.store.get<PendingInput>('input', key),
       waiter = this.waiting.get(key);

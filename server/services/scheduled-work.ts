@@ -1,4 +1,5 @@
 import { registerCommandOutputs, pendingOutputs, OutputMonitor } from './external-output-watch.js';
+import { reconcileReceipts } from './recovery.js';
 import { goalContinuation } from './personal-goal-progress.js';
 import { executionWindowSchema, nextWindowTime, type ExecutionWindow } from './schedule-window.js';
 import { chatFollowupPolicy } from './chat-reply-policy.js';
@@ -326,6 +327,12 @@ export class ScheduledWorkService {
           const run = this.store.maybeRunHeader(task.runId);
           if (run && !terminal(run.status)) continue;
           if (run) {
+            if (
+              run.conversationId === task.conversationId &&
+              !this.runtime.active(run.conversationId) &&
+              this.store.unknownEffects(run.conversationId).length
+            )
+              reconcileReceipts(this.store, run.conversationId);
             if (task.verifyExternalOutputs && validJobWake(task)) {
               registerCommandOutputs(this.store, task, run.id);
             }
@@ -509,8 +516,6 @@ export class ScheduledWorkService {
             continue;
           }
         }
-        if (task.planRecoveryFrom && this.store.unknownEffects(task.conversationId).length)
-          throw Error('Unresolved operation outcomes; inspect before resuming the plan.');
         const c = this.store.get<Conversation>('conversation', task.conversationId);
         if (
           c.archived ||
@@ -543,7 +548,7 @@ export class ScheduledWorkService {
           if (job.status !== 'completed') continue;
         }
         if (this.store.unknownEffects(c.id).length) {
-          this.store.reconcileKnownEffects(c.id);
+          reconcileReceipts(this.store, c.id);
           if (this.store.unknownEffects(c.id).length)
             throw Error('Uncertain side effects require inspection; automatic replay refused.');
         }

@@ -7,6 +7,8 @@ import {
   type StartOptions,
 } from './message-inbox.js';
 import { TaskBudget, timeLimitError } from './task-budget.js';
+import { uncertainEffects } from '../services/outcome-review.js';
+import { reconcileReceipts } from '../services/recovery.js';
 import { recoverOutputReport, type ScheduledWork } from '../services/scheduled-work.js';
 import { rootRun, TaskBoard } from '../services/task-board.js';
 import { allocatePreviews } from './attachment-preview.js';
@@ -20,7 +22,7 @@ import { completeModel, accountModelUsage } from './model-session.js';
 import { createRuntimeServices } from './runtime-services.js';
 import { setTimeout as recoveryDelay } from 'node:timers/promises';
 import { toolHooks } from '../services/tool-hooks.js';
-import { prepareResume } from './resume-preparation.js';
+import { prepareResume, checkUnattendedOutcomes } from './resume-preparation.js';
 import { runtimeMessages } from './context-reuse.js';
 import { refreshWorkflowGuidance } from './workflow-guidance.js';
 import { RunPump } from './run-pump.js';
@@ -231,7 +233,7 @@ export class Runtime implements TeamPort {
       'This conversation is already running.',
       409,
     );
-    this.store.reconcileKnownEffects(conversationId);
+    reconcileReceipts(this.store, conversationId);
     const recoveryOnly = this.store.unknownEffects(conversationId).length > 0;
     const profile = this.config.profile(c.profileId);
     assert(
@@ -529,6 +531,7 @@ export class Runtime implements TeamPort {
       let lastPlanCheck: string | undefined;
       const cognitive = new CognitiveController(this.store);
       while (!signal.aborted) {
+        await checkUnattendedOutcomes(ctx);
         await this.dispatchTeam(run);
         const feedback = this.store.pendingRuntimeInbox(run.id);
         if (feedback.length)
@@ -713,7 +716,7 @@ export class Runtime implements TeamPort {
                 recovery.successfulSteps,
                 Date.now() - run.createdAt,
               ) &&
-              !this.store.unknownEffects(run.conversationId).length,
+              !uncertainEffects(this.store, run.conversationId).length,
             deadline,
           );
           if (retry) {
@@ -831,6 +834,8 @@ export class Runtime implements TeamPort {
         sizeRepairs = 0;
         recovery.success();
         if (signal.aborted) throw abortError();
+        // A background job can lose its receipt while a model request is in flight.
+        await checkUnattendedOutcomes(ctx);
         if (reportOnly && result.message.calls?.length)
           assert(
             result.message.calls.length === 1 &&
@@ -919,6 +924,7 @@ export class Runtime implements TeamPort {
             : undefined;
           if (
             scheduled?.verifyExternalOutputs &&
+            !run.recoveryOnly &&
             scheduled.runId === key &&
             !this.store.maybe('schedule-report', key)
           ) {

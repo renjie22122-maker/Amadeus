@@ -1,4 +1,5 @@
 import { recoveryPolicyFeedback } from '../services/recovery-policy.js';
+import { uncertainEffects } from '../services/outcome-review.js';
 import { inspectProblemFrame } from '../services/problem-framing.js';
 import { deliveryEvidence } from '../services/delivery-evidence.js';
 import { MemoryChecks } from '../services/memory-checks.js';
@@ -147,7 +148,7 @@ export class CognitiveController {
         ? recoveryProposal(
             decision.action,
             outcomes || [],
-            this.store.unknownEffects(run.conversationId).length,
+            uncertainEffects(this.store, run.conversationId).length,
           )
         : undefined;
     const completedAdvice =

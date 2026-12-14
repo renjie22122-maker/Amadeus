@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Configuration } from '../server/services/settings.js';
 import { FileScope } from '../server/services/paths.js';
+import { Store } from '../server/storage/store.js';
+import { inspectEffects } from '../server/services/recovery.js';
 import { dockerMetadataMasks } from '../server/services/protected-metadata.js';
 import { resultSucceeded, commandOutcome } from '../server/core/tool-outcome.js';
 import { termination } from '../server/core/termination.js';
@@ -84,9 +87,6 @@ test('idle SSE times out even when stream cancellation never settles', async () 
 });
 
 test('edit recovery needs an exact host-recorded postimage, not a matching fragment', async () => {
-  const { Store } = await import('../server/storage/store.js');
-  const { inspectEffects } = await import('../server/services/recovery.js');
-  const { createHash } = await import('node:crypto');
   const root = await mkdtemp(join(tmpdir(), 'agentdemo-reconcile-'));
   const store = new Store(join(root, 'state.sqlite'));
   const files = new FileScope([root]);
@@ -110,4 +110,79 @@ test('edit recovery needs an exact host-recorded postimage, not a matching fragm
   } finally {
     store.close();
   }
+});
+
+test('write and edit recovery compare bytes even when decoding gives identical text', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'recovery-bytes-'));
+  const files = new FileScope([root]);
+  const store = new Store(join(root, 's.sqlite'));
+  t.after(() => store.close());
+  store.put('run', { id: 'r', conversationId: 'c', status: 'interrupted' });
+  const content = '\uFFFD';
+  const write = store.beginEffect('r', 'write_file', { path: 'write.txt', content });
+  const edit = store.beginEffect('r', 'edit_file', { path: 'edit.txt' });
+  store.event('c', 'r', 'effect.expected', {
+    effectId: edit,
+    path: 'edit.txt',
+    sha256: createHash('sha256').update(content).digest('hex'),
+  });
+  for (const path of ['write.txt', 'edit.txt']) {
+    await writeFile(join(root, path), Buffer.from([0xff]));
+    assert.equal(await files.read(path), content);
+  }
+  assert.deepEqual((await inspectEffects(store, files, 'c')).resolved, []);
+  await files.write('write.txt', content);
+  await files.write('edit.txt', content);
+  const checks = await Promise.all([
+    inspectEffects(store, files, 'c'),
+    inspectEffects(store, files, 'c'),
+  ]);
+  assert.deepEqual(checks.flatMap((check) => check.resolved).sort(), [write, edit].sort());
+  assert.equal(store.selectedEvents('c', ['effect.reconciled']).length, 2);
+});
+
+test('patch recovery needs one host hash for every distinct target and verifies all files', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'recovery-patch-'));
+  const files = new FileScope([root]);
+  const store = new Store(join(root, 's.sqlite'));
+  t.after(() => store.close());
+  store.put('run', { id: 'r', conversationId: 'c', status: 'interrupted' });
+  const patch = (...paths: string[]) =>
+    store.beginEffect('r', 'apply_patch', {
+      files: paths.map((path) => ({ path })),
+    });
+  const expect = (effectId: string, path: string, run = 'r') =>
+    store.event('c', run, 'effect.expected', {
+      effectId,
+      path,
+      sha256: createHash('sha256').update('saved').digest('hex'),
+    });
+  await files.write('a', 'saved');
+  await files.write('b', 'old');
+  const id = patch('a', 'b');
+  expect(id, 'a');
+  expect(id, 'b', 'another-run');
+  const read = t.mock.method(files, 'readBytes');
+  const inspect = () => inspectEffects(store, files, 'c');
+  assert.deepEqual((await inspect()).resolved, []);
+  assert.equal(read.mock.callCount(), 0);
+  expect(id, 'b');
+  assert.deepEqual((await inspect()).resolved, []);
+  await files.write('b', 'saved');
+  const aliases = patch('a', '@0/a');
+  expect(aliases, 'a');
+  expect(aliases, '@0/a');
+  const duplicate = patch('a');
+  expect(duplicate, 'a');
+  expect(duplicate, 'a');
+  const empty = patch();
+  const oversized = patch(...Array.from({ length: 21 }, (_, index) => String(index)));
+  const result = await inspect();
+  assert.deepEqual(result.resolved, [id]);
+  assert.deepEqual(
+    new Set(result.unresolved.map((e) => e.id)),
+    new Set([aliases, duplicate, empty, oversized]),
+  );
+  assert.ok(result.unresolved.every((e) => e.recovery === 'exact-postimage' && !e.replayAllowed));
+  assert.equal(store.selectedEvents('c', ['effect.reconciled'])[0].data.fileCount, 2);
 });

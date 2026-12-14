@@ -1,4 +1,5 @@
 import { socialChatTools } from './chat-access.js';
+import { deferOutcomeReview } from './outcome-review.js';
 import type { ToolContext } from '../contracts/tool-context.js';
 import type { ToolSpec } from '../../shared/types.js';
 import { executionSettings } from '../../shared/execution.js';
@@ -70,7 +71,8 @@ export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolS
     [
       !!ctx.run.recoveryOnly &&
         !['read', 'network'].includes(effect) &&
-        !['ask_user', 'resolve_effect'].includes(name),
+        name !== 'resolve_effect' &&
+        (name !== 'ask_user' || deferOutcomeReview(ctx.run, ctx.conversation)),
       'recovery-read-only',
     ],
     [
@@ -99,7 +101,7 @@ export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolS
 export function admissionGuidance(reason: string) {
   switch (reason) {
     case 'recovery-read-only':
-      return 'Inspect uncertain operations using read tools. Execution and memory-check dispositions are deferred during recovery; do not retry the same denied call or ask for broader permissions.';
+      return 'Inspect uncertain operations using read tools. Execution and memory-check dispositions are deferred during recovery. Report unresolved outcomes without retrying or asking for approval.';
     case 'read-only':
       return 'If a change is needed, ask the owner to switch this conversation from read-only to ask-before-execution. Explain the specific change and target. Do not request full access.';
     case 'tool-not-in-allowed-set':

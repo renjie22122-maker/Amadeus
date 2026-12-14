@@ -211,27 +211,22 @@ test('idle event streams and speculative TCP connections do not hold service shu
     await app.close();
   }
 });
-test('MCP background call permits independent reasoning and finalization waits for the original receipt', async () => {
-  let calls = 0,
-    executions = 0,
-    release!: (value: any) => void;
-  const pending = new Promise<any>((resolve) => {
-    release = resolve;
-  });
+async function setupMcpCall(background = true) {
+  let calls = 0;
   const f = await setup({
     complete: async () => {
       calls++;
       if (calls === 1)
         return result('', [
           {
-            id: 'mcp-bg',
+            id: 'mcp-call',
             name: 'mcp_call',
             arguments: {
               serverId: 'fixture',
               tool: 'slow',
               arguments: {},
-              reason: 'Background fixture',
-              background: true,
+              reason: 'MCP fixture',
+              background,
             },
           },
         ]);
@@ -242,6 +237,20 @@ test('MCP background call permits independent reasoning and finalization waits f
     ...f.config.get(),
     mcp: [{ id: 'fixture', name: 'Fixture', command: 'fake', args: [], enabled: true }],
   });
+  const effects = (runId: string) =>
+    f.store.db
+      .prepare('SELECT id,tool,state FROM effects WHERE run_id=?')
+      .all(runId)
+      .map(({ id, tool, state }) => ({ id, tool, state }));
+  return { ...f, effects, calls: () => calls };
+}
+test('MCP background call permits independent reasoning and finalization waits for the original receipt', async () => {
+  let executions = 0,
+    release!: (value: any) => void;
+  const pending = new Promise<any>((resolve) => {
+    release = resolve;
+  });
+  const f = await setupMcpCall();
   f.runtime.mcp.call = async () => {
     executions++;
     return pending;
@@ -252,21 +261,67 @@ test('MCP background call permits independent reasoning and finalization waits f
     const input = f.store.list<any>('input').find((i) => i.status === 'pending');
     assert.equal(executions, 0);
     f.runtime.inputs.answer(input.id, 'approved', true);
-    await until(() => calls >= 2);
-    assert.equal(f.runtime.mcp.jobs!.running(run.id).length, 1);
+    await until(() => f.calls() >= 2);
+    const jobs = f.runtime.mcp.jobs!.running(run.id);
+    assert.equal(jobs.length, 1);
+    assert.deepEqual(f.effects(run.id), [
+      { id: jobs[0].effectId, tool: 'mcp_background', state: 'started' },
+    ]);
     assert.notEqual(f.store.get<any>('run', run.id).status, 'completed');
-    const before = calls;
+    const before = f.calls();
     await new Promise((r) => setTimeout(r, 100));
-    assert.equal(calls, before, 'No model polling while waiting for completion');
+    assert.equal(f.calls(), before, 'No model polling while waiting for completion');
     release({ content: [{ type: 'text', text: 'done' }] });
     await until(() => f.store.get<any>('run', run.id).status === 'completed');
     assert.equal(executions, 1);
     assert.equal(f.store.unknownEffects('chat').length, 0);
     assert.equal(f.runtime.mcp.jobs!.list('chat')[0].status, 'completed');
+    assert.deepEqual(f.effects(run.id), [
+      { id: jobs[0].effectId, tool: 'mcp_background', state: 'completed' },
+    ]);
   } finally {
     release({ content: [] });
     await f.runtime.shutdown();
     f.store.close();
+  }
+});
+
+test('MCP job refusal leaves no effect and a lost response keeps only the original effect', async () => {
+  for (const mode of ['closed', 'lost-response', 'inline']) {
+    const f = await setupMcpCall(mode !== 'inline');
+    let executions = 0;
+    f.runtime.mcp.call = async () => {
+      executions++;
+      throw new Error('Connection lost after dispatch');
+    };
+    try {
+      const run = f.runtime.start('chat', 'Call the fixture once');
+      await until(() => f.store.pendingInputs().length === 1);
+      assert.deepEqual(f.effects(run.id), []);
+      assert.equal(executions, 0);
+      if (mode === 'closed') await f.runtime.mcp.jobs!.close();
+      f.runtime.inputs.answer(f.store.pendingInputs()[0].id, 'approved', true);
+      await until(() => f.calls() >= 2);
+      const jobs = f.runtime.mcp.jobs!.list('chat');
+      assert.equal(executions, mode === 'closed' ? 0 : 1);
+      assert.equal(jobs.length, mode === 'lost-response' ? 1 : 0);
+      if (mode === 'closed') {
+        assert.deepEqual(f.effects(run.id), []);
+        assert(f.store.events('chat').some((e) => e.data.outcome?.code === 'MCP_CLOSING'));
+      } else {
+        const effects = f.effects(run.id);
+        assert.equal(effects.length, 1);
+        assert.equal(effects[0].state, 'started');
+        assert.equal(effects[0].tool, mode === 'inline' ? 'mcp_call' : 'mcp_background');
+        if (mode === 'lost-response') {
+          assert.equal(jobs[0].status, 'unknown');
+          assert.equal(effects[0].id, jobs[0].effectId);
+        }
+      }
+    } finally {
+      await f.runtime.shutdown();
+      f.store.close();
+    }
   }
 });
 
@@ -2124,11 +2179,15 @@ test('unresolved effect resolution asks the user and never retries the command',
     const run = f.runtime.start('chat', 'Record verified outcome');
     await until(() => f.store.get<any>('run', run.id).status === 'waiting_approval');
     assert.equal(f.store.unknownEffects('chat').length, 1);
+    assert.equal(f.store.pendingInputs()[0].payload.tool, 'run_command');
     f.runtime.inputs.answer(f.store.list<any>('input')[0].id, 'Confirmed from inspection', true);
     await until(() =>
       ['completed', 'interrupted'].includes(f.store.get<any>('run', run.id).status),
     );
     assert.equal(f.store.unknownEffects('chat').length, 0);
+    const attested = f.store.selectedEvents('chat', ['effect.user-attested']);
+    assert.equal(attested.length, 1);
+    assert.equal(attested[0].data.verifiedByHost, false);
     assert.equal(
       f.store
         .events('chat')
@@ -2138,6 +2197,328 @@ test('unresolved effect resolution asks the user and never retries the command',
   } finally {
     await f.runtime.shutdown();
     f.store.close();
+  }
+});
+
+function commandForInspection(store: Store, status: 'unknown' | 'running', runId = 'past') {
+  if (runId === 'past')
+    store.put('run', {
+      id: runId,
+      conversationId: 'chat',
+      status: 'interrupted',
+      createdAt: 1,
+      updatedAt: 1,
+    });
+  const effectId = store.beginEffect(runId, 'background_command', { command: 'never replay' });
+  store.put('effect-reference', {
+    id: effectId,
+    runId,
+    protocol: 'command-job',
+    jobId: 'original',
+  });
+  store.put('command-job', {
+    id: 'original',
+    effectId,
+    runId,
+    conversationId: 'chat',
+    status,
+    stdout: '',
+    stderr: '',
+    readyObserved: false,
+  });
+  return effectId;
+}
+const confirmCall = (effectId: string, id = 'confirm') => ({
+  id,
+  name: 'resolve_effect',
+  arguments: { effectId, evidence: 'The model believes that all outputs exist.' },
+});
+
+test('unattended outcome review saves evidence once, permits independent reads and never grants or replays', async () => {
+  for (const mode of ['auto', 'trusted', 'scheduled']) {
+    let calls = 0,
+      effectId = '';
+    const f = await setup({
+      complete: async (request) => {
+        if (++calls === 1) return result('', [confirmCall(effectId)]);
+        if (calls === 2) {
+          const outcome = JSON.parse(request.messages.find((m) => m.callId === 'confirm')!.content);
+          assert.equal(outcome.status, 'deferred');
+          assert.equal(outcome.retryAuthorized, false);
+          assert.equal(outcome.resolved, false);
+          assert(!request.tools.some((t) => t.name === 'ask_user'));
+          return result('', [
+            confirmCall(effectId, 'second'),
+            { id: 'read', name: 'read_clock', arguments: {} },
+            { id: 'ask', name: 'ask_user', arguments: { question: 'Confirm this again?' } },
+            {
+              id: 'write',
+              name: 'write_file',
+              arguments: { path: 'blocked.txt', content: 'cannot run' },
+            },
+          ]);
+        }
+        return result('Independent checks finished. Original outcome still needs review.');
+      },
+    });
+    try {
+      f.store.put('conversation', {
+        ...f.store.get<any>('conversation', 'chat'),
+        permission: mode === 'scheduled' ? 'ask' : mode,
+      });
+      effectId = commandForInspection(f.store, 'unknown');
+      const run = f.runtime.start(
+        'chat',
+        'Inspect',
+        5,
+        mode === 'scheduled' ? { scheduledTrigger: { id: 'scheduled', name: 'wake' } } : {},
+      );
+      await until(
+        () =>
+          f.store.runHeader(run.id).status !== 'running' &&
+          f.store.runHeader(run.id).status !== 'queued',
+      );
+      assert.equal(
+        f.store.runHeader(run.id).status,
+        'interrupted',
+        f.store.runHeader(run.id).error || mode,
+      );
+      assert.equal(calls, 3);
+      assert.equal(f.store.unknownEffects('chat').length, 1);
+      assert.equal(f.store.list('input').length, 0);
+      assert.equal(f.store.list('command-job').length, 1);
+      assert.equal(f.store.selectedEvents('chat', ['effect.review-deferred']).length, 1);
+      assert.equal(
+        f.store.get<any>('effect-review', effectId).evidence,
+        confirmCall(effectId).arguments.evidence,
+      );
+      assert.equal(
+        f.store.selectedEvents('chat', ['effect.user-attested', 'effect.retry-authorized']).length,
+        0,
+      );
+      const completed = f.store.selectedEvents('chat', ['tool.completed']).map((e) => e.data);
+      assert.equal(completed.find((e) => e.callId === 'read')?.outcome.status, 'succeeded');
+      for (const id of ['ask', 'write'])
+        assert.equal(completed.find((e) => e.callId === id)?.outcome.code, 'RECOVERY_READ_ONLY');
+      assert(
+        f.store
+          .selectedEvents('chat', ['assistant.message'])
+          .some((e) => e.data.incomplete && e.data.text.includes('Independent checks')),
+      );
+    } finally {
+      await f.runtime.shutdown();
+      f.store.close();
+    }
+  }
+});
+
+test('an operation becoming unknown during a trusted model step cannot prompt or start another write', async () => {
+  let calls = 0,
+    runId = '';
+  const f = await setup({
+    complete: async () => {
+      if (++calls === 1) {
+        const effectId = commandForInspection(f.store, 'unknown', runId);
+        return result('', [
+          confirmCall(effectId),
+          { name: 'write_file', id: 'later', arguments: { path: 'no.txt', content: 'no' } },
+        ]);
+      }
+      return result('Remaining operation held.');
+    },
+  });
+  try {
+    f.store.put('conversation', {
+      ...f.store.get<any>('conversation', 'chat'),
+      permission: 'trusted',
+    });
+    runId = f.runtime.start('chat', 'Inspect').id;
+    await until(() => !['running', 'queued'].includes(f.store.runHeader(runId).status));
+    assert.equal(
+      f.store.runHeader(runId).status,
+      'interrupted',
+      f.store.runHeader(runId).error || '',
+    );
+    assert.equal(f.store.list('input').length, 0);
+    assert.equal(f.store.selectedEvents('chat', ['recovery.review-needed']).length, 1);
+    assert.equal(
+      f.store.selectedEvents('chat', ['tool.completed']).at(-1)?.data.outcome.code,
+      'RECOVERY_READ_ONLY',
+    );
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
+test('an unknown result within a single unattended batch stops writes and questions before any prompt', async () => {
+  const { z } = await import('zod');
+  let calls = 0;
+  const f = await setup({
+    complete: async () =>
+      ++calls === 1
+        ? result('', [
+            { id: 'lost', name: 'lose_receipt', arguments: {} },
+            {
+              id: 'attempt',
+              name: 'write_file',
+              arguments: { path: 'do-not-write.txt', content: 'unsafe' },
+            },
+            { id: 'followup', name: 'ask_user', arguments: { question: 'Do you confirm?' } },
+            { id: 'safe', name: 'read_clock', arguments: {} },
+          ])
+        : result('Kept for local review.'),
+  });
+  try {
+    f.store.put('conversation', {
+      ...f.store.get<any>('conversation', 'chat'),
+      permission: 'trusted',
+    });
+    f.runtime.registry.add({
+      name: 'lose_receipt',
+      description: 'Synthetic missing receipt.',
+      effect: 'write',
+      schema: z.object({}),
+      run: (_args, ctx) => {
+        ctx.beforeExecution?.();
+        throw new Error('Lost receipt after dispatch');
+      },
+    });
+    const run = f.runtime.start('chat', 'One batch');
+    await until(() => !['running', 'queued'].includes(f.store.runHeader(run.id).status));
+    assert.equal(f.store.runHeader(run.id).status, 'interrupted');
+    const outcomes = f.store.selectedEvents('chat', ['tool.completed']).map((e) => e.data.outcome);
+    assert.equal(outcomes[0].status, 'unknown');
+    assert.deepEqual(
+      outcomes.slice(1, 3).map((o) => o.code),
+      ['RECOVERY_READ_ONLY', 'RECOVERY_READ_ONLY'],
+    );
+    assert.equal(outcomes[3].status, 'succeeded');
+    assert.equal(f.store.list('input').length, 0);
+    assert.equal(f.store.unknownEffects('chat').length, 1);
+    assert.equal(f.store.selectedEvents('chat', ['file.changed']).length, 0);
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
+test('running job directs inspection to the original job and rejects both manual overrides', async () => {
+  const f = await setup({ complete: async () => result('unused') });
+  const { app } = await createApp({ directory: f.dir, runtime: f.runtime });
+  try {
+    const effectId = commandForInspection(f.store, 'running');
+    const ctx = await f.runtime.context(f.store.get<any>('run', 'past'));
+    const res = await f.runtime.registry.invoke(
+      'resolve_effect',
+      confirmCall(effectId).arguments,
+      ctx,
+    );
+    assert.deepEqual(JSON.parse(res.content).waitingFor, {
+      jobId: 'original',
+      tool: 'wait_background_command',
+    });
+    assert.equal(f.store.list('input').length, 0);
+    const host = '127.0.0.1:8810';
+    const boot = await app.inject({ url: '/api/bootstrap', headers: { host } });
+    const headers = {
+      host,
+      cookie: String(boot.headers['set-cookie']).split(';')[0],
+      'x-csrf-token': boot.json().csrf,
+    };
+    const detail = await app.inject({ url: '/api/conversations/chat', headers });
+    assert.equal(detail.json().unknownEffects[0].waitingFor.jobId, 'original');
+    for (const path of ['resolve', 'allow-retry']) {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/effects/' + effectId + '/' + path,
+        headers,
+        payload: { note: 'premature conclusion' },
+      });
+      assert.equal(response.statusCode, 409);
+      assert.match(response.json().error, /original job is still running/);
+    }
+    assert.equal(f.store.unknownEffects('chat').length, 1);
+  } finally {
+    await app.close();
+  }
+});
+
+test('manual decline retains the evidence without another prompt in the same run', async () => {
+  let calls = 0,
+    effectId = '';
+  const f = await setup({
+    complete: async () =>
+      ++calls < 3
+        ? result('', [confirmCall(effectId, 'review' + calls)])
+        : result('Held for later.'),
+  });
+  try {
+    effectId = commandForInspection(f.store, 'unknown');
+    const run = f.runtime.start('chat', 'Check first');
+    await until(() => f.store.pendingInputs().length === 1);
+    f.runtime.inputs.answer(f.store.pendingInputs()[0].id, 'Keep pending', false);
+    await until(
+      () => f.store.runHeader(run.id).status === 'interrupted' || f.store.list('input').length > 1,
+    );
+    assert.equal(f.store.list('input').length, 1);
+    assert.equal(f.store.unknownEffects('chat').length, 1);
+    assert.equal(f.store.list('effect-review').length, 1);
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
+test('a parallel exact file check releases only the matching confirmation without a human attestation', async () => {
+  let calls = 0,
+    effectId = '';
+  const f = await setup({
+    complete: async () =>
+      ++calls === 1 ? result('', [confirmCall(effectId)]) : result('Postimage checked.'),
+  });
+  const { app } = await createApp({ directory: f.dir, runtime: f.runtime });
+  try {
+    f.store.put('run', {
+      id: 'past',
+      conversationId: 'chat',
+      status: 'interrupted',
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    effectId = f.store.beginEffect('past', 'write_file', {
+      path: 'output.txt',
+      content: 'verified',
+    });
+    const run = f.runtime.start('chat', 'Check existing file');
+    await until(() => f.store.pendingInputs().length === 1);
+    f.runtime.inputs.releaseInspected('chat', [effectId]);
+    assert.equal(f.store.pendingInputs().length, 1);
+    const ctx = await f.runtime.context(run);
+    await ctx.files.write('output.txt', 'verified');
+    const host = '127.0.0.1:8810';
+    const boot = await app.inject({ url: '/api/bootstrap', headers: { host } });
+    const headers = {
+      host,
+      cookie: String(boot.headers['set-cookie']).split(';')[0],
+      'x-csrf-token': boot.json().csrf,
+    };
+    const checked = await app.inject({
+      method: 'POST',
+      url: '/api/conversations/chat/recovery/check',
+      headers,
+      payload: {},
+    });
+    assert.deepEqual(checked.json().resolved, [effectId]);
+    await until(() => f.store.runHeader(run.id).status === 'completed');
+    assert.equal(f.store.pendingInputs().length, 0);
+    assert.equal(
+      f.store.selectedEvents('chat', ['effect.user-attested', 'input.answered']).length,
+      0,
+    );
+    assert.equal(f.store.selectedEvents('chat', ['input.reconciled']).length, 1);
+  } finally {
+    await app.close();
   }
 });
 

@@ -289,7 +289,9 @@ export async function createApp(options: { directory: string; dist?: string; run
   inspectionRoutes(app, runtime);
   app.post<{ Params: { id: string } }>('/api/conversations/:id/recovery/check', async (req) => {
     const c = store.get<Conversation>('conversation', req.params.id);
-    return inspectEffects(store, await runtime.filesForConversation(c), c.id);
+    const inspection = await inspectEffects(store, await runtime.filesForConversation(c), c.id);
+    runtime.inputs.releaseInspected(c.id, inspection.resolved);
+    return inspection;
   });
 
   app.get('/api/background', async () => ({

@@ -6,6 +6,17 @@ export function approvalPresentation(payload: Record<string, any>, zh: boolean) 
   const review = payload.autoReview;
   const a = review?.assessment;
   const pick = (cn: string, en: string) => (zh ? cn : en);
+  if (payload.action === 'resolve-effect') {
+    return {
+      level: risk.level,
+      label: pick('核对中断操作结果', 'Check interrupted operation'),
+      detail: pick(
+        '请对照实际结果核实下方依据。确认后只会将这段依据记为核对结论，不会执行操作或授权重试。',
+        'Check the evidence against the actual outcome. Confirming records this evidence as the outcome without executing the operation or authorizing a retry.',
+      ),
+      gaps: [],
+    };
+  }
   let level = risk.level;
   let label = pick('待核对操作', 'Review operation');
   let detail = pick(
