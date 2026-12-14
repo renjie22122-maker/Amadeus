@@ -40,7 +40,7 @@ Creation relationships are distinct from task dependencies. Communication counts
 
 ## Model request recovery
 
-Malformed tool arguments allow up to two correction requests per model step. Temporary connection failures or interrupted streams reconnect up to five times with 2/4/8/16/30-second delays; progress is visible and Stop cancels the wait. Successful responses reset these allowances. Only the failed model response is requested again: partial tool calls never execute and completed tool operations remain in context. Partial text is marked incomplete. Retries can incur additional provider charges; unavailable usage is not treated as measured zero. Credential/configuration errors are not retried automatically. After exhaustion, the run stops with a recoverable reason; an explicit model-step limit still applies.
+Model requests retry dropped streams and temporary HTTP errors (408, 429, 500, 502, 503 and 504) up to five times within one step timeout. Delays are 2, 4, 8, 16 and 30 seconds, extended when the provider specifies a longer `Retry-After`. Streams exceeding 32 MB trigger a smaller response allowance for that step. Automatic reasoning can temporarily use low effort if the provider declares support. Size and output-length errors share two repair attempts. The next successful step restores the profile. Incomplete tool calls never execute. Completed operations remain in the same run.
 
 ## Long commands and timeout tests
 
@@ -171,7 +171,13 @@ Pending attachments use one horizontally scrollable, keyboard-focusable row rath
 
 Team discussions accept `maxMessages=0` (the new-team default). Explicit finite limits remain supported and can be changed by the coordinator without erasing history. Existing progress detection warns about unchanged tool trajectories and interrupts persistent repetition. Three identical continuations of the same member in one tree ending in the same failure trigger a one-minute cooldown, rather than consuming a lifetime execution budget. These signals are observations, not correctness verdicts.
 
-Transport retries for one model step share the configured request timeout, with at most five retries. Successful steps reset the deadline, so long tasks are not given a cumulative duration limit. Partial tool calls are never executed and completed effects are not replayed. Failure diagnostics record phase, elapsed time and whether measured usage was reported; missing usage is unknown, not free. Provider stalls and network failures can still occur.
+### Long and overnight tasks
+
+Choose **Settings → Execution and permissions → Extended model retries**. The default covers scheduled runs, runs with eight successful model steps, and runs with progress after 15 minutes. You can select all runs or keep retries within the original step timeout.
+
+After ordinary retries are exhausted, eligible temporary failures can retry after 30, 90, 180 and 300 seconds. There are at most four extra attempts in a 30-minute extension per step and eight per run. The conversation shows the reason and next attempt time. Retries can incur additional charges. All existing step, time, request and cost limits apply. Stop cancels the wait. Keep the computer awake and the service running. Restarting the service interrupts ordinary runs.
+
+Scheduled tasks wait for current work receipts before repairing missing reports. Eligible recurring batches with only local inspection can retry once within the approved schedule. Previous submissions, uncertain outcomes, pending approvals and manual stops prevent blind replay. An empty automatic review can use its existing correction allowance within the same timeout. Approval and verification requirements remain in effect.
 
 Failed scheduled runs clear active pointers, retain the last-run link and stay paused. Legacy stale pointers are repaired without relaunching or duplicate notifications. Remote chat interruption notices are readable, and partial replies are not passed off as completed answers.
 

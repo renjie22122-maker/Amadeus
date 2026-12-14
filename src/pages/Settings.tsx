@@ -689,6 +689,33 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
                 ? '协作理解需求 · 补充相关遗漏，说明重要假设，保留明确要求'
                 : 'Collaborative interpretation · consider omissions, state material assumptions and preserve explicit requirements'}
             </label>
+            <label>
+              {language === 'zh' ? '模型中断后的延长重试' : 'Extended model retries'}
+              <select
+                value={value.modelRecovery ?? 'long'}
+                onChange={(e) => setValue({ ...value, modelRecovery: e.target.value })}
+              >
+                <option value="standard">
+                  {language === 'zh' ? '仅在单步超时内重试' : 'Within the step timeout only'}
+                </option>
+                <option value="long">
+                  {language === 'zh'
+                    ? '长任务和定时任务（默认）'
+                    : 'Long and scheduled tasks (default)'}
+                </option>
+                <option value="always">{language === 'zh' ? '所有任务' : 'All tasks'}</option>
+              </select>
+              <small>
+                {language === 'zh'
+                  ? '完成 8 个模型步骤，或已有进展且运行满 15 分钟，视为长任务。定时任务从第一步起适用。'
+                  : 'Long tasks have 8 successful model steps or 15 minutes of runtime with progress. Scheduled tasks qualify immediately.'}
+              </small>
+              <small>
+                {language === 'zh'
+                  ? '临时断网、限流或超时后，单步最多额外重试 4 次，延长不超过 30 分钟，每轮最多额外请求 8 次。可能增加费用。停止按钮、任务预算和审批要求始终有效。'
+                  : 'For temporary outages, rate limits or timeouts, allow up to 4 extra attempts over 30 minutes per step and 8 per run. Extra requests may cost more. Stop, budgets and approvals still apply.'}
+              </small>
+            </label>
             <ApprovalSettings value={value} setValue={setValue} zh={language === 'zh'} />
             <p className="execution-boundary" role="note">
               <label className="checkbox">

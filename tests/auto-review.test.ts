@@ -4,6 +4,8 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AutoReview } from '../server/services/auto-review.js';
+import { TaskBudget } from '../server/core/task-budget.js';
+import { AppError } from '../server/foundation/errors.js';
 import { Inputs } from '../server/services/approvals.js';
 import { Configuration } from '../server/services/settings.js';
 import { Store } from '../server/storage/store.js';
@@ -463,6 +465,103 @@ test('malformed assessment gets one format repair without weakening gates', asyn
     assert.equal(result.usage.input, 4);
   } finally {
     f.store.close();
+  }
+});
+
+test('a dropped stream before the first event shares the single repair slot and deadline', async (t) => {
+  const f = await setup();
+  t.after(() => f.store.close());
+  const signals: AbortSignal[] = [];
+  const usage = { input: 4, output: 0, cached: 1, measured: true };
+  for (const response of [approved(), 'invalid']) {
+    signals.length = 0;
+    const reviewer = new AutoReview(f.store, f.config, () => ({
+      complete: async (req) => {
+        signals.push(req.signal);
+        assert.deepEqual(req.tools, []);
+        assert.match(req.messages[0].content, /Required JSON Schema/);
+        if (signals.length === 1)
+          throw Object.assign(new AppError('MODEL_NETWORK', 'private-response-body'), {
+            phase: 'stream',
+            streamDiagnostic: { eventCount: 0 },
+            usage,
+          });
+        return { message: { role: 'assistant', content: response }, usage };
+      },
+    }));
+    const result = await reviewer.review(f.run, {}, new AbortController().signal);
+    assert.equal(signals.length, 2);
+    assert.equal(signals[0], signals[1]);
+    assert.equal(result.decision, response === 'invalid' ? 'ask' : 'allow');
+    assert.equal(result.emptyResponseRetries, 1);
+    assert.equal(result.formatRepairAttempts, undefined);
+    assert.equal(result.usage.input, 8);
+    assert.equal(result.firstFailureCode, 'MODEL_NETWORK');
+    assert.equal(JSON.stringify(result).includes('private-response-body'), false);
+    if (response === 'invalid') assert.equal(result.failureCode, 'REVIEW_INVALID_RESPONSE');
+  }
+});
+
+test('partial output, explicit decisions and exhausted connection retries never trigger a fresh assessment', async (t) => {
+  const f = await setup();
+  t.after(() => f.store.close());
+  for (const reply of [
+    Object.assign(new AppError('MODEL_NETWORK', 'partial stream'), {
+      phase: 'stream',
+      streamDiagnostic: { eventCount: 1 },
+    }),
+    Object.assign(new AppError('MODEL_NETWORK', 'connect'), { phase: 'connect' }),
+    Object.assign(new AppError('EMPTY_RESPONSE', 'pending tool'), { pendingToolCalls: 1 }),
+    new AppError('MODEL_HTTP_429', 'rate limited'),
+    '{"decision":"deny"}',
+    '{"allow":false}',
+    JSON.stringify({
+      ...JSON.parse(approved()),
+      authorization: 'unknown',
+      clarification: 'Confirm scope',
+    }),
+  ]) {
+    let calls = 0;
+    const reviewer = new AutoReview(f.store, f.config, () => ({
+      complete: async () => {
+        calls++;
+        if (reply instanceof Error) throw reply;
+        return {
+          message: { role: 'assistant', content: reply },
+          usage: { input: 5, output: 5, cached: 0, measured: true },
+        };
+      },
+    }));
+    const result = await reviewer.review(f.run, {}, new AbortController().signal);
+    assert.equal(result.decision, 'ask');
+    assert.equal(calls, 1);
+  }
+});
+
+test('an empty review cannot escape task budgets, changed evidence or cancellation', async (t) => {
+  const f = await setup();
+  t.after(() => f.store.close());
+  const budget = new TaskBudget(f.store, () => ({
+    ...f.config.get(),
+    taskBudget: { maxRequests: 1 },
+  }));
+  budget.initialize(f.run);
+  for (const stop of ['budget', 'change', 'cancel']) {
+    const controller = new AbortController();
+    let calls = 0;
+    const failed = async (): Promise<never> => {
+      calls++;
+      if (stop === 'cancel') controller.abort();
+      if (stop === 'change') f.store.event('chat', 'run', 'user.message', { content: 'New scope' });
+      throw new AppError('EMPTY_RESPONSE', 'no assessment');
+    };
+    const reviewer = new AutoReview(f.store, f.config, () => ({
+      complete: (req) => (stop === 'budget' ? budget.complete(f.run, req, failed) : failed()),
+    }));
+    const result = reviewer.review(f.run, {}, controller.signal);
+    if (stop === 'cancel') await assert.rejects(result, { name: 'AbortError' });
+    else assert.equal((await result).decision, 'ask');
+    assert.equal(calls, 1);
   }
 });
 

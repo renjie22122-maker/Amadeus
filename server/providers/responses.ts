@@ -77,6 +77,7 @@ export class ResponsesProvider implements ModelProvider {
       input.signal,
       {},
       input.retryTransientConnect,
+      input.managedRetries,
     );
     let content = '',
       final: any;

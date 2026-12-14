@@ -55,7 +55,7 @@ import { api } from './api';
 import { Composer } from './components/Composer';
 import { Inspector } from './components/Inspector';
 import { Markdown } from './components/LazyMarkdown';
-import { Activity, InputCard, Message } from './components/Message';
+import { Activity, InputCard, Message, ModelRetryNotice } from './components/Message';
 import { ProjectDialog } from './components/ProjectDialog';
 import { Sidebar } from './components/Sidebar';
 import { translator, type Language } from './i18n';
@@ -1327,6 +1327,16 @@ export function App() {
                           </div>
                         ))}
                       </details>
+                    )}
+                    {run?.status === 'running' && (
+                      <ModelRetryNotice
+                        zh={language === 'zh'}
+                        event={all.findLast(
+                          (e) =>
+                            e.runId === run.id &&
+                            (e.type === 'model.started' || e.type === 'model.reconnecting'),
+                        )}
+                      />
                     )}
                     {run && !running && (
                       <div className={'run-result ' + run.status}>

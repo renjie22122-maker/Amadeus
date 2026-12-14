@@ -1,4 +1,4 @@
-import { normalizeProviderFailure, transportFailure } from './failure.js';
+import { normalizeProviderFailure, retryableModelHttp, transportFailure } from './failure.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ModelMessage, Profile, ToolCall, ToolSpec, Usage } from '../../shared/types.js';
 import { AppError, assert } from '../foundation/errors.js';
@@ -11,6 +11,8 @@ export interface ModelRequest {
   onThinking?: () => void;
   /** Opt in only when the caller has no separate connection recovery loop. */
   retryTransientConnect?: boolean;
+  /** The runtime owns backoff, request accounting and the remaining step deadline. */
+  managedRetries?: boolean;
 }
 export interface ModelResult {
   message: ModelMessage;
@@ -109,6 +111,16 @@ export function endpoint(profile: Profile, suffix: string) {
   return base.endsWith(suffix) ? base : base + suffix;
 }
 const responseTiming = new WeakMap<Response, { started: number; headersMs: number }>();
+function retryAfterMs(header: string | null) {
+  if (!header) return;
+  const value = header.trim();
+  if (/^\d+(?:\.\d+)?$/.test(value))
+    return Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(Number(value) * 1000));
+  // Require the HTTP weekday prefix. Date.parse also accepts invalid delays like "-1".
+  if (!/^[a-z]{3,9}[,\s]/i.test(value)) return;
+  const at = Date.parse(value);
+  if (Number.isFinite(at)) return Math.max(0, at - Date.now());
+}
 export async function request(
   profile: Profile,
   url: string,
@@ -116,6 +128,7 @@ export async function request(
   signal: AbortSignal,
   headers: Record<string, string> = {},
   retryTransientConnect = false,
+  managedRetries = false,
 ) {
   const started = performance.now();
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(profile.timeoutMs)]);
@@ -142,6 +155,7 @@ export async function request(
       const failure = transportFailure(error);
       // Shared attempt/deadline budget with HTTP retries; never replay a partial stream.
       if (
+        !managedRetries &&
         retryTransientConnect &&
         !deadline.aborted &&
         attempt < 2 &&
@@ -166,16 +180,13 @@ export async function request(
       responseTiming.set(response, { started, headersMs: performance.now() - started });
       return response;
     }
-    if ([429, 500, 502, 503, 504].includes(response.status) && attempt < 2) {
-      const retryAfter = Number(response.headers.get('retry-after'));
+    const code = 'MODEL_HTTP_' + response.status;
+    const transient = retryableModelHttp(code);
+    const waitMs = transient ? retryAfterMs(response.headers.get('retry-after')) : undefined;
+    // A long Retry-After belongs to the caller. Do not truncate it to the short retry window.
+    if (!managedRetries && transient && attempt < 2 && (waitMs ?? 0) <= 5000) {
       await response.body?.cancel();
-      await delay(
-        Number.isFinite(retryAfter) && retryAfter > 0
-          ? Math.min(retryAfter * 1000, 5000)
-          : 250 * 2 ** attempt,
-        undefined,
-        { signal: deadline },
-      );
+      await delay(waitMs || 250 * 2 ** attempt, undefined, { signal: deadline });
       continue;
     }
     let detail = '';
@@ -195,13 +206,15 @@ export async function request(
     }
     if (profile.apiKey) detail = detail.split(profile.apiKey).join('[redacted]');
     detail = detail.replace(/Bearer\s+\S+|sk-[A-Za-z0-9_-]+/gi, '[redacted]').slice(0, 500);
-    throw new AppError(
-      'MODEL_HTTP_' + response.status,
+    const error = new AppError(
+      code,
       'Model endpoint returned HTTP ' +
         response.status +
         (detail ? ': ' + detail : '. Check endpoint, credentials and model configuration.'),
       502,
     );
+    if (waitMs !== undefined) Object.assign(error, { retryAfterMs: waitMs });
+    throw error;
   }
 }
 export async function* sse(response: Response, idleTimeoutMs = 60000): AsyncGenerator<any> {
@@ -214,7 +227,8 @@ export async function* sse(response: Response, idleTimeoutMs = 60000): AsyncGene
     firstByteMs: number | undefined,
     firstEventMs: number | undefined,
     eventCount = 0;
-  let buffer = '',
+  let linePrefix = '',
+    block = '',
     bytes = 0;
   try {
     while (true) {
@@ -238,8 +252,8 @@ export async function* sse(response: Response, idleTimeoutMs = 60000): AsyncGene
         }),
       ]).finally(() => clearTimeout(timer));
       if (done) {
-        buffer += decoder.decode();
-        if (buffer.trim())
+        linePrefix += decoder.decode();
+        if (block.trim() || linePrefix.trim())
           throw new AppError('TRUNCATED_STREAM', 'Model stream ended inside an event.', 502);
         break;
       }
@@ -251,16 +265,25 @@ export async function* sse(response: Response, idleTimeoutMs = 60000): AsyncGene
         'Model response exceeded the bounded stream size.',
         502,
       );
-      buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
-      let at;
-      while ((at = buffer.indexOf('\n\n')) >= 0) {
-        const block = buffer.slice(0, at);
-        buffer = buffer.slice(at + 2);
+      // Search each chunk once. Large tool arguments can span thousands of reads.
+      const chunk = decoder.decode(value, { stream: true });
+      let at,
+        start = 0;
+      while ((at = chunk.indexOf('\n', start)) >= 0) {
+        let line = linePrefix + chunk.slice(start, at);
+        linePrefix = '';
+        start = at + 1;
+        if (line.endsWith('\r')) line = line.slice(0, -1);
+        if (line) {
+          block += line + '\n';
+          continue;
+        }
         const text = block
           .split('\n')
           .filter((x) => x.startsWith('data:'))
           .map((x) => x.slice(5).trimStart())
           .join('\n');
+        block = '';
         if (!text) continue;
         if (text === '[DONE]') return;
         try {
@@ -275,6 +298,7 @@ export async function* sse(response: Response, idleTimeoutMs = 60000): AsyncGene
           throw e;
         }
       }
+      linePrefix += chunk.slice(start);
     }
   } catch (error) {
     const normalized =

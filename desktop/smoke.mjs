@@ -224,6 +224,13 @@ try {
   );
   enter('settings');
   await page.locator('button[aria-controls="settings-execution"]').click();
+  const recoveryMode = page.getByRole('combobox', {
+    name: /模型中断后的延长重试|Extended model retries/,
+  });
+  assert.equal(await recoveryMode.inputValue(), 'long');
+  await recoveryMode.selectOption('always');
+  await recoveryMode.selectOption('standard');
+  await recoveryMode.selectOption('long');
   const interpretation = page.getByRole('checkbox', {
     name: /协作理解需求|Collaborative interpretation/,
   });

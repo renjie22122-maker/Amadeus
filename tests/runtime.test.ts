@@ -9,6 +9,7 @@ import { createApp } from '../server/http/app.js';
 import type { ModelProvider } from '../server/providers/protocol.js';
 import { Configuration } from '../server/services/settings.js';
 import { Store } from '../server/storage/store.js';
+import { MemoryChecks } from '../server/services/memory-checks.js';
 async function setup(provider: ModelProvider) {
   const dir = await mkdtemp(join(tmpdir(), 'agentdemo-runtime-'));
   const store = new Store(join(dir, 'db.sqlite')),
@@ -2475,6 +2476,262 @@ test('persistent empty delivery is interrupted after bounded repair, never compl
     assert.equal(calls, 3);
     assert.equal(f.store.get<any>('run', r.id).termination.code, 'EMPTY_RESPONSE');
     assert.equal(f.store.get<any>('run', r.id).inputTokens, 30);
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
+test('memory repair supplies pending checks and tools but never clears a check on its own', async () => {
+  for (const resolve of [true, false]) {
+    let calls = 0;
+    let checkId = '';
+    const f = await setup({
+      complete: async (req) => {
+        calls++;
+        if (calls === 1) {
+          const evidence = f.store.event('chat', 'memory-run', 'tool.completed', {
+            verification: { passed: true },
+          });
+          const memory = {
+            id: 'fixture',
+            scope: 'user',
+            kind: 'experience',
+            active: true,
+            status: 'active',
+            revision: 1,
+            createdAt: 1,
+            content: 'Baking conditions',
+            conditions: 'Requires an oven',
+            evidence: [{ conversationId: 'chat', eventId: evidence.id }],
+          } as const;
+          f.store.put('memory', memory);
+          checkId = new MemoryChecks(f.store).register(f.store.runHeader('memory-run'), [memory])[0]
+            .id;
+        } else if (calls === 2) {
+          assert.ok(req.tools.some((t) => t.name === 'resolve_memory_check'));
+          assert.ok(
+            req.messages.some(
+              (m) => m.content.includes(checkId) && m.content.includes('Requires an oven'),
+            ),
+          );
+          if (resolve)
+            return result('', [
+              {
+                id: 'check',
+                name: 'resolve_memory_check',
+                arguments: {
+                  id: checkId,
+                  status: 'not-applicable',
+                  reason: 'The current task is a spreadsheet calculation and involves no baking.',
+                },
+              },
+            ]);
+        }
+        return result('Calculated');
+      },
+    });
+    try {
+      f.runtime.start('chat', 'Calculate', 0, { runId: 'memory-run' });
+      await until(() =>
+        ['completed', 'failed', 'interrupted'].includes(f.store.runHeader('memory-run').status),
+      );
+      const run = f.store.runHeader('memory-run');
+      assert.equal(calls, 3);
+      assert.equal(run.status, resolve ? 'completed' : 'interrupted');
+      if (!resolve) assert.equal(run.termination?.code, 'MEMORY_CHECK_PENDING');
+      assert.equal(
+        f.store.get<any>('memory-check', checkId).status,
+        resolve ? 'not-applicable' : 'pending',
+      );
+    } finally {
+      await f.runtime.shutdown();
+      f.store.close();
+    }
+  }
+});
+
+test('stream overflow reduces only the failing step and never replays prior tools', async () => {
+  const limits: number[] = [];
+  const efforts: string[] = [];
+  const f = await setup({
+    complete: async (req) => {
+      limits.push(req.profile.maxOutputTokens);
+      efforts.push(req.profile.reasoning);
+      assert.equal(req.managedRetries, true);
+      if (limits.length === 1 || limits.length === 4)
+        return result('', [
+          { id: 'inspect-' + limits.length, name: 'list_files', arguments: { path: '.' } },
+        ]);
+      if (limits.length < 4) {
+        req.onText('partial');
+        throw Object.assign(new AppError('RESPONSE_SIZE', 'oversized stream'), {
+          reasoningCharacters: 261783,
+          pendingToolCalls: 1,
+        });
+      }
+      return result('Finished');
+    },
+  });
+  try {
+    f.config.save({
+      ...f.config.get(),
+      profiles: f.config.get().profiles.map((p) => ({
+        ...p,
+        maxOutputTokens: 32768,
+        reasoningFormat: 'openai',
+        efforts: ['auto', 'low'],
+      })),
+    });
+    const r = f.runtime.start('chat', 'Inspect');
+    await until(() => f.store.runHeader(r.id).status === 'completed');
+    assert.deepEqual(limits, [32768, 32768, 8192, 4096, 32768]);
+    assert.deepEqual(efforts, ['auto', 'auto', 'low', 'low', 'auto']);
+    const events = f.store.events('chat');
+    assert.deepEqual(
+      events.filter((e) => e.type === 'tool.started').map((e) => e.data.callId),
+      ['inspect-1', 'inspect-4'],
+    );
+    assert.equal(
+      events.filter((e) => e.type === 'assistant.message' && e.data.incomplete).length,
+      2,
+    );
+    assert.deepEqual(
+      events.filter((e) => e.type === 'model.protocol-repair').map((e) => e.data.outputLimit),
+      [8192, 4096],
+    );
+    assert.equal(f.config.get().profiles[0].maxOutputTokens, 32768);
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
+test('size and length errors share two repairs, then interrupt without executing a partial call', async () => {
+  let calls = 0;
+  const f = await setup({
+    complete: async () => {
+      if (++calls === 2)
+        throw Object.assign(new AppError('MODEL_INCOMPLETE', 'limit'), { finishReason: 'length' });
+      throw new AppError('RESPONSE_SIZE', 'too large');
+    },
+  });
+  try {
+    const r = f.runtime.start('chat', 'Inspect');
+    await until(() => f.store.runHeader(r.id).status === 'interrupted');
+    assert.equal(calls, 3);
+    assert.equal(f.store.runHeader(r.id).termination?.code, 'RESPONSE_SIZE');
+    assert.equal(f.store.eventsForRun(r.id, ['tool.started']).length, 0);
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
+test('HTTP 503 resumes the same run after one backoff without repeating a tool', async () => {
+  let calls = 0;
+  const f = await setup({
+    complete: async () => {
+      if (++calls === 1)
+        return result('', [{ id: 'inspect', name: 'list_files', arguments: { path: '.' } }]);
+      if (calls === 2) throw new AppError('MODEL_HTTP_503', 'busy');
+      return result('done');
+    },
+  });
+  try {
+    const r = f.runtime.start('chat', 'Inspect');
+    await until(() => f.store.runHeader(r.id).status === 'completed');
+    assert.equal(calls, 3);
+    assert.equal(f.store.eventsForRun(r.id, ['tool.started']).length, 1);
+    const retry = f.store.eventsForRun(r.id, ['model.reconnecting'])[0];
+    assert.equal(retry.data.failure.code, 'MODEL_HTTP_503');
+    assert.equal(retry.data.extended, false);
+    assert.equal(retry.data.delayMs, 2000);
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
+test('stop cancels an extended retry and a spent request budget never enters cooldown', async () => {
+  for (const limited of [false, true]) {
+    let calls = 0;
+    const f = await setup({
+      complete: async () => {
+        calls++;
+        throw Object.assign(new AppError('MODEL_HTTP_429', 'busy'), { retryAfterMs: 180000 });
+      },
+    });
+    try {
+      f.config.save({
+        ...f.config.get(),
+        modelRecovery: 'always',
+        ...(limited ? { taskBudget: { maxRequests: 1 } } : {}),
+      });
+      const r = f.runtime.start('chat', 'Inspect');
+      if (!limited) {
+        await until(() => f.store.eventsForRun(r.id, ['model.reconnecting']).length > 0);
+        const event = f.store.eventsForRun(r.id, ['model.reconnecting'])[0];
+        assert.equal(event.data.extended, true);
+        assert.equal(event.data.delayMs, 180000);
+        f.runtime.stop(r.id);
+      }
+      await until(() => f.store.runHeader(r.id).status === 'interrupted');
+      assert.equal(f.store.eventsForRun(r.id, ['model.reconnecting']).length, limited ? 0 : 1);
+      assert.equal(
+        f.store.runHeader(r.id).termination?.code,
+        limited ? 'MODEL_HTTP_429' : 'CANCELLED',
+      );
+      assert.equal(calls, 1);
+    } finally {
+      await f.runtime.shutdown();
+      f.store.close();
+    }
+  }
+});
+
+test('scheduled report repair narrows the final request to the receipt and never resubmits work', async () => {
+  let calls = 0;
+  const f = await setup({
+    complete: async (req) => {
+      if (++calls === 3) {
+        assert.deepEqual(
+          req.tools.map((t) => t.name),
+          ['report_scheduled_result'],
+        );
+        return result('', [
+          {
+            id: 'receipt',
+            name: 'report_scheduled_result',
+            arguments: {
+              outcome: 'update',
+              summary: 'Receipt verified',
+              externalJobIds: ['12345678-1234-1234-1234-123456789abc'],
+            },
+          },
+        ]);
+      }
+      return result('Waiting for result');
+    },
+  });
+  try {
+    f.store.put('scheduled-work', {
+      id: 'schedule',
+      conversationId: 'chat',
+      runId: 'wake',
+      intervalMs: 60000,
+      maxRuns: 3,
+      verifyExternalOutputs: true,
+      continueBatches: true,
+    });
+    f.runtime.start('chat', 'Check once', 0, {
+      runId: 'wake',
+      scheduledTrigger: { id: 'schedule', name: 'fixture' },
+    });
+    await until(() => f.store.runHeader('wake').status === 'completed');
+    assert.equal(calls, 4);
+    assert.equal(f.store.eventsForRun('wake', ['tool.started']).length, 1);
+    assert.equal(f.store.get<any>('schedule-report', 'wake').outcome, 'update');
   } finally {
     await f.runtime.shutdown();
     f.store.close();

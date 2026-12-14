@@ -121,6 +121,28 @@ export function Message({
     </article>
   );
 }
+export function ModelRetryNotice({ event, zh }: { event?: AgentEvent; zh: boolean }) {
+  if (event?.type !== 'model.reconnecting' || !Number.isFinite(event.data.retryAt)) return null;
+  const { failure, retryAt, attempt, maxAttempts, extended } = event.data;
+  const time = new Date(retryAt).toLocaleTimeString([], { hour12: false });
+  return (
+    <div className="run-result" role="status">
+      <span className="working-dot" />
+      <strong>
+        {extended ? (zh ? '延长重试' : 'Extended retry') : zh ? '自动重连' : 'Reconnecting'}{' '}
+        {attempt}/{maxAttempts}
+      </strong>
+      <span>
+        {failure?.code} · {zh ? '预计重试时间' : 'Next attempt'} {time}
+      </span>
+      <span>
+        {zh
+          ? '保留已完成的步骤，可随时停止。'
+          : 'Completed steps are preserved. You can stop at any time.'}
+      </span>
+    </div>
+  );
+}
 export function Activity({
   events,
   zh,
@@ -182,7 +204,15 @@ export function Activity({
                   's · ' +
                   (e.data.outputTail || (!zh ? 'Waiting for output' : '等待输出'))
                 : e.type === 'model.reconnecting'
-                  ? (!zh ? 'Connection interrupted; retrying' : '连接中断，正在重连') +
+                  ? (e.data.extended
+                      ? zh
+                        ? '等待模型服务恢复'
+                        : 'Waiting for the model service'
+                      : zh
+                        ? '自动重连'
+                        : 'Reconnecting') +
+                    ' · ' +
+                    (e.data.failure?.code || '') +
                     ' ' +
                     e.data.attempt +
                     '/' +
@@ -191,11 +221,19 @@ export function Activity({
                     e.data.delayMs / 1000 +
                     's'
                   : e.type === 'model.protocol-repair'
-                    ? t(
-                        e.data.code === 'OUTPUT_LIMIT'
-                          ? 'Output truncated; retrying one smaller step'
-                          : 'Correcting model tool arguments',
-                      ) +
+                    ? (e.data.code === 'RESPONSE_SIZE'
+                        ? zh
+                          ? '响应过大，已缩小本步输出上限'
+                          : 'Stream too large. Reducing this step’s output limit'
+                        : e.data.code === 'SCHEDULE_REPORT_MISSING'
+                          ? zh
+                            ? '正在补充本轮定时任务报告'
+                            : 'Requesting this run’s schedule report'
+                          : t(
+                              e.data.code === 'OUTPUT_LIMIT'
+                                ? 'Output truncated; retrying one smaller step'
+                                : 'Correcting model tool arguments',
+                            )) +
                       [
                         e.data.tool,
                         e.data.issue === 'syntax'

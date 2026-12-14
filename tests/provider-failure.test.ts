@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { request, sse } from '../server/providers/protocol.js';
+import { providerFor } from '../server/providers/registry.js';
 import {
   normalizeProviderFailure,
   providerFailureDiagnostic,
@@ -124,6 +125,67 @@ test('pre-connect transient failure and HTTP busy share a bounded attempt budget
   assert.equal(calls, 3);
 });
 
+test('runtime-managed requests make exactly one attempt on all four transports', async (t) => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls % 2) throw broken();
+    return new Response('', { status: 503 });
+  });
+  for (const transport of ['openai-chat', 'openai-responses', 'anthropic', 'gemini'] as const) {
+    const p = { ...profile, transport };
+    const complete = () =>
+      providerFor(p).complete({
+        profile: p,
+        messages: [{ role: 'user', content: 'test' }],
+        tools: [],
+        signal: new AbortController().signal,
+        retryTransientConnect: true,
+        managedRetries: true,
+        onText() {},
+      });
+    await assert.rejects(complete, { code: 'MODEL_NETWORK' });
+    await assert.rejects(complete, { code: 'MODEL_HTTP_503' });
+  }
+  assert.equal(calls, 8);
+});
+
+test('HTTP retry diagnostics preserve long server delays without retrying early', async (t) => {
+  const now = Date.UTC(2026, 11, 1);
+  t.mock.method(Date, 'now', () => now);
+  for (const [status, header, expected] of [
+    [429, '41', 41_000],
+    [503, new Date(now + 91_000).toUTCString(), 91_000],
+  ] as const) {
+    const mock = t.mock.method(
+      globalThis,
+      'fetch',
+      async () => new Response('private', { status, headers: { 'Retry-After': header } }),
+    );
+    await assert.rejects(
+      request(profile, profile.baseUrl, {}, new AbortController().signal),
+      (error: any) => {
+        assert.equal(error.code, 'MODEL_HTTP_' + status);
+        assert.equal(error.retryAfterMs, expected);
+        const diagnostic = providerFailureDiagnostic(error);
+        assert.equal(diagnostic.retryAfterMs, expected);
+        assert.equal(diagnostic.retryable, true);
+        assert.ok(!JSON.stringify(diagnostic).includes('private'));
+        return true;
+      },
+    );
+    assert.equal(mock.mock.callCount(), 1);
+    mock.mock.restore();
+  }
+  for (const status of [408, 429, 500, 502, 503, 504, 400, 401, 403, 404, 501]) {
+    const failure = providerFailureDiagnostic({
+      code: 'MODEL_HTTP_' + status,
+      retryAfterMs: 'secret',
+    });
+    assert.equal(failure.retryable, [408, 429, 500, 502, 503, 504].includes(status));
+    assert.equal(failure.retryAfterMs, undefined);
+  }
+});
+
 test('persistent pre-connect failure stops at three attempts; cancellation stops backoff', async (t) => {
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async () => {
@@ -234,4 +296,49 @@ test('SSE reports total timeout separately and keeps completed event counts', as
       return true;
     },
   );
+});
+
+test('SSE enforces the cumulative byte limit, cancels the reader and keeps only counters', async () => {
+  let cancelled = false;
+  const first = new TextEncoder().encode('data: {"text":"private"}\n\n');
+  const response = new Response(
+    new ReadableStream({
+      start(c) {
+        c.enqueue(first);
+        c.enqueue(new Uint8Array(32_000_000));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    }),
+  );
+  const events = sse(response);
+  assert.deepEqual((await events.next()).value, { text: 'private' });
+  await assert.rejects(events.next(), (error: any) => {
+    const diagnostic = providerFailureDiagnostic(error);
+    assert.equal(diagnostic.code, 'RESPONSE_SIZE');
+    assert.equal(diagnostic.phase, 'stream');
+    assert.equal(diagnostic.retryable, false);
+    assert.equal(diagnostic.stream?.bytesReceived, first.length + 32_000_000);
+    assert.equal(diagnostic.stream?.eventCount, 1);
+    assert.ok(!JSON.stringify(diagnostic).includes('private'));
+    return true;
+  });
+  assert.equal(cancelled, true);
+  assert.equal(response.body?.locked, false);
+});
+
+test('SSE preserves multi-line records and classifies a missing final delimiter', async () => {
+  const events = sse(
+    new Response('event: message\r\ndata: {"a":1,\r\ndata: "b":2}\r\n\r\ndata: {"partial":true}\n'),
+  );
+  assert.deepEqual((await events.next()).value, { a: 1, b: 2 });
+  await assert.rejects(events.next(), (error: any) => {
+    const diagnostic = providerFailureDiagnostic(error);
+    assert.equal(diagnostic.code, 'TRUNCATED_STREAM');
+    assert.equal(diagnostic.phase, 'stream');
+    assert.equal(diagnostic.retryable, true);
+    assert.equal(diagnostic.stream?.eventCount, 1);
+    return true;
+  });
 });

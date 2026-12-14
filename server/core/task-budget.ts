@@ -58,6 +58,16 @@ export class TaskBudget {
   deadline(run: Run) {
     return this.state(run)?.deadline;
   }
+  // Avoid sleeping through a known budget stop. reserve() rechecks this at dispatch.
+  canRetry(run: Run) {
+    const state = this.state(run);
+    if (!state) return true;
+    const { limits, requests, unmeasured } = state;
+    return (
+      (!limits.maxRequests || requests < limits.maxRequests) &&
+      !(unmeasured && (limits.maxTokens || limits.maxUsd))
+    );
+  }
   endpoint<T>(baseUrl: string, signal: AbortSignal, work: () => Promise<T>) {
     const key = new URL(baseUrl).href.replace(/\/+$/, '');
     return this.endpoints.run(signal, work, key);

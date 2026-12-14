@@ -6,7 +6,7 @@ import { currentChat } from './chat-interaction.js';
 import { notebookContext } from './chat-notebook.js';
 import { Store, id } from '../storage/store.js';
 import { terminal } from '../foundation/lifecycle.js';
-import type { Conversation } from '../../shared/types.js';
+import type { Conversation, Run } from '../../shared/types.js';
 import { z } from 'zod';
 export const scheduleFields = z.object({
   executionWindow: executionWindowSchema.nullable().optional(),
@@ -117,6 +117,52 @@ export function validJobWake(task: Partial<ScheduledWork>) {
       !task.jobId &&
       task.destination !== 'new-chat')
   );
+}
+
+// Deliberately narrower than the tool registry's "read" category, which also
+// includes network access and tools that can launch other work.
+const localBatchChecks = new Set([
+  'inspect_operations',
+  'inspect_plan',
+  'inspect_schedules',
+  'list_files',
+  'read_clock',
+  'read_file',
+  'read_spill',
+]);
+function safeIdleWake(store: Store, task: ScheduledWork, run: Run) {
+  const missing = run.termination?.code === 'SCHEDULE_REPORT_MISSING';
+  const restarted = run.status === 'interrupted' && run.termination?.code === 'SERVICE_RESTARTED';
+  if (
+    (!missing && !restarted) ||
+    !['failed', 'interrupted'].includes(run.status) ||
+    run.termination?.category === 'cancelled' ||
+    run.parentRunId ||
+    run.recoveryOnly ||
+    run.scheduledTaskId !== task.id ||
+    run.conversationId !== task.conversationId ||
+    (task.runConversationId && task.runConversationId !== run.conversationId) ||
+    store.maybe('team-member-held', run.id) ||
+    store.maybe('schedule-report', run.id) ||
+    store.unknownEffects(task.conversationId).length ||
+    pendingOutputs(store, task).length ||
+    store.db.prepare('SELECT 1 FROM effects WHERE run_id=? LIMIT 1').get(run.id) ||
+    store.db
+      .prepare(
+        `SELECT 1 FROM records WHERE kind IN ('input','command-job','mcp-job','media-job','recovery-action')
+         AND json_extract(data,'$.runId')=? LIMIT 1`,
+      )
+      .get(run.id)
+  )
+    return false;
+  return store.eventsForRun(run.id, ['tool.started', 'input.requested']).every((event) => {
+    if (event.type !== 'tool.started' || event.conversationId !== run.conversationId) return false;
+    const { name, arguments: args } = event.data;
+    if (name === 'resolve_memory_check' || name === 'report_scheduled_result') return true;
+    if (!missing) return false;
+    if (name === 'read_image') return typeof args?.path === 'string' && !args.url && !args.mediaRef;
+    return localBatchChecks.has(name);
+  });
 }
 
 export function recoverOutputReport(
@@ -322,26 +368,14 @@ export class ScheduledWorkService {
               });
               continue;
             }
-            // Only retry a bookkeeping-only wake. A submitted or unknown action needs reconciliation.
-            const idleFailure =
-              run.termination?.code === 'SCHEDULE_REPORT_MISSING' ||
-              (run.status === 'interrupted' && run.termination?.code === 'SERVICE_RESTARTED');
+            // Use one authorized interval for a wake that made no external submission.
             if (
-              idleFailure &&
               task.enabled &&
               task.continueBatches &&
               task.intervalMs &&
               validJobWake(task) &&
               !task.idleRecoveryFrom &&
-              run.scheduledTaskId === task.id &&
-              run.conversationId === task.conversationId &&
-              !this.store.unknownEffects(task.conversationId).length &&
-              !this.store.db.prepare('SELECT 1 FROM effects WHERE run_id=? LIMIT 1').get(run.id) &&
-              !this.store.db
-                .prepare(
-                  "SELECT 1 FROM events WHERE run_id=? AND type='tool.started' AND coalesce(json_extract(data,'$.name'),'') NOT IN ('resolve_memory_check','report_scheduled_result') LIMIT 1",
-                )
-                .get(run.id)
+              safeIdleWake(this.store, task, run)
             ) {
               this.store.put('scheduled-work', {
                 ...task,
@@ -418,6 +452,15 @@ export class ScheduledWorkService {
         }
         if (!validJobWake(task))
           throw Error('Job completion wakes require a bounded recurring local same-chat schedule.');
+        if (!task.runId && task.idleRecoveryFrom) {
+          if (task.dueAt > now || (task.executionWindow && (task.deferredUntil || 0) > now))
+            continue;
+          const prior = this.store.maybeRunHeader(task.idleRecoveryFrom);
+          if (!prior || !safeIdleWake(this.store, task, prior))
+            throw Error(
+              'The previous batch is no longer safe to continue. Inspect its receipts and approvals.',
+            );
+        }
         const outputs = task.verifyExternalOutputs ? pendingOutputs(this.store, task) : [];
         const failedOutput = outputs.find((w) => w.state === 'failed');
         if (failedOutput)

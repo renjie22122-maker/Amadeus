@@ -143,6 +143,7 @@ export interface Settings {
   dockerImage: string;
   dockerUser?: string;
   collaborativeInterpretation?: boolean;
+  modelRecovery?: 'standard' | 'long' | 'always';
   approveFileWrites?: boolean;
   commandBackend: 'approval-host' | 'docker' | 'native-windows' | 'mxc';
   nativePython?: string;

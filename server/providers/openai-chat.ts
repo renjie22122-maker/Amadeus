@@ -60,6 +60,7 @@ export class ChatProvider implements ModelProvider {
       input.signal,
       {},
       input.retryTransientConnect,
+      input.managedRetries,
     );
     let content = '',
       reasoning = '',

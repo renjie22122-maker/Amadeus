@@ -126,6 +126,7 @@ export class RunEnvironment {
     const canDelegate = run.depth < maxDepth && ctx.conversation.teamStrategy !== 'off';
     return (
       SYSTEM +
+      '\nContinue authorized work through verification without pausing for routine reassurance, including after a recovered model error. Check prior decisions and receipts before asking again. Use reversible defaults for minor details and state material assumptions. Ask only for a missing decision that changes the result or authority. A previous answer never grants broader permissions. Respect explicit checkpoints and all host approvals. When a process needs cleanup, identify the exact task-owned job first. Never stop unrelated processes.' +
       (this.config.get().collaborativeInterpretation
         ? '\nCollaborative interpretation: Treat the request as an expression of a goal. Consider relevant missing context, alternatives and success criteria. Distinguish explicit constraints from examples and your assumptions. Verify material premises from authorized evidence. Prefer reversible progress, ask a focused question when ambiguity changes the outcome, and explain consequential assumptions briefly. Preserve user decisions. Never infer new permissions, external commitments, costs or unrelated deliverables.'
         : '') +

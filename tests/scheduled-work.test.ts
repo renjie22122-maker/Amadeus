@@ -654,7 +654,7 @@ test('scheduling reconciles only a documented pre-write guard from legacy runs',
   assert.equal(f.calls.length, 0);
 });
 
-test('idle batch failure retains its output and retries once on the authorized cadence', (t) => {
+test('a batch with local checks retains its output and retries once on the authorized cadence', (t) => {
   const f = fixture(t);
   f.save({ verifyExternalOutputs: true, continueBatches: true, intervalMs: 60000, maxRuns: 5 });
   f.scheduler.tick(1);
@@ -672,6 +672,11 @@ test('idle batch failure retains its output and retries once on the authorized c
       status: 'failed',
       termination: { code: 'SCHEDULE_REPORT_MISSING' },
     });
+  f.store.event('c', rid, 'tool.started', { name: 'inspect_operations' });
+  f.store.event('c', rid, 'tool.started', {
+    name: 'read_image',
+    arguments: { path: 'output.png' },
+  });
   fail(rid);
   f.scheduler.tick(2);
   f.scheduler.tick(60001);
@@ -682,4 +687,85 @@ test('idle batch failure retains its output and retries once on the authorized c
   fail(f.calls[1].runId);
   f.scheduler.tick(60003);
   assert.equal(f.store.get<any>('scheduled-work', 's').status, 'needs_attention');
+});
+
+test('idle recovery rejects submissions, uncertain effects, manual decisions and other failures', (t) => {
+  const cases: Record<string, (store: Store, runId: string) => void> = {
+    network: (s, id) => s.event('c', id, 'tool.started', { name: 'fetch_url' }),
+    remoteImage: (s, id) =>
+      s.event('c', id, 'tool.started', {
+        name: 'read_image',
+        arguments: { url: 'https://example.org' },
+      }),
+    command: (s, id) => s.event('c', id, 'tool.started', { name: 'run_command' }),
+    workflow: (s, id) => s.event('c', id, 'tool.started', { name: 'tool_workflow' }),
+    queued: (s, id) => s.put('media-job', { id: 'job', runId: id, status: 'queued' }),
+    receipt: (s, id) => s.put('schedule-report', { id, scheduleId: 's', outcome: 'update' }),
+    submitted: (s, id) => s.endEffect(s.beginEffect(id, 'submit', {}), 'done'),
+    unknown: (s, id) => s.beginEffect(id, 'submit', {}),
+    approval: (s, id) =>
+      s.put('input', { id: 'a', runId: id, kind: 'approval', status: 'pending' }),
+    question: (s, id) =>
+      s.put('input', { id: 'q', runId: id, kind: 'question', status: 'pending' }),
+    stopped: (s, id) => s.put('team-member-held', { id }),
+    restarted: (s, id) =>
+      s.put('run', {
+        ...s.runHeader(id),
+        status: 'interrupted',
+        termination: { code: 'SERVICE_RESTARTED' },
+      }),
+  };
+  for (const [name, condition] of Object.entries(cases)) {
+    const f = fixture(t);
+    f.save({ verifyExternalOutputs: true, continueBatches: true, intervalMs: 60000, maxRuns: 2 });
+    f.scheduler.tick(1);
+    const id = f.calls[0].runId;
+    f.store.event('c', id, 'tool.started', { name: 'read_file' });
+    f.store.put('run', {
+      id,
+      conversationId: 'c',
+      scheduledTaskId: 's',
+      status: 'failed',
+      termination: { code: 'SCHEDULE_REPORT_MISSING' },
+    });
+    condition(f.store, id);
+    f.scheduler.tick(2);
+    f.scheduler.tick(60002);
+    assert.equal(f.calls.length, 1, name);
+    assert.equal(f.store.get<any>('scheduled-work', 's').status, 'needs_attention', name);
+  }
+});
+
+test('idle recovery rechecks the previous wake, allowed hours and launch quota', (t) => {
+  const start = Date.parse('2026-10-28T15:29:00Z');
+  const morning = Date.parse('2026-10-29T00:00:00Z');
+  for (const mode of ['allowed', 'late-approval', 'limit']) {
+    const f = fixture(t);
+    f.save({
+      dueAt: start,
+      intervalMs: 60000,
+      executionWindow: dailyWindow,
+      maxRuns: mode === 'limit' ? 1 : 2,
+      verifyExternalOutputs: true,
+      continueBatches: true,
+    });
+    f.scheduler.tick(start);
+    const id = f.calls[0].runId;
+    f.store.event('c', id, 'tool.started', { name: 'list_files' });
+    f.store.put('run', {
+      id,
+      conversationId: 'c',
+      scheduledTaskId: 's',
+      status: 'interrupted',
+      termination: { code: 'SCHEDULE_REPORT_MISSING' },
+    });
+    f.scheduler.tick(start + 1);
+    f.scheduler.tick(start + 60001);
+    assert.equal(f.calls.length, 1);
+    if (mode === 'late-approval')
+      f.store.put('input', { id: 'a', runId: id, kind: 'approval', status: 'pending' });
+    new ScheduledWorkService(f.store, f.runtime).tick(morning);
+    assert.equal(f.calls.length, mode === 'allowed' ? 2 : 1, mode);
+    assert.equal(f.store.get<any>('scheduled-work', 's').dispatchCount, f.calls.length);
+  }
 });

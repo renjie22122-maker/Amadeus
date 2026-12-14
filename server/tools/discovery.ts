@@ -11,6 +11,7 @@ export const coreTools = new Set([
   'update_scheduled_followup',
   'delete_scheduled_followup',
   'report_scheduled_result',
+  'resolve_memory_check',
   'inspect_tool_plan',
   'set_response_contract',
   'glob',

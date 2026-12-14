@@ -24,12 +24,49 @@ import {
   reviewValidationIssue,
 } from './review-policy.js';
 import type { Conversation, Run } from '../../shared/types.js';
-import type { ModelProvider } from '../providers/protocol.js';
+import { emptyUsage, type ModelProvider, type ModelResult } from '../providers/protocol.js';
 import type { Configuration } from './settings.js';
 import { Store, id } from '../storage/store.js';
+
+// Supply the schema on the first request too. Optional fields must be omitted,
+// not filled in with nulls or invented evidence to satisfy a template.
+const assessmentPrompt =
+  REVIEW_PROMPT +
+  '\nReturn one JSON object without commentary. Omit unused optional fields. Never invent a citation.' +
+  '\nRequired JSON Schema: ' +
+  REVIEW_RESPONSE_SCHEMA;
+
+function emptyReviewFailure(error: unknown) {
+  if (!(error instanceof Error)) return;
+  const failure = providerFailureDiagnostic(error);
+  const progress = error as {
+    answerCharacters?: number;
+    reasoningCharacters?: number;
+    pendingToolCalls?: number;
+  };
+  if (
+    progress.answerCharacters ||
+    progress.reasoningCharacters ||
+    progress.pendingToolCalls ||
+    failure.stream?.eventCount
+  )
+    return;
+  // Connect and HTTP retries belong to the provider. A stream which already
+  // delivered an event may contain a decision and must never be replayed here.
+  if (
+    failure.code === 'EMPTY_RESPONSE' ||
+    (failure.phase === 'stream' &&
+      failure.stream?.eventCount === 0 &&
+      ['MODEL_NETWORK', 'MODEL_STREAM_IDLE', 'TRUNCATED_STREAM', 'INVALID_STREAM'].includes(
+        failure.code,
+      ))
+  )
+    return failure.code;
+}
+
 export class AutoReview {
   private pool = new ModelPool(() => 1);
-  private flights = new ReviewFlights<any>();
+  private flights = new ReviewFlights<ModelResult>();
   constructor(
     private store: Store,
     private config: Configuration,
@@ -170,7 +207,7 @@ export class AutoReview {
           commandSignals,
         });
         record.cache = {
-          policyPrefixHash: reviewHash(REVIEW_PROMPT),
+          policyPrefixHash: reviewHash(assessmentPrompt),
           requestHash: reviewHash(content),
           serializedCharacters: content.length,
           reuse: 'provider-prefix-eligible',
@@ -199,7 +236,7 @@ export class AutoReview {
                     messages: [
                       {
                         role: 'system',
-                        content: REVIEW_PROMPT,
+                        content: assessmentPrompt,
                       },
                       {
                         role: 'user',
@@ -217,15 +254,22 @@ export class AutoReview {
           record.sharedReviewId = flight.owner;
           phase = 'shared-review';
         }
-        const result = await boundedReview(flight.work, activeSignal);
-        if (!flight.joined) record.usage = result.usage;
-        record.cache.hitRate =
-          result.usage.measured && result.usage.input > 0
-            ? Math.min(1, Math.max(0, result.usage.cached / result.usage.input))
-            : null;
-        record.model = profile.model;
-        const prices = modelPricing(profile).prices,
+        let result: ModelResult | undefined;
+        let u: ModelResult['usage'];
+        try {
+          result = await boundedReview(flight.work, activeSignal);
           u = result.usage;
+        } catch (error) {
+          const code = emptyReviewFailure(error);
+          if (!code || activeSignal.aborted) throw error;
+          record.firstFailureCode = code;
+          u = (error as { usage?: ModelResult['usage'] }).usage ?? emptyUsage();
+        }
+        if (!flight.joined) record.usage = u;
+        record.cache.hitRate =
+          u.measured && u.input > 0 ? Math.min(1, Math.max(0, u.cached / u.input)) : null;
+        record.model = profile.model;
+        const prices = modelPricing(profile).prices;
         record.estimatedUsd =
           !flight.joined &&
           u.measured &&
@@ -237,36 +281,55 @@ export class AutoReview {
                 u.output * prices.output) /
               1e6
             : null;
-        phase = 'validate-response';
-        if (result.message.calls?.length) throw Error('Reviewer may not call tools.');
-        const parse = (text: string) =>
-          decideAssessment(
-            JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, '')),
-            messages.map((message) => message.id),
-          );
-        let parsed: ReturnType<typeof decideAssessment>;
-        try {
-          parsed = parse(result.message.content);
-          const a = parsed.assessment;
-          if (
-            messages.length &&
-            parsed.decision === 'ask' &&
-            !a.clarification &&
-            !a.remediation &&
-            ['low', 'medium'].includes(a.risk) &&
-            ['explicit', 'implicit'].includes(a.authorization) &&
-            a.effectsKnown &&
-            a.bounded &&
-            !a.securityChange &&
-            !a.sensitiveData &&
-            (!a.evidence.length || a.evidence.some((id) => !messages.some((m) => m.id === id)))
-          ) {
-            throw Error('Missing authorization citation');
+        const decode = (text: string) =>
+          JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ''));
+        const messageIds = messages.map((message) => message.id);
+        let parsed: ReturnType<typeof decideAssessment> | undefined;
+        if (result) {
+          phase = 'validate-response';
+          if (result.message.calls?.length) throw Error('Reviewer may not call tools.');
+          let raw;
+          try {
+            raw = decode(result.message.content);
+            parsed = decideAssessment(raw, messageIds);
+            const a = parsed.assessment;
+            if (
+              messages.length &&
+              parsed.decision === 'ask' &&
+              !a.clarification &&
+              !a.remediation &&
+              ['low', 'medium'].includes(a.risk) &&
+              ['explicit', 'implicit'].includes(a.authorization) &&
+              a.effectsKnown &&
+              a.bounded &&
+              !a.securityChange &&
+              !a.sensitiveData &&
+              (!a.evidence.length || a.evidence.some((id) => !messages.some((m) => m.id === id)))
+            ) {
+              throw Error('Missing authorization citation');
+            }
+          } catch (error) {
+            record.validationIssue = reviewValidationIssue(error);
+            if (raw?.decision != null || raw?.allow === false) throw error;
+            parsed = undefined;
           }
-        } catch (error) {
-          record.validationIssue = reviewValidationIssue(error);
-          // Repair malformed output or a missing authorization citation once.
-          record.formatRepairAttempts = 1;
+        }
+        if (!parsed) {
+          // An empty stream and a malformed response draw on a single repair
+          // attempt, the original deadline and the same task-budgeted provider.
+          activeSignal.throwIfAborted();
+          if (contextStamp() !== initialStamp || JSON.stringify(payload) !== actionSnapshot)
+            throw Error('Authorization context changed before reassessment.');
+          if (record.firstFailureCode) record.emptyResponseRetries = 1;
+          else record.formatRepairAttempts = 1;
+          phase = 'provider';
+          const prompt = record.firstFailureCode
+            ? assessmentPrompt
+            : assessmentPrompt +
+              '\nYour previous response did not validate. Return only the exact JSON assessment schema with enum strings and numeric humanMessages IDs. Do not return decision/allow fields. Reassess the same evidence; uncertainty must remain uncertainty.' +
+              '\nValidation issues (no source content): ' +
+              JSON.stringify(record.validationIssue) +
+              '\nIf you assess explicit or implicit authority, cite the supporting humanMessages numeric IDs. If none actually supports the action, return none or unknown. Never invent a citation.';
           const repairFlight = this.flights.get(
             signal,
             reviewHash(
@@ -285,17 +348,7 @@ export class AutoReview {
                       signal: activeSignal,
                       onText: () => {},
                       messages: [
-                        {
-                          role: 'system',
-                          content:
-                            REVIEW_PROMPT +
-                            '\nYour previous response did not validate. Return only the exact JSON assessment schema with enum strings and numeric humanMessages IDs. Do not return decision/allow fields. Reassess the same evidence; uncertainty must remain uncertainty.' +
-                            '\nValidation issues (no source content): ' +
-                            JSON.stringify(record.validationIssue) +
-                            '\nIf you assess explicit or implicit authority, cite the supporting humanMessages numeric IDs. If none actually supports the action, return none or unknown. Never invent a citation.' +
-                            '\nRequired JSON Schema: ' +
-                            REVIEW_RESPONSE_SCHEMA,
-                        },
+                        { role: 'system', content: prompt },
                         { role: 'user', content },
                       ],
                     }),
@@ -330,9 +383,10 @@ export class AutoReview {
                   1e6;
             else record.estimatedUsd = null;
           }
+          phase = 'validate-response';
           if (repaired.message.calls?.length) throw Error('Reviewer may not call tools.');
           try {
-            parsed = parse(repaired.message.content);
+            parsed = decideAssessment(decode(repaired.message.content), messageIds);
           } catch (error) {
             record.repairValidationIssue = reviewValidationIssue(error);
             throw error;
@@ -349,6 +403,7 @@ export class AutoReview {
           record.decision = 'ask';
           record.reason = 'Reviewed source changed during assessment; request a fresh review.';
         }
+        activeSignal.throwIfAborted();
       }
     } catch (error: any) {
       record.decision = 'ask';

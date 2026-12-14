@@ -81,6 +81,7 @@ export class GeminiProvider implements ModelProvider {
         'x-goog-api-key': p.apiKey,
       },
       input.retryTransientConnect,
+      input.managedRetries,
     );
     let content = '',
       finish = '',

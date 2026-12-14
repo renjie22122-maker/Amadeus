@@ -1,5 +1,8 @@
 import { AppError } from '../foundation/errors.js';
 export type FailurePhase = 'connect' | 'stream' | 'request';
+export function retryableModelHttp(code: string): boolean {
+  return /^MODEL_HTTP_(408|429|500|502|503|504)$/.test(code);
+}
 const networkCodes = new Set([
   'ECONNRESET',
   'ECONNREFUSED',
@@ -69,6 +72,7 @@ export function providerFailureDiagnostic(error: unknown, phase: FailurePhase = 
     code?: string;
     phase?: FailurePhase;
     transportCode?: string;
+    retryAfterMs?: number;
     name?: string;
     finishReason?: string;
     outputLimit?: number;
@@ -79,7 +83,13 @@ export function providerFailureDiagnostic(error: unknown, phase: FailurePhase = 
   const code =
     e?.code &&
     (/^MODEL_[A-Z0-9_]+$/.test(e.code) ||
-      ['EMPTY_RESPONSE', 'INVALID_ARGUMENTS', 'INVALID_STREAM'].includes(e.code))
+      [
+        'EMPTY_RESPONSE',
+        'INVALID_ARGUMENTS',
+        'INVALID_STREAM',
+        'TRUNCATED_STREAM',
+        'RESPONSE_SIZE',
+      ].includes(e.code))
       ? e.code
       : e?.name === 'AbortError'
         ? 'CANCELLED'
@@ -99,8 +109,16 @@ export function providerFailureDiagnostic(error: unknown, phase: FailurePhase = 
   return {
     code,
     category,
-    phase: e?.phase || phase,
+    phase:
+      e?.phase ||
+      (['RESPONSE_SIZE', 'TRUNCATED_STREAM', 'INVALID_STREAM'].includes(code) ? 'stream' : phase),
     transportCode: e?.transportCode,
+    ...(retryableModelHttp(code) &&
+    typeof e.retryAfterMs === 'number' &&
+    Number.isSafeInteger(e.retryAfterMs) &&
+    e.retryAfterMs >= 0
+      ? { retryAfterMs: e.retryAfterMs }
+      : {}),
     ...(e?.streamDiagnostic
       ? {
           stream: Object.fromEntries(
@@ -121,7 +139,10 @@ export function providerFailureDiagnostic(error: unknown, phase: FailurePhase = 
           ),
         }
       : {}),
-    retryable: ['network', 'timeout'].includes(category),
+    retryable:
+      ['network', 'timeout'].includes(category) ||
+      ['TRUNCATED_STREAM', 'INVALID_STREAM'].includes(code) ||
+      retryableModelHttp(code),
     ...Object.fromEntries(
       ['answerCharacters', 'reasoningCharacters', 'pendingToolCalls'].flatMap((key) => {
         const value = (e as Record<string, unknown>)?.[key];

@@ -19,6 +19,8 @@ export function termination(error: unknown, aborted = false): NonNullable<Run['t
     [
       'MODEL_INCOMPLETE',
       'MODEL_PROTOCOL',
+      'RESPONSE_SIZE',
+      'SCHEDULE_REPORT_MISSING',
       'EMPTY_RESPONSE',
       'EMPTY_ANSWER',
       'OUTPUT_FORMAT',

@@ -829,7 +829,7 @@ export function tools() {
   registry.add({
     name: 'ask_user',
     description:
-      'Ask for missing requirements or a decision and wait for the answer. Do not request API keys or secrets through chat.',
+      'Wait for genuinely missing information or a consequential user decision. Reuse earlier answers within their scope. Finish independent authorized work first and combine related questions. Do not ask routine permission to continue or use this in place of host approval. Never request API keys or secrets through chat.',
     effect: 'coordinate',
     schema: z.object({
       question: z.string().min(1).max(4000),

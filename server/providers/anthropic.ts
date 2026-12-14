@@ -66,6 +66,7 @@ export class AnthropicProvider implements ModelProvider {
       input.signal,
       { 'x-api-key': p.apiKey, 'anthropic-version': '2023-06-01' },
       input.retryTransientConnect,
+      input.managedRetries,
     );
     const blocks = new Map<number, any>();
     let content = '',
@@ -132,7 +133,9 @@ export class AnthropicProvider implements ModelProvider {
         502,
       );
       const native = [...blocks.values()].map(({ _args, ...b }) =>
-        b.type === 'tool_use' ? { ...b, input: _args ? parseArguments(_args, b.name) : b.input } : b,
+        b.type === 'tool_use'
+          ? { ...b, input: _args ? parseArguments(_args, b.name) : b.input }
+          : b,
       );
       assert(
         native.every((b) => ['text', 'thinking', 'redacted_thinking', 'tool_use'].includes(b.type)),

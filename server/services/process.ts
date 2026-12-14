@@ -128,6 +128,9 @@ export function execute(
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const forceReturn = () => {
       if (deadline || settled) return;
+      // Under load, Windows may need extra time to close the tree on cancellation.
+      const grace =
+        process.platform === 'win32' && !timedOut && child.exitCode === null ? 3500 : 2000;
       deadline = setTimeout(() => {
         if (settled) return;
         settled = true;
@@ -144,9 +147,10 @@ export function execute(
               stderr.slice(-4000),
           ),
         );
-      }, 2000);
+      }, grace);
     };
     const kill = () => {
+      if (deadline || settled) return;
       forceReturn();
       if (docker)
         spawn('docker', ['rm', '-f', container], { windowsHide: true, stdio: 'ignore' }).on(
@@ -154,6 +158,9 @@ export function execute(
           () => {},
         );
       if (child.pid) {
+        // An exited shell can leave a pipe open. Never target its recycled PID.
+        if (process.platform === 'win32' && (child.exitCode !== null || child.signalCode !== null))
+          return;
         if (process.platform === 'win32')
           spawn('C:\\Windows\\System32\\taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
             windowsHide: true,
