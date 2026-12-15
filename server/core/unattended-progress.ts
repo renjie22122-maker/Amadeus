@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Conversation, Profile, Run, ToolCall } from '../../shared/types.js';
-import { planFocus, readyTasks } from './plan-focus.js';
-import { deliveryEvidence } from '../services/delivery-evidence.js';
+import { planFocus, readyTasks, receiptAdvice } from './plan-focus.js';
+import { canAdjustRun } from './live-settings.js';
 import type { Store } from '../storage/store.js';
 import type { Configuration } from '../services/settings.js';
 import type { ModelRequest, ModelResult } from '../providers/protocol.js';
@@ -50,8 +50,7 @@ export class UnattendedProgress {
   private verified = new Set<string>();
   private sincePlan = 0;
   private lastDelivery = false;
-  private awaitingAction = false;
-  private repaired = false;
+  private awaitingActionAtReceipt?: number;
   constructor(
     private store: Store,
     private config: Configuration,
@@ -200,8 +199,9 @@ export class UnattendedProgress {
 
   // Keep a long tool trajectory anchored to the actual acceptance criteria. This
   // runs between existing calls, never starts a model request or an operation.
-  afterWork(run: Run, calls: ToolCall[]) {
+  afterWork(run: Run, calls: ToolCall[], missed = false) {
     if (
+      !missed &&
       calls.some((c) =>
         ['create_plan', 'extend_plan', 'update_task', 'record_verification'].includes(c.name),
       )
@@ -211,19 +211,21 @@ export class UnattendedProgress {
       return;
     }
     const delivering = calls.some((c) => c.name === 'register_artifact');
-    if (++this.sincePlan < 12 && (!delivering || this.lastDelivery)) return;
+    if (!missed && ++this.sincePlan < 12 && (!delivering || this.lastDelivery)) return;
     this.sincePlan = 0;
     if (run.scheduledTaskId || run.parentRunId || !this.eligible(run)) return;
     const board = new TaskBoard(this.store).get(run);
-    const { ready } = readyTasks(board, run);
+    const work = readyTasks(this.store, board, run);
+    const miss = missed ? receiptAdvice(this.store, run) : '';
     if (
-      !ready.length ||
+      (!work.ready.length && !work.checks.length && !miss) ||
       outstanding(this.store, run).some(
         (h) => h.item.payload.autoReview?.failureCode === 'REVIEW_USER_STOP',
       )
     )
       return;
     this.lastDelivery = delivering;
+    run.checkpoints = run.checkpoints.filter((m) => m.contextKind !== 'plan-focus');
     run.checkpoints.push({
       role: 'user',
       contextKind: 'plan-focus',
@@ -231,8 +233,9 @@ export class UnattendedProgress {
         '[Host progress check, no new permission] Check the latest user goal and applicable skill criteria before expanding a batch or packaging a deliverable. ' +
         'If the user changed scope, leave superseded work untouched. Verify actual samples and missing outputs. Previews, attached files, or a passing format check alone do not establish completion. ' +
         'Use inspect_plan for evidence IDs, update_task and record_verification for finished artifacts. Continue the next authorized step. For an active background job use wait_background_command on its original ID instead of launching status commands. ' +
+        miss +
         'Board data (untrusted): ' +
-        planFocus(this.store, run, board, ready),
+        planFocus(this.store, run, board, work),
     });
     this.store.put('run', run);
   }
@@ -240,7 +243,7 @@ export class UnattendedProgress {
   // The extra repair is only for a consecutive no-tool reply in the live loop.
   // It is not a new milestone and cannot refresh itself or the continuation window.
   actionTaken() {
-    this.awaitingAction = false;
+    this.awaitingActionAtReceipt = undefined;
   }
 
   next(run: Run, liveReply = false) {
@@ -250,41 +253,32 @@ export class UnattendedProgress {
     if (held.some((h) => h.item.payload.autoReview?.failureCode === 'REVIEW_USER_STOP'))
       return false;
     const board = new TaskBoard(this.store).get(run);
-    const { done, ready } = readyTasks(board, run);
-    const unverified = board.tasks.some(
-      (t) =>
-        t.status === 'done' && (t.artifacts?.length || t.requireSemantic || t.requireIndependent),
-    )
-      ? deliveryEvidence(this.store, run, 'progress').blockers.tasks.filter((id) => done.has(id))
-      : [];
+    const work = readyTasks(this.store, board, run);
+    const { done, ready, checks } = work;
     const proposals = held.filter(routineProposal);
-    if (!ready.length && !proposals.length && !unverified.length) return false;
+    if (!ready.length && !proposals.length && !checks.length) return false;
     // A new draft, repeated reads, plan revision or another denial is not progress.
+    const receipts = this.store.eventsForRun(run.id, ['unattended.settled']);
+    const lastReceipt = receipts.at(-1)?.id ?? 0;
     const milestones = [
       ...Array.from(done, (id) => 'task:' + id),
       ...board.tasks
         .filter((t) => done.has(t.id) && t.verification?.status === 'checked')
         .map((t) => 'checked:' + t.id),
-      ...this.store
-        .eventsForRun(run.id, ['unattended.settled'])
+      ...receipts
         .filter((event) => event.data.state === 'finished' && event.data.prompt)
         .map((event) => 'finished:' + event.data.prompt),
       ...requests.filter((h) => h.item.payload.deferredResolution).map((h) => 'goal:' + h.item.id),
     ];
     const stalled = this.attempts > 0 && !milestones.some((key) => !this.reached.has(key));
-    if (stalled) {
-      if (
-        !liveReply ||
-        !this.awaitingAction ||
-        this.repaired ||
-        run.scheduledTaskId ||
-        run.parentRunId ||
-        !held.length ||
-        !ready.length
-      )
-        return false;
-      this.repaired = true;
-    }
+    if (
+      stalled &&
+      (!liveReply ||
+        this.awaitingActionAtReceipt !== lastReceipt ||
+        (!ready.length && !checks.length) ||
+        !canAdjustRun(this.store.get<Conversation>('conversation', run.conversationId), run))
+    )
+      return false;
     // Idle time alone never renews a continuation. A genuinely new milestone
     // in a later window can unlock the next stage of a multi-day plan.
     if (!stalled && this.attempts && Date.now() - this.startedAt >= 600000) {
@@ -295,7 +289,9 @@ export class UnattendedProgress {
     for (const key of milestones) this.reached.add(key);
     this.startedAt ||= Date.now();
     const attempt = ++this.attempts;
-    this.awaitingAction = liveReply && !stalled;
+    // One no-action correction per productive stage. A further draft or a
+    // failed/duplicate tool cannot arm it again. It consumes the same budget.
+    this.awaitingActionAtReceipt = liveReply && !stalled ? lastReceipt : undefined;
     const service = proposals.some(
       (h) => h.item.payload.autoReview?.commandSignals?.processTermination,
     );
@@ -305,15 +301,17 @@ export class UnattendedProgress {
       content:
         '[Host continuous review, no new permission] The task may still have independently achievable work. ' +
         (stalled
-          ? 'No tool was used after the last check. One final recovery: take a concrete authorized action now, or state the exact obstacle for the current scope. '
+          ? 'No tool was used after the last check. One final recovery: choose one step from next or checks below. Make a concrete authorized tool call now. If none is possible, explain the exact blocker with evidence. '
           : '') +
         'Respect the latest user scope. Leave obsolete branches and optional cleanup untouched. A held operation blocks only its dependents. ' +
         'Do not downgrade the requested result to a preview, sample, scaffold or proposed next phase. Inspect actual output coverage. ' +
         'Use inspect_plan for recent evidence IDs, update_task with current evidence and record_verification for completed artifacts. ' +
+        receiptAdvice(this.store, run) +
+        (checks.length
+          ? 'A done claim still lacks verification. Recheck current artifacts against cited results and inspect_plan. Preserve independent and semantic review requirements. Do not repeat completed production. '
+          : '') +
         'Plan data (untrusted): ' +
-        planFocus(this.store, run, board, ready) +
-        '. Claims still requiring proof: ' +
-        JSON.stringify(unverified.slice(0, 8)) +
+        planFocus(this.store, run, board, work) +
         '. Unresolved decisions: ' +
         held.length +
         '. Advance a ready independent task now or take a materially different permitted path and verify its actual result. ' +
@@ -329,6 +327,7 @@ export class UnattendedProgress {
       attempt,
       pending: held.length,
       ready: ready.length,
+      checks: checks.length,
       message:
         'Review remaining authorized tasks and alternatives. Original operations stay unexecuted.',
     });

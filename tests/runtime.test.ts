@@ -3871,3 +3871,132 @@ test('unfinished plan keeps its board and stops repeated unchanged completion ch
     f.store.close();
   }
 });
+
+test('continuous plan repairs a premature handoff after a tool never started, without replay', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'stage-read-'));
+  await writeFile(join(root, 'input.txt'), 'Source already available.');
+  let steps = 0,
+    reviews = 0;
+  const f = await setup({
+    complete: async (req) => {
+      if (req.messages[0]?.content.includes('independent action authorization assessor')) {
+        reviews++;
+        return result(
+          JSON.stringify({
+            risk: 'low',
+            authorization: 'explicit',
+            evidence: [0],
+            bounded: true,
+            effectsKnown: false,
+            sensitiveData: false,
+            securityChange: false,
+            reason: 'Inspect current scope first.',
+            remediation: {
+              kind: 'inspect',
+              instruction: 'Inspect the existing input and scope first.',
+            },
+          }),
+        );
+      }
+      steps++;
+      if (steps === 1)
+        return result('', [
+          {
+            id: 'proposal',
+            name: 'write_file',
+            arguments: { path: 'extra.txt', content: 'Optional' },
+          },
+        ]);
+      if (steps === 2) {
+        assert.ok(
+          req.messages.some(
+            (m) => m.contextKind === 'plan-focus' && m.content.includes('"needsEvidence":true'),
+          ),
+        );
+        return result('I will stop for now.');
+      }
+      if (steps === 3) return result('Here is an interim summary.');
+      if (steps === 4) {
+        assert.ok(
+          req.messages.some(
+            (m) =>
+              m.content.includes('One final recovery') && m.content.includes('"next":"source"'),
+          ),
+        );
+        return result('', [{ id: 'read', name: 'read_file', arguments: { path: 'input.txt' } }]);
+      }
+      if (steps === 5) {
+        const read = f.store
+          .events('chat')
+          .find((e) => e.type === 'tool.completed' && e.data.name === 'read_file')!;
+        return result('', [
+          {
+            id: 'done',
+            name: 'update_task',
+            arguments: { id: 'source', status: 'done', revision: 1, evidence: [read.id] },
+          },
+        ]);
+      }
+      return result('Source read. Optional file was not created.');
+    },
+  });
+  try {
+    f.store.put('project', { id: 'p', folders: [root] });
+    f.store.put('conversation', {
+      ...f.store.get<any>('conversation', 'chat'),
+      projectId: 'p',
+      permission: 'auto',
+      continuousReview: true,
+    });
+    const run = f.runtime.start(
+      'chat',
+      'Read input.txt. You may also create extra.txt if needed.',
+      9,
+    );
+    f.store.put('task-board', {
+      id: run.id,
+      revision: 1,
+      tasks: [
+        {
+          id: 'source',
+          title: 'Inspect the source',
+          status: 'pending',
+          owner: null,
+          dependsOn: [],
+          evidence: [],
+          artifacts: ['input.txt'],
+          note: '',
+          acceptance: 'Read the source file.',
+        },
+      ],
+    });
+    await until(() =>
+      ['completed', 'interrupted', 'failed', 'waiting_approval'].includes(
+        f.store.runHeader(run.id).status,
+      ),
+    );
+    assert.equal(
+      f.store.runHeader(run.id).status,
+      'completed',
+      f.store.runHeader(run.id).error ?? undefined,
+    );
+    assert.equal(steps, 6);
+    assert.equal(reviews, 1);
+    assert.deepEqual(
+      f.store.eventsForRun(run.id, ['tool.started']).map((e) => e.data.name),
+      ['write_file', 'read_file', 'update_task'],
+    );
+    assert.equal(f.store.eventsForRun(run.id, ['input.deferred']).length, 0);
+    assert.equal(f.store.eventsForRun(run.id, ['unattended.observed']).length, 1);
+    assert.equal(
+      f.store
+        .eventsForRun(run.id, ['cognitive.intervention'])
+        .filter((e) => e.data.reason === 'CONTINUOUS_ACTION_REPAIR').length,
+      1,
+    );
+    await assert.rejects(readFile(join(root, 'extra.txt')), { code: 'ENOENT' });
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});

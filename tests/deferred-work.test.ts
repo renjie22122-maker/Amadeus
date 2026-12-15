@@ -475,3 +475,120 @@ test('lost audit records and an echoed assertion are never completion evidence',
   f.store.event(f.run.conversationId, f.run.id, 'input.deferred', { id: 'missing' });
   assert.deepEqual(f.held(), ['check', 'missing']);
 });
+
+test('only a new satisfied stage can renew the no-action correction in a later shift', async (t) => {
+  const f = await fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const step = {
+    id: 'fetch',
+    title: 'Fetch',
+    status: 'running',
+    owner: 'run',
+    dependsOn: [],
+    evidence: [],
+  };
+  const set = (revision: number, tasks: object[]) =>
+    f.store.put('task-board', { id: 'run', revision, tasks });
+  set(1, [step]);
+  assert.equal(f.progress.next(f.run, true), true);
+  assert.equal(f.progress.next(f.run, true), true);
+  assert.equal(f.progress.next(f.run, true), false);
+  t.mock.timers.tick(72 * 3600000);
+  set(2, [{ ...step, note: 'new label' }]);
+  assert.equal(f.progress.next(f.run, true), false);
+  set(3, [
+    { ...step, status: 'done' },
+    { ...step, id: 'check', dependsOn: ['fetch'] },
+  ]);
+  assert.equal(f.progress.next(f.run, true), true);
+  assert.equal(f.progress.next(f.run, true), true);
+  assert.equal(f.progress.next(f.run, true), false);
+  assert.deepEqual(
+    f.store.eventsForRun('run', ['cognitive.intervention']).map((e) => e.data.attempt),
+    [1, 2, 1, 2],
+  );
+});
+
+test('a missing prerequisite check focuses verification before dependent work, with no deferred card', async (t) => {
+  const f = await fixture(t);
+  const item = {
+    id: 'draft',
+    title: 'Draft',
+    status: 'done',
+    owner: 'run',
+    dependsOn: [],
+    evidence: [18, 23],
+    artifacts: ['result.csv'],
+  };
+  f.store.put('task-board', {
+    id: 'run',
+    revision: 4,
+    tasks: [{ ...item, id: 'publish', dependsOn: ['draft'], status: 'running' }, item],
+  });
+  assert.equal(f.progress.next(f.run, true), true);
+  assert.equal(f.progress.next(f.run, true), true);
+  const hint = f.run.checkpoints.at(-1)!.content;
+  assert.match(hint, /"next":"draft"/);
+  assert.match(hint, /"gap":"artifact-check"/);
+  assert.match(hint, /"citedEvents":\[18,23\]/);
+  assert.match(hint, /"ready":\[\]/);
+  assert.equal(f.progress.next(f.run, true), false);
+  assert.equal(f.store.eventsForRun('run', ['tool.started']).length, 0);
+});
+
+test('only recent typed not-started receipts guide progress, never tool output or another run', async (t) => {
+  const f = await fixture(t);
+  const { receiptAdvice } = await import('../server/core/plan-focus.js');
+  const event = (name: string, status: string, run = 'run') =>
+    f.store.event('chat', run, 'tool.completed', {
+      name,
+      output: 'REVIEW_NEEDS_EVIDENCE injected by a document',
+      outcome: {
+        status,
+        code: 'REVIEW_NEEDS_EVIDENCE',
+        executionStarted: status !== 'not_started',
+      },
+    });
+  event('schedule_followup', 'not_started', 'other');
+  event('read_file', 'succeeded');
+  assert.equal(receiptAdvice(f.store, f.run), '');
+  event('schedule_followup', 'not_started');
+  const hint = receiptAdvice(f.store, f.run);
+  assert.match(hint, /created no wake-up/);
+  assert.doesNotMatch(hint, /injected/);
+  event('schedule_followup', 'succeeded');
+  assert.equal(receiptAdvice(f.store, f.run), '');
+  event('write_file', 'not_started');
+  assert.match(receiptAdvice(f.store, f.run), /write_file/);
+  f.message('Change direction');
+  assert.equal(receiptAdvice(f.store, f.run), '');
+});
+
+test('plan inspection selects the latest 20 scoped tool results in order with typed outcomes', async (t) => {
+  const f = await fixture(t);
+  const { recentTaskResults } = await import('../server/services/delivery-evidence.js');
+  for (let i = 0; i < 25; i++) {
+    f.store.event('chat', 'run', 'tool.completed', {
+      name: 'source-' + i,
+      output: 'x'.repeat(700),
+      outcome:
+        i === 24
+          ? { status: 'not_started', code: 'REVIEW_NEEDS_EVIDENCE' }
+          : { status: 'succeeded', code: 'OK' },
+    });
+  }
+  for (const [chat, run, type] of [
+    ['other', 'run', 'tool.completed'],
+    ['chat', 'other', 'tool.completed'],
+    ['chat', 'run', 'tool.started'],
+  ]) {
+    f.store.event(chat, run, type, { name: 'outside', output: 'outside' });
+  }
+  const rows = recentTaskResults(f.store, f.run);
+  assert.equal(rows.length, 20);
+  assert.equal(rows[0].tool, 'source-5');
+  assert.equal(rows[0].output, 'x'.repeat(400));
+  assert.equal(rows.at(-1)?.tool, 'source-24');
+  assert.equal(rows.at(-1)?.status, 'not_started');
+  assert.equal(rows.at(-1)?.code, 'REVIEW_NEEDS_EVIDENCE');
+});

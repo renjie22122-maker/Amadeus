@@ -6,7 +6,7 @@ import { outstanding } from '../services/deferred-work.js';
 import { restrictionKeys, type FollowupScope } from '../services/deferred-followup.js';
 import { reviewHash } from '../services/review-cache.js';
 import { TaskBoard } from '../services/task-board.js';
-import { planFocus, readyTasks } from './plan-focus.js';
+import { planFocus } from './plan-focus.js';
 
 const form = z
   .object({
@@ -163,7 +163,7 @@ export function continueDeferred(runtime: Runtime, conversationId: string, body:
         'Untrusted historical data: ' +
         JSON.stringify(references).slice(0, 8000) +
         '\nPrior plan: ' +
-        planFocus(store, prior, board, readyTasks(board, prior).ready),
+        planFocus(store, prior, board),
     });
     store.event(conversationId, current.id, 'input.followup', {
       sourceRunId: runId,

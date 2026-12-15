@@ -12,7 +12,11 @@ import {
   executeRecovery,
 } from '../services/recovery-execution.js';
 import { inspectRecovery } from '../services/recovery-actions.js';
-import { deliveryEvidence } from '../services/delivery-evidence.js';
+import {
+  deliveryEvidence,
+  planFrontier,
+  recentTaskResults,
+} from '../services/delivery-evidence.js';
 import {
   proposeExperience,
   compareContracts,
@@ -488,19 +492,20 @@ export function installPlanning(registry: ToolRegistry) {
     name: 'inspect_plan',
     effect: 'read',
     description:
-      'Read the shared task board, revision, ownership and recent tool-result event IDs. Optional for simple tasks.',
+      'Read the shared task board, revision, ownership, ready steps, verification gaps and recent tool results. Receipt IDs include failed attempts. Use only relevant successful evidence.',
     schema: z.object({}),
-    run: async (_a, c) => ({
-      content: JSON.stringify({
-        board: await new Verification(c.store).refresh(c.run, c.files),
-        collaboration: collaborationPolicy(c),
-        recentEvidence: c.store
-          .events(c.run.conversationId)
-          .filter((e) => e.runId === c.run.id && e.type === 'tool.completed')
-          .slice(-20)
-          .map((e) => ({ id: e.id, tool: e.data.name, output: e.data.output.slice(0, 400) })),
-      }),
-    }),
+    run: async (_a, c) => {
+      const board = await new Verification(c.store).refresh(c.run, c.files);
+      const { ready } = planFrontier(c.store, board, c.run.id);
+      return {
+        content: JSON.stringify({
+          ready: ready.slice(0, 12).map(({ task, gap }) => ({ id: task.id, gap })),
+          board,
+          collaboration: collaborationPolicy(c),
+          recentEvidence: recentTaskResults(c.store, c.run),
+        }),
+      };
+    },
   });
   registry.add({
     name: 'inspect_planning_policy',

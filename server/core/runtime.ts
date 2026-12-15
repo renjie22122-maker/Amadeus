@@ -44,7 +44,9 @@ import { profileKey } from './context-budget.js';
 import { ContextManager } from './context-manager.js';
 import { ToolExecutor } from './tool-executor.js';
 import { CognitiveController } from './cognitive-controller.js';
+import { notExecuted } from './plan-focus.js';
 import { UnattendedProgress } from './unattended-progress.js';
+import { bindObservedFiles } from './unattended-verification.js';
 import { UnattendedWait } from './unattended-wait.js';
 import { ReceiptWait } from './receipt-wait.js';
 import { outstanding, reconcileFileGoals } from '../services/deferred-work.js';
@@ -1033,6 +1035,14 @@ export class Runtime implements TeamPort {
               );
             if (this.hasPending(key)) continue;
           }
+          if (
+            !reportOnly &&
+            ctx.conversation.continuousReview &&
+            modelTools.some((t) => t.name === 'record_verification')
+          ) {
+            await bindObservedFiles(this.store, run, ctx.files, signal);
+            if (this.hasPending(key) || changedSettings()) continue;
+          }
           if (canAdvance() && !reportOnly && progress.next(run, true)) continue;
           // Wait for pending inputs, jobs and receipts before demanding final reports.
           const scheduled = run.scheduledTaskId
@@ -1199,16 +1209,18 @@ export class Runtime implements TeamPort {
             outputs,
             signal,
           ));
+        const outcomes = this.toolExecutor.takeOutcomes(run.id);
         const decision = cognitive.observe(
           run,
           result.message.calls.map((c) => [c.name, c.arguments]),
           outputs,
-          this.toolExecutor.takeOutcomes(run.id),
+          outcomes,
           hostWaited,
         );
         if (decision.action === 'stop') throw new AppError('STAGNATION', decision.reason);
-        if (canAdvance() && !decision.message && !hostWaited)
-          progress.afterWork(run, result.message.calls);
+        const missed = outcomes?.some(notExecuted);
+        if (canAdvance() && !hostWaited && (!decision.message || missed))
+          progress.afterWork(run, result.message.calls, missed);
         if (decision.message) {
           run.checkpoints.push({
             role: 'user',

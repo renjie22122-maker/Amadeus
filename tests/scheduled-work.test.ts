@@ -6,7 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify from 'fastify';
 import { Store } from '../server/storage/store.js';
-import { ScheduledWorkService, scheduleFields } from '../server/services/scheduled-work.js';
+import {
+  ScheduledWorkService,
+  scheduleFields,
+  scheduledPlanContext,
+} from '../server/services/scheduled-work.js';
 import { scheduledWorkRoutes } from '../server/http/scheduled-work.js';
 import { installScheduledTools } from '../server/tools/scheduled-tools.js';
 function fixture(t: any) {
@@ -537,6 +541,96 @@ test('authorized same-chat interval retries its own unfinished plan once, includ
   f.scheduler.tick(120001);
   assert.equal(f.calls.length, 2);
   assert.equal(f.store.get<any>('scheduled-work', 's').status, 'needs_attention');
+});
+
+test('linked snapshots prioritize independent work and retain bounded verification gaps', (t) => {
+  const f = fixture(t);
+  const schedule = f.save({ planSourceRunId: 'root' });
+  f.store.put('run', { id: 'root', conversationId: 'c', status: 'interrupted' });
+  const board = f.store.put('task-board', {
+    id: 'root',
+    revision: 8,
+    tasks: [
+      { id: 'blocked', status: 'blocked' },
+      { id: 'dependent', status: 'running', dependsOn: ['ready-later'] },
+      { id: 'delegated', status: 'running', owner: 'peer', note: 'other owner' },
+      { id: 'ready-later', status: 'done', dependsOn: ['missing-check'] },
+      { id: 'missing-check', status: 'done', verification: { status: 'stale' } },
+      { id: 'needs-proof', status: 'done', artifacts: ['proof.txt'] },
+      { id: 'independent', status: 'done', requireIndependent: true },
+      { id: 'semantic', status: 'done', requireSemantic: true },
+      { id: 'already', status: 'done' },
+      {
+        id: 'work',
+        title: 'Current work',
+        status: 'running',
+        owner: 'root',
+        dependsOn: ['already'],
+        note: 'checkpoint' + 'x'.repeat(2000),
+        acceptance: 'Check samples' + 'x'.repeat(1800),
+        artifacts: ['sample.txt', 'a'.repeat(2000), 'extra.txt'],
+      },
+    ],
+  });
+  const snapshot = () => {
+    const value = scheduledPlanContext(f.store, schedule, 'c');
+    assert.match(value, /not a completion receipt or permission grant/);
+    assert.match(value, /Do not replay/);
+    assert.doesNotMatch(value, /other owner|extra\.txt/);
+    assert(value.length < 3200);
+    return JSON.parse(value.slice(value.indexOf('{'), value.lastIndexOf('}') + 1));
+  };
+  const s = snapshot();
+  assert.equal(s.revision, 8);
+  assert.equal(s.reportedDone, 6);
+  assert.equal(s.next.id, 'work');
+  assert.match(s.next.note, /^checkpoint/);
+  assert.match(s.next.acceptance, /^Check samples/);
+  assert.equal(s.next.artifacts[0], 'sample.txt');
+  assert.deepEqual(s.next.dependsOn, ['already']);
+  assert.deepEqual(s.waiting[1].blockedBy, ['ready-later']);
+  assert.equal(s.otherReady.length, 3);
+  assert.deepEqual(f.store.get('task-board', 'root'), board);
+  f.store.put('task-board', { ...board, tasks: board.tasks.slice(0, -1) });
+  const recheck = snapshot();
+  assert.equal(recheck.next.id, 'missing-check');
+  assert.equal(recheck.next.gap, 'stale');
+  assert.deepEqual(
+    recheck.otherReady.map((r: any) => r.gap),
+    ['artifact-check', 'independent-required', 'semantic-required'],
+  );
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(f.store.get('scheduled-work', 's'), schedule);
+});
+
+test('linked snapshots do not recommend blocked, missing-dependency or peer work and stay scoped', (t) => {
+  const f = fixture(t);
+  const schedule = f.save({ planSourceRunId: 'root' });
+  const source = f.store.put('run', { id: 'root', conversationId: 'c', status: 'interrupted' });
+  const board = f.store.put('task-board', {
+    id: 'root',
+    revision: 1,
+    tasks: [
+      { id: 'a', status: 'blocked', note: 'needs review' },
+      { id: 'b', status: 'pending', dependsOn: ['missing'] },
+      { id: 'c', status: 'running', owner: 'peer' },
+    ],
+  });
+  const snapshot = scheduledPlanContext(f.store, schedule, 'c');
+  assert.match(snapshot, /"next":null/);
+  assert.match(snapshot, /needs review/);
+  assert.match(snapshot, /"blockedBy":\["missing"\]/);
+  f.store.put('task-board', {
+    ...board,
+    tasks: [...board.tasks, { id: 'free', status: 'pending' }],
+  });
+  assert.match(scheduledPlanContext(f.store, schedule, 'c'), /"next":\{"id":"free"/);
+  assert.equal(scheduledPlanContext(f.store, schedule, 'other'), '');
+  assert.equal(scheduledPlanContext(f.store, { ...schedule, destination: 'new-chat' }, 'c'), '');
+  f.store.put('run', { ...source, parentRunId: 'peer' });
+  assert.equal(scheduledPlanContext(f.store, schedule, 'c'), '');
+  f.store.put('run', { ...source, conversationId: 'other' });
+  assert.equal(scheduledPlanContext(f.store, schedule, 'c'), '');
 });
 
 test('one-shot dependencies gate model use across restart and reject other chats', (t) => {

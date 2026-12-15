@@ -3,7 +3,7 @@ import { TeamCollaboration } from './team-collaboration.js';
 import { acceptanceStatus } from './task-acceptance.js';
 import type { Run } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
-import { TaskBoard } from './task-board.js';
+import { TaskBoard, type Board, type BoardTask } from './task-board.js';
 import { TaskChallenges } from './task-challenges.js';
 import { MemoryChecks } from './memory-checks.js';
 import { Teams } from './team-space.js';
@@ -14,6 +14,64 @@ export interface EvidenceItem {
   blocking: boolean;
   next: string;
 }
+// Keep plan recovery, scheduled handoffs and the delivery gate in agreement.
+export function taskGap(store: Store, boardId: string, task: BoardTask) {
+  if (task.status !== 'done') return 'unfinished';
+  if (task.verification?.status === 'stale') return 'stale';
+  if (
+    task.requireIndependent &&
+    (task.verification?.status !== 'checked' || task.verification.independent !== true)
+  )
+    return 'independent-required';
+  if (task.artifacts?.length && task.verification?.status !== 'checked') return 'artifact-check';
+  const assessment = acceptanceStatus(store, boardId, task).semanticAssessment;
+  if (assessment === 'rejected') return 'semantic-rejected';
+  if (task.requireSemantic && assessment !== 'accepted') return 'semantic-required';
+  return undefined;
+}
+
+// The same dependency frontier drives live replanning and an authorized later wake.
+export function planFrontier(store: Store, board: Board, ownerId: string) {
+  const rows = board.tasks.map((t) => ({
+    task: t,
+    gap: taskGap(store, board.id, t),
+    dependencies: t.dependsOn ?? [],
+  }));
+  // A downstream "done" cannot hide stale evidence upstream. Source order
+  // need not be topological. Missing or cyclic dependencies stay unresolved.
+  const satisfied = new Set<string>();
+  let previous: number;
+  do {
+    previous = satisfied.size;
+    for (const { task, gap, dependencies } of rows)
+      if (!gap && dependencies.every((id) => satisfied.has(id))) satisfied.add(task.id);
+  } while (satisfied.size > previous);
+  const open = rows.filter(
+    ({ task, gap }) => gap && (task.owner ? task.owner === ownerId : board.id === ownerId),
+  );
+  const ready = open.filter(
+    ({ task, dependencies }) =>
+      task.status !== 'blocked' && dependencies.every((id) => satisfied.has(id)),
+  );
+  return { open, ready, satisfied };
+}
+
+// Project the latest receipts in SQLite before bringing data into the model loop.
+// Long conversations may contain thousands of full outputs from unrelated runs.
+export function recentTaskResults(store: Store, run: Run) {
+  return store.db
+    .prepare(
+      `SELECT id, json_extract(data,'$.name') AS tool,
+              substr(json_extract(data,'$.output'),1,400) AS output,
+              json_extract(data,'$.outcome.status') AS status,
+              json_extract(data,'$.outcome.code') AS code
+         FROM events WHERE run_id=? AND conversation_id=? AND type='tool.completed'
+         ORDER BY id DESC LIMIT 20`,
+    )
+    .all(run.id, run.conversationId)
+    .reverse();
+}
+
 /** One read-only projection over existing authorities, not another writable ledger. */
 export function deliveryEvidence(
   store: Store,
@@ -23,17 +81,7 @@ export function deliveryEvidence(
   const board = new TaskBoard(store).get(run),
     team = new Teams(store).get(run);
   const tasks = board.tasks.filter((t) => (run.id === board.id && !team) || t.owner === run.id);
-  const unfinished = tasks.filter(
-    (t) =>
-      t.status !== 'done' ||
-      acceptanceStatus(store, board.id, t).semanticAssessment === 'rejected' ||
-      (t.requireSemantic === true &&
-        acceptanceStatus(store, board.id, t).semanticAssessment !== 'accepted') ||
-      (t.requireIndependent === true &&
-        (t.verification?.status !== 'checked' || t.verification.independent !== true)) ||
-      t.verification?.status === 'stale' ||
-      (!!t.artifacts?.length && t.verification?.status !== 'checked'),
-  );
+  const unfinished = tasks.filter((t) => taskGap(store, board.id, t));
   const challenges = new TaskChallenges(store)
     .list(run)
     .filter(
