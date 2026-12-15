@@ -1,7 +1,70 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, openSync, closeSync, fstatSync, readSync } from 'node:fs';
+import { appendFileSync, mkdirSync, openSync, closeSync, fstatSync, readSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const logName = 'desktop-server-errors.log';
+const fileLabel = (name) =>
+  /^(?:(?:build|node_modules)\/(?:[\w@+-][\w@+.-]*\/)*[\w@+-][\w@+.-]*|(?:install-files\.json|verify-install\.mjs))$/.test(
+    name,
+  )
+    ? '（' + name.slice(0, 200) + '）'
+    : '';
+
+function fileFailure(code, file) {
+  if (code === 'EPERM' || code === 'EACCES')
+    return Object.assign(
+      new Error(
+        '系统拒绝读取 Amadeus 安装文件' +
+          file +
+          '，错误码 ' +
+          code +
+          '。请检查安装目录的读取权限和安全软件的保护历史。请保留个人数据，无需单独安装 Node.js。',
+      ),
+      { code: 'DESKTOP_MODULE_DENIED' },
+    );
+  if (code === 'EBUSY')
+    return Object.assign(
+      new Error('Amadeus 安装文件' + file + '正被占用（EBUSY）。请等待文件释放后再打开应用。'),
+      { code: 'DESKTOP_MODULE_BUSY' },
+    );
+  const missing = ['ENOENT', 'MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND'].includes(code);
+  return Object.assign(
+    new Error(
+      (missing ? 'Amadeus 后台缺少必要文件' : 'Amadeus 安装文件校验失败') +
+        file +
+        '。请检查安全软件的保护历史，使用可信的完整安装包重新安装并等待安装完成。请保留个人数据目录，无需单独安装 Node.js。',
+    ),
+    { code: missing ? 'DESKTOP_MODULE_MISSING' : 'DESKTOP_INSTALL_INVALID' },
+  );
+}
+
+// The installer ships this verifier separately from the application's dependency
+// graph. Retry only its reads, never a service that may already have begun work.
+export async function verifyPackagedStartup(resources, directory) {
+  let loading = true;
+  try {
+    const verifier = await import(pathToFileURL(join(resources, 'verify-install.mjs')).href);
+    loading = false;
+    await verifier.verifyStartup(resources);
+  } catch (error) {
+    const name = loading ? 'verify-install.mjs' : String(error?.path ?? '').replace(/^app\//, '');
+    const failure = fileFailure(error?.code, fileLabel(name));
+    try {
+      const logs = join(directory, 'logs');
+      mkdirSync(logs, { recursive: true });
+      appendFileSync(
+        join(logs, logName),
+        new Date().toISOString() + ' ' + failure.code + ' ' + failure.message + '\n',
+      );
+      failure.hasDesktopLog = true;
+    } catch {
+      // Keep the original diagnosis when the log directory is also unavailable.
+    }
+    throw failure;
+  }
+}
 
 // Look only at stderr appended by this launch. Never copy a stack, an absolute
 // installation path or unrelated log text into the startup dialog.
@@ -16,23 +79,20 @@ function startupFailure(log, offset, root) {
     } finally {
       closeSync(fd);
     }
+    // A file can become unavailable between the preflight and Node's import.
+    // Never attribute an error in a user's own files to the installation.
+    const open = /^Error: (EPERM|EACCES|EBUSY|ENOENT): [^\r\n]*, open '(.+)'$/m.exec(output);
+    if (open && isAbsolute(open[2]) && output.includes("code: '" + open[1] + "'")) {
+      const file = fileLabel(relative(root, open[2]).split(sep).join('/'));
+      if (file) return fileFailure(open[1], file);
+    }
     const match =
       /^Error(?: \[ERR_MODULE_NOT_FOUND\])?: Cannot find (?:module|package) '(.+)'(?: imported from .*)?$/m.exec(
         output,
       );
     if (match && /code: '(?:ERR_)?MODULE_NOT_FOUND'/.test(output)) {
       const name = isAbsolute(match[1]) ? relative(root, match[1]).split(sep).join('/') : '';
-      const file = /^(?:build|node_modules)\/(?:[\w@+-][\w@+.-]*\/)*[\w@+-][\w@+.-]*$/.test(name)
-        ? '（' + name.slice(0, 200) + '）'
-        : '';
-      return Object.assign(
-        new Error(
-          'Amadeus 后台缺少必要模块' +
-            file +
-            '。请退出应用，使用完整安装包重新安装并等待安装完成。请保留个人数据目录，无需单独安装 Node.js。',
-        ),
-        { code: 'DESKTOP_MODULE_MISSING' },
-      );
+      return fileFailure('MODULE_NOT_FOUND', fileLabel(name));
     }
   } catch {
     // An unavailable or rotated log cannot diagnose this exit.
@@ -89,7 +149,7 @@ export class DesktopBackend extends EventEmitter {
     const logs = join(this.directory, 'logs');
     mkdirSync(logs, { recursive: true });
     const out = openSync(join(logs, 'desktop-server.log'), 'a');
-    const errorLog = join(logs, 'desktop-server-errors.log');
+    const errorLog = join(logs, logName);
     const err = openSync(errorLog, 'a');
     const env = { ...process.env, AGENTDEMO_DATA_DIR: this.directory, PORT: '0' };
     delete env.ELECTRON_RUN_AS_NODE;
@@ -135,7 +195,10 @@ export class DesktopBackend extends EventEmitter {
       };
       const failed = () =>
         finish(new Error('Could not start the Node service. Check the desktop logs.'));
-      const exited = () => finish(startupFailure(errorLog, errorOffset, this.root));
+      const exited = () =>
+        finish(
+          Object.assign(startupFailure(errorLog, errorOffset, this.root), { hasDesktopLog: true }),
+        );
       const ready = (message) => {
         if (message?.type !== 'amadeus:ready') return;
         try {

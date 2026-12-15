@@ -1,6 +1,6 @@
 .deferred-followup {
   margin-block: 1rem;
-  padding: clamp(12px, 2vw, 20px);
+  padding: 4px clamp(12px, 2vw, 20px);
   min-width: 0;
   background: var(--surface);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
@@ -10,37 +10,60 @@
   overflow-wrap: anywhere;
   container-type: inline-size;
 }
-.deferred-followup,
-.deferred-followup fieldset {
+.deferred-followup summary {
+  min-height: 44px;
   scroll-margin-block: 4rem;
 }
-.deferred-followup:focus,
-.deferred-followup fieldset:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
+.deferred-followup form {
+  padding-bottom: 12px;
 }
-.df-heading,
 .df-footer,
 .df-actions,
 .df-options,
+.df-item > summary small,
 .deferred-followup summary {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
-.df-heading h3 {
+.df-heading strong {
   margin: 0 auto 0 0;
+  font-size: 1.05rem;
 }
-.df-heading svg,
-.df-heading span,
-.deferred-followup summary {
+.deferred-followup summary > svg,
+.df-heading span {
   color: var(--accent);
+}
+.df-heading span {
+  font-size: 0.9rem;
+}
+.df-item {
+  border-top: 1px solid var(--border);
+}
+.df-item > summary {
+  padding: 8px 0;
+}
+.df-title {
+  flex: 1 1 14rem;
+  min-width: 0;
+  font-weight: 600;
+}
+.df-item:not([open]) .df-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.df-item > summary small {
+  color: var(--muted);
+  margin-left: auto;
+}
+.df-ready {
+  color: var(--green);
 }
 .deferred-followup p,
 .deferred-followup ul,
-.df-scope,
-.deferred-followup summary {
+.df-scope {
   font-size: 0.9375rem;
   color: var(--muted);
   margin: 6px 0;
@@ -50,25 +73,16 @@
 }
 .deferred-followup fieldset {
   min-width: 0;
-  margin: 1.25rem 0;
+  margin: 0 0 1rem;
   border: 0;
   padding: 0;
 }
-.deferred-followup fieldset + fieldset {
-  margin-top: 0;
-}
-.deferred-followup legend {
-  border-top: 1px solid var(--border);
-  width: 100%;
-  padding: 14px 0 0;
-  font-weight: 600;
-}
-.deferred-followup summary {
+.df-command > summary {
   flex-wrap: nowrap;
   color: var(--accent);
-  min-height: 36px;
 }
-.deferred-followup details[open] svg {
+.deferred-followup[open] > summary > svg:first-child,
+.deferred-followup details[open] > summary > svg:first-child {
   transform: rotate(90deg);
 }
 .deferred-followup summary code {
@@ -143,6 +157,13 @@
   color: white !important;
 }
 @container (max-width: 390px) {
+  .df-item > summary small {
+    width: 100%;
+    padding-inline-start: 24px;
+  }
+  .df-title {
+    flex-basis: 0;
+  }
   .df-actions label,
   .df-footer button {
     width: 100%;

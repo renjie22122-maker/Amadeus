@@ -1,6 +1,6 @@
 import { canRememberApproval } from '../../shared/approval-grants.js';
 import { ApprovalGrants } from './approval-grants.js';
-import { followupScope, operationIdentity } from './deferred-followup.js';
+import { followupDecision } from './deferred-followup.js';
 import { reviewHash } from './review-cache.js';
 import { commandScopeSignals } from './process-review.js';
 import { approvalRisk } from '../../shared/approval-risk.js';
@@ -68,16 +68,16 @@ export class Inputs {
     options: { id?: string; background?: boolean } = {},
   ): Promise<string> {
     if (signal.aborted) throw abortError();
-    const followup = followupScope(this.store, run);
-    if (followup?.skipped.includes(operationIdentity(kind, payload)))
+    const followup = followupDecision(this.store, run, kind, payload);
+    if (followup === 'skip')
       throw new NotStartedError(
         'APPROVAL_DENIED',
         'The user skipped this step. Do not retry or rephrase it. Continue independent work.',
       );
-    // The local user explicitly asked for an interactive review for this run.
-    // Every approval still needs a live waiter bound to a new request.
-    if (followup?.manual && kind === 'approval')
-      payload = { ...payload, forceManual: true, followupReview: true };
+    // Only a selected operation needs a new live waiter. Other approvals,
+    // questions and independent jobs retain their usual conversation policy.
+    const manual = followup === 'review';
+    if (manual) payload = { ...payload, forceManual: true, followupReview: true };
     // Process identities expire even if the same command and PID are used again.
     if (
       kind === 'approval' &&
@@ -98,16 +98,14 @@ export class Inputs {
     };
     const conversation = this.store.maybe<Conversation>('conversation', run.conversationId);
     const continuous =
-      !followup?.manual &&
-      conversation?.permission === 'auto' &&
-      conversation.continuousReview === true;
+      !manual && conversation?.permission === 'auto' && conversation.continuousReview === true;
     const key = continuous ? deferredKey(kind, payload) : undefined;
     if (key && this.store.eventsForRun(run.id, ['input.deferred']).some((e) => e.data.key === key))
       this.defer(item, key);
     if (kind === 'approval' && canRememberApproval(payload))
       item.payload.repeatableBinding = this.grants.binding(run.conversationId);
     const grant =
-      kind === 'approval' && !followup?.manual && !run.recoveryOnly && !signal.aborted
+      kind === 'approval' && !manual && !run.recoveryOnly && !signal.aborted
         ? this.grants.consume(run.conversationId, payload)
         : undefined;
     if (grant) {

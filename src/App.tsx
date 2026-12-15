@@ -35,7 +35,7 @@ import { MediaGallery } from './components/MediaGallery';
 import { TeamManagement } from './components/TeamManagement';
 import { TeamChat } from './components/TeamChat';
 import { ConversationStatus } from './components/ConversationStatus';
-import { DeferredFollowup } from './components/DeferredFollowup';
+import { DeferredFollowup, focusDeferredFollowup } from './components/DeferredFollowup';
 import { DisplaySettings } from './components/DisplaySettings';
 import { Attention } from './components/Attention';
 import { Elapsed } from './components/Elapsed';
@@ -88,6 +88,7 @@ export function App() {
   } = useNavigation();
   const detail = snapshot?.conversation.id === selected ? snapshot : null;
   const waitingJobs = detail?.unknownEffects.filter((effect) => effect.waitingFor).length ?? 0;
+  const pendingChecks = (detail?.unknownEffects.length ?? 0) - waitingJobs;
   const [language, setLanguage] = useState<Language>(
       () => (localStorage.getItem('agentdemo.language') as Language) || 'en',
     ),
@@ -268,13 +269,8 @@ export function App() {
         )
       : [];
   const openFollowup = (inputId?: string) => {
-    const node = document.getElementById(
-      inputId ? 'deferred-followup-' + inputId : 'deferred-followup',
-    );
-    if (!node) return;
     stick.current = false;
-    node.focus({ preventScroll: true });
-    node.scrollIntoView({ block: 'center' });
+    focusDeferredFollowup(inputId);
   };
   const descendants = useMemo(
     () => (run && state ? runDescendants(state.runs, run.id) : []),
@@ -1127,7 +1123,7 @@ export function App() {
                     )}
                     {heldInputs.length > 0 && run && selected && (
                       <DeferredFollowup
-                        key={run.id}
+                        key={'deferred:' + run.id}
                         inputs={heldInputs}
                         zh={language === 'zh'}
                         onSubmit={async (decisions) => {
@@ -1145,19 +1141,6 @@ export function App() {
                           await Promise.all([load(selected, true), refresh()]).catch((e) =>
                             notify(e.message),
                           );
-                        }}
-                      />
-                    )}
-                    {conversation && !conversation.parentId && !conversation.isolationId && (
-                      <ConversationSchedules
-                        key={conversation.id}
-                        conversationId={conversation.id}
-                        state={state}
-                        zh={language === 'zh'}
-                        notify={notify}
-                        openConversation={(id: string) => {
-                          if (!navigate('chat', id)) return;
-                          void refresh();
                         }}
                       />
                     )}
@@ -1343,15 +1326,20 @@ export function App() {
                       </details>
                     )}
                     {!!detail?.unknownEffects.length && (
-                      <details className="notice recovery-card" key={selected}>
+                      <details className="notice recovery-card" key={'recovery:' + selected}>
                         <summary>
-                          {language === 'zh'
-                            ? `结果待核对的操作 · ${detail.unknownEffects.length - waitingJobs}`
-                            : `Operations awaiting verification · ${detail.unknownEffects.length - waitingJobs}`}
-                          {!!waitingJobs &&
-                            (language === 'zh'
-                              ? ` · 后台执行中 ${waitingJobs}`
-                              : ` · Running ${waitingJobs}`)}
+                          {[
+                            pendingChecks > 0 &&
+                              (language === 'zh'
+                                ? `结果待核对的操作 · ${pendingChecks}`
+                                : `Operations awaiting verification · ${pendingChecks}`),
+                            waitingJobs > 0 &&
+                              (language === 'zh'
+                                ? `后台执行中 ${waitingJobs}`
+                                : `Running ${waitingJobs}`),
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
                         </summary>
                         <p>
                           {language === 'zh'
@@ -1497,10 +1485,23 @@ export function App() {
                     )}
                     {run && selected && (
                       <RunReceipt
-                        key={run.id}
+                        key={'receipt:' + run.id}
                         runId={run.id}
                         conversationId={selected}
                         zh={language === 'zh'}
+                      />
+                    )}
+                    {conversation && !conversation.parentId && !conversation.isolationId && (
+                      <ConversationSchedules
+                        key={'schedules:' + conversation.id}
+                        conversationId={conversation.id}
+                        state={state}
+                        zh={language === 'zh'}
+                        notify={notify}
+                        openConversation={(id: string) => {
+                          if (!navigate('chat', id)) return;
+                          void refresh();
+                        }}
                       />
                     )}
                     <div ref={bottom} />

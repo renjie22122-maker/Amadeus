@@ -13,7 +13,7 @@ import {
 import { spawn } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { DesktopBackend, AttachedDesktopBackend } from './backend.mjs';
+import { DesktopBackend, AttachedDesktopBackend, verifyPackagedStartup } from './backend.mjs';
 import { desktopMenus } from './menus.mjs';
 
 app.setName('Amadeus');
@@ -453,6 +453,10 @@ else {
       await window.webContents.executeJavaScript(
         "window.setBootStage(2, 'Starting your local service…', '正在启动本地后台服务…')",
       );
+      if (app.isPackaged && backend instanceof DesktopBackend) {
+        await verifyPackagedStartup(process.resourcesPath, directory);
+        if (quitPending || quitting || window.isDestroyed()) return;
+      }
       const url = await backend.start();
       await window.webContents.executeJavaScript(
         "window.setBootStage(3, 'Loading conversations and tools…', '正在加载会话与工具…')",
@@ -465,7 +469,19 @@ else {
         toggleDot();
       show();
     } catch (error) {
-      dialog.showErrorBox('Amadeus 启动失败', error.message);
+      const title = 'Amadeus 启动失败';
+      if (error.hasDesktopLog && backend instanceof DesktopBackend) {
+        const answer = await dialog.showMessageBox({
+          type: 'error',
+          title,
+          message: error.message,
+          buttons: ['退出', '定位错误日志并退出'],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        if (answer.response === 1)
+          shell.showItemInFolder(join(backend.directory, 'logs', 'desktop-server-errors.log'));
+      } else dialog.showErrorBox(title, error.message);
       app.quit();
     }
   });

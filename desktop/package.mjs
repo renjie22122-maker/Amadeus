@@ -1,24 +1,37 @@
 import { build, Platform, Arch } from 'electron-builder';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import sharp from 'sharp';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { prepareInstallation } from './install-manifest.mjs';
+import { bundleServer } from './bundle-server.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 if (process.platform !== 'win32' || process.arch !== 'x64')
   throw new Error('Build the Windows x64 installer on Windows x64 with Node 24+.');
 if (Number(process.versions.node.split('.')[0]) < 24) throw new Error('Node 24+ is required.');
-const runtime = join(root, '.desktop-runtime');
+// A staged build can package a new release while the shared server keeps
+// using its original build/ and dist/ directories.
+const stage = process.argv[2] === '--stage' ? process.argv[3] : '';
+if (
+  process.argv.length > 2 &&
+  (process.argv.length !== 4 || !/^\.tmp-amadeus-[a-zA-Z0-9]{6}$/.test(stage))
+)
+  throw Error('Invalid desktop staging directory');
+const output = join(root, stage);
+if (stage && (!lstatSync(output).isDirectory() || lstatSync(output).isSymbolicLink()))
+  throw Error('Expected a local staging directory');
+const runtime = join(output, '.desktop-runtime');
+const dist = join(output, 'dist');
 await mkdir(runtime, { recursive: true });
 // Preserve the standalone Node ABI used to install native backend dependencies.
 await copyFile(process.execPath, join(runtime, 'node.exe'));
 const notice = join(runtime, 'NODE-LICENSE.txt');
 const local = ['LICENSE', 'LICENSE.txt', 'LICENSE.md']
   .map((name) => join(dirname(process.execPath), name))
-  .concat(join(runtime, 'node-' + process.version + '-LICENSE'))
+  .concat(join(root, '.desktop-runtime', 'node-' + process.version + '-LICENSE'))
   .find((path) => existsSync(path));
 if (local) await copyFile(local, notice);
 else {
@@ -56,6 +69,8 @@ ico.writeUInt32LE(png.length, 14);
 ico.writeUInt32LE(22, 18);
 await writeFile(join(runtime, 'icon.ico'), Buffer.concat([ico, png]));
 const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+const serverBuild = await mkdtemp(join(runtime, 'server-'));
+await bundleServer(join(output, 'build'), serverBuild);
 await build({
   targets: Platform.WINDOWS.createTarget(['nsis'], Arch.x64),
   publish: 'never',
@@ -64,14 +79,13 @@ await build({
     productName: 'Amadeus',
     electronVersion: manifest.devDependencies.electron,
     electronDist: dirname(createRequire(import.meta.url)('electron')),
-    directories: { output: 'release', buildResources: '.desktop-runtime' },
+    directories: { output: join(output, 'release'), buildResources: runtime },
     extraMetadata: { main: 'desktop/main.mjs', author: 'Amadeus contributors' },
     asar: false,
-    afterPack: async ({ appOutDir }) => prepareInstallation(root, join(appOutDir, 'resources')),
+    afterPack: async ({ appOutDir }) =>
+      prepareInstallation(root, join(appOutDir, 'resources'), serverBuild, dist),
     npmRebuild: false,
     files: [
-      'build/**/*',
-      'dist/**/*',
       'desktop/main.mjs',
       'desktop/menus.mjs',
       'desktop/backend.mjs',
@@ -87,15 +101,17 @@ await build({
       '!node_modules/onnxruntime-node/bin/napi-v3/win32/arm64/**/*',
     ],
     extraResources: [
+      { from: serverBuild, to: 'app/build' },
+      { from: dist, to: 'app/dist' },
       {
-        from: '.desktop-runtime',
+        from: runtime,
         to: 'runtime',
         filter: ['node.exe', 'NODE-LICENSE.txt', 'version.json'],
       },
     ],
     win: {
       target: 'nsis',
-      icon: '.desktop-runtime/icon.ico',
+      icon: join(runtime, 'icon.ico'),
       artifactName: 'Amadeus-Setup-${version}-${arch}.${ext}',
     },
     nsis: {

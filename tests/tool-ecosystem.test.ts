@@ -11,6 +11,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { tools, ToolRegistry } from '../server/tools/registry.js';
 import { ToolExecutor } from '../server/core/tool-executor.js';
+import { Inputs } from '../server/services/approvals.js';
+import { restrictionKeys } from '../server/services/deferred-followup.js';
 import { Store } from '../server/storage/store.js';
 import { Configuration, profileSchema } from '../server/services/settings.js';
 import { FileScope } from '../server/services/paths.js';
@@ -37,6 +39,37 @@ function fixture(t: any) {
   };
   return { dir, store, config, conversation, run, ctx, registry: tools() };
 }
+test('changing trust cannot bypass skipped continuation targets or block unrelated files', async (t) => {
+  const f = fixture(t);
+  f.conversation.permission = 'trusted';
+  f.store.put('conversation', f.conversation);
+  f.ctx.inputs = new Inputs(f.store);
+  const command = 'echo check';
+  f.store.put('deferred-followup', {
+    id: f.run.id,
+    sourceRunId: 'prior',
+    conversationId: f.conversation.id,
+    review: [],
+    skipped: [
+      ...restrictionKeys('approval', { action: 'file-write', path: '@0/reserved.txt' }),
+      ...restrictionKeys('approval', {
+        command,
+        backend: f.config.get().commandBackend,
+        cwd: f.dir,
+      }),
+    ],
+  });
+  await assert.rejects(
+    f.registry.invoke('write_file', { path: 'reserved.txt', content: 'test' }, f.ctx),
+    { code: 'APPROVAL_DENIED' },
+  );
+  await assert.rejects(f.registry.invoke('run_command', { command, reason: 'test' }, f.ctx), {
+    code: 'APPROVAL_DENIED',
+  });
+  await f.registry.invoke('write_file', { path: 'independent.txt', content: 'ok' }, f.ctx);
+  assert.equal(await f.ctx.files.read('independent.txt'), 'ok');
+  assert.equal(f.store.pendingInputs().length, 0);
+});
 test('discovery loads matching schemas per run, is paginated and never grants readonly capabilities', async (t) => {
   const f = fixture(t);
   const initial = f.registry.modelSpecs(f.ctx);

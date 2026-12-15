@@ -125,7 +125,13 @@ export function useLiveEvents({
                 setStreams(copy);
               }
             }
+            // The card reads waitingFor from the conversation snapshot. Refresh
+            // when jobs settle, without fetching on every running heartbeat.
+            const jobSettled =
+              (e.type === 'command.background' || e.type === 'mcp.background') &&
+              ['completed', 'failed', 'denied', 'cancelled', 'unknown'].includes(e.data.status);
             if (
+              jobSettled ||
               [
                 'input.requested',
                 'input.answered',

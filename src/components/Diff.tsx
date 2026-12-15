@@ -119,8 +119,17 @@ export function DiffGroup({ events, zh }: { events: any[]; zh: boolean }) {
     >
       <summary>
         <span>
-          {zh ? '文件改动' : 'File changes'} · {files.size} {zh ? '个文件' : 'files'} ·{' '}
-          {changes.length} {zh ? '次修改' : 'changes'}
+          {changes.length ? (
+            <>
+              {zh ? '文件改动' : 'File changes'} · {files.size} {zh ? '个文件' : 'files'} ·{' '}
+              {changes.length} {zh ? '次修改' : 'changes'}
+              {notes.length > 0 && (zh ? ' · 仅部分文件' : ' · Partial coverage')}
+            </>
+          ) : zh ? (
+            '文件改动检查范围有限'
+          ) : (
+            'File change coverage is limited'
+          )}
         </span>
         <small>{zh ? '展开 / 收起' : 'Expand / collapse'}</small>
       </summary>

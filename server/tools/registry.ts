@@ -13,6 +13,7 @@ import {
 } from '../services/conversation-history.js';
 import { conversationMemoryScope } from '../../shared/memory-scope.js';
 import { prepareFileReview, reviewableFileMutation } from '../services/file-review.js';
+import { followupDecision } from '../services/deferred-followup.js';
 import { prepareCommandReview } from '../services/command-review-binding.js';
 import { restrictedChat } from '../services/chat-access.js';
 import { installChatTools } from './chat-tools.js';
@@ -248,9 +249,16 @@ export class ToolRegistry {
     let checkInstructions: (() => void) | undefined;
     if (
       def.effect === 'write' &&
-      (ctx.config.get().approveFileWrites ||
-        (ctx.conversation.permission === 'auto' && reviewableFileMutation(name))) &&
-      ctx.conversation.permission !== 'trusted'
+      ((ctx.conversation.permission !== 'trusted' &&
+        (ctx.config.get().approveFileWrites ||
+          (ctx.conversation.permission === 'auto' && reviewableFileMutation(name)))) ||
+        (reviewableFileMutation(name) &&
+          followupDecision(ctx.store, ctx.run, 'approval', {
+            action: 'file-write',
+            tool: name,
+            path: parsed.path,
+            files: parsed.files,
+          })))
     ) {
       reviewedFiles = await prepareFileReview(ctx.files, name, parsed);
       await ctx.inputs.request(
@@ -642,14 +650,16 @@ export function tools() {
           'Required isolated backend is not selected; no host fallback.',
         );
       const approvedEnvironment = executionSignature(c);
+      const request = {
+        command: a.command,
+        cwd: c.files.roots[a.folder],
+        backend,
+      };
       const requiresApproval =
-        c.conversation.permission !== 'trusted' || (backend === 'approval-host' && c.run.depth > 0);
+        c.conversation.permission !== 'trusted' ||
+        (backend === 'approval-host' && c.run.depth > 0) ||
+        followupDecision(c.store, c.run, 'approval', request);
       if (requiresApproval) {
-        const request = {
-          command: a.command,
-          cwd: c.files.roots[a.folder],
-          backend,
-        };
         const sources = await prepareCommandReview(c.files, request);
         const processScope = commandScopeSignals(request.command);
         const ownedProcess =

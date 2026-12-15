@@ -81,6 +81,19 @@
 .conversation-schedules {
   margin: 18px 0;
 }
+.conversation-schedules.compact {
+  margin: 6px 0;
+}
+.conversation-schedules.compact .chat-schedule-heading {
+  margin: 0;
+}
+.conversation-schedules.compact .chat-schedule-manage {
+  color: var(--muted);
+}
+.conversation-schedules.compact .chat-schedule-manage:is(:hover, :focus-visible) {
+  color: inherit;
+  text-decoration: underline;
+}
 .chat-schedule-heading,
 .chat-schedule-heading > span {
   display: flex;

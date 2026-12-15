@@ -2,22 +2,33 @@ import { copyFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { digest, verifyInstallation } from './verify-install.mjs';
 
-function* files(root, prefix) {
+function* files(root, prefix = '') {
   for (const item of readdirSync(join(root, prefix), { withFileTypes: true })) {
-    const name = prefix + '/' + item.name;
+    const name = prefix ? prefix + '/' + item.name : item.name;
     if (item.isDirectory()) yield* files(root, name);
     else if (item.isFile()) yield name;
     else throw Error('Unexpected link in package: ' + name);
   }
 }
 
-export function prepareInstallation(root, resources) {
+export function prepareInstallation(
+  root,
+  resources,
+  buildRoot = join(root, 'build'),
+  distRoot = join(root, 'dist'),
+) {
   const entries = new Map();
   // Anchor owned code to the build inputs, not just to what survived packaging.
-  for (const folder of ['build', 'dist']) {
-    for (const name of files(root, folder)) {
+  for (const [folder, base] of [
+    ['build', buildRoot],
+    ['dist', distRoot],
+  ]) {
+    for (const name of files(base)) {
       if (name.endsWith('.csproj') || name.endsWith('.map')) continue;
-      entries.set('app/' + name, /\.exe$/i.test(name) ? null : digest(join(root, name)));
+      entries.set(
+        'app/' + folder + '/' + name,
+        /\.exe$/i.test(name) ? null : digest(join(base, name)),
+      );
     }
   }
   for (const name of [

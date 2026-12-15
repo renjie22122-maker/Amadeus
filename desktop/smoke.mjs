@@ -142,13 +142,25 @@ try {
   delete env.AMADEUS_BACKEND_URL;
   delete env.AMADEUS_SHOW_DOT;
   if (packaged) delete env.AMADEUS_NODE_BINARY;
+  const launch = async () => {
+    desktop = await electron.launch({ executablePath, args, env, timeout: 90000 });
+    desktop.context().setDefaultTimeout(30000);
+    const main = await desktop.firstWindow({ timeout: 90000 });
+    await main.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 90000 });
+    await main.waitForLoadState('domcontentloaded');
+    await main.locator('.desktop-titlebar').waitFor();
+    const response = await fetch(new URL('/api/health', main.url()), {
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(response.status, 200);
+    const health = await response.json();
+    assert.equal(health.application, 'Amadeus');
+    assert.equal(health.ready, true);
+    return main;
+  };
   enter('launch');
-  desktop = await electron.launch({ executablePath, args, env, timeout: 90000 });
-  desktop.context().setDefaultTimeout(30000);
-  const page = await desktop.firstWindow({ timeout: 90000 });
-  await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 90000 });
-  await page.waitForLoadState('domcontentloaded');
-  await page.locator('.desktop-titlebar').waitFor();
+  const page = await launch();
   enter('clipboard and notification permissions');
   // Check the actual Electron session without replacing the user's clipboard.
   assert.deepEqual(
@@ -443,11 +455,23 @@ try {
   await desktop.close();
   desktop = undefined;
   await assert.rejects(fetch(url + '/api/health'));
+  // Start fresh Electron and Node processes with the same isolated profile.
+  // An OS-assigned port may be reused after the previous service shuts down.
+  enter('cold relaunch with saved conversation');
+  const reopened = await launch();
+  const reopenedUrl = new URL(reopened.url()).origin;
+  await reopened.keyboard.press('Control+k');
+  await reopened.locator('[data-conversation-id="chat"] .chat-select').click();
+  await reopened.locator('.code-bar button').waitFor();
+  assert.equal(submissions, 0);
+  await desktop.close();
+  desktop = undefined;
+  await assert.rejects(fetch(reopenedUrl + '/api/health'));
   const after = new Store(join(data, 'agent.sqlite'));
   assert.equal(after.get('mcp-job', 'job').status, 'completed');
   after.close();
   console.log(
-    'Desktop passed: isolated renderer, single instance, hide/reopen, durable task completion while hidden, graceful service exit.',
+    'Desktop passed: isolated renderer, single instance, background task completion, graceful exit, cold relaunch and persisted conversation.',
   );
 } finally {
   enter('cleanup');

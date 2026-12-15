@@ -46,7 +46,9 @@ function reviewUpdates(review: { messageUpdates?: number; refreshCount?: number 
 
 // Presentation only: never use these labels to authorize execution.
 export function approvalPresentation(payload: Record<string, any>, zh: boolean) {
-  const risk = approvalRisk(payload);
+  // A fresh manual decision is an approval requirement, not a risk assessment.
+  // Leave the enforcement payload intact and keep independent danger signals.
+  const risk = approvalRisk(payload.followupReview ? { ...payload, forceManual: false } : payload);
   const review = payload.autoReview;
   const a = review?.assessment;
   const pick = (cn: string, en: string) => (zh ? cn : en);
@@ -216,6 +218,13 @@ export function approvalPresentation(payload: Record<string, any>, zh: boolean) 
     detail = pick(
       '当前规则要求人工确认；这本身不是高风险判定。',
       'The current policy requires human confirmation; this alone is not a high-risk finding.',
+    );
+  } else if (payload.followupReview && risk.level !== 'high') {
+    if (level === 'low') level = 'unknown';
+    label = pick('需重新确认', 'Fresh review needed');
+    detail = pick(
+      '这次申请需要你重新确认。请核对当前操作和影响范围，之前的暂缓记录没有授权执行。',
+      'Review the current action and its scope. The deferred request did not grant permission.',
     );
   } else if (risk.level !== 'unknown') {
     label = pick(

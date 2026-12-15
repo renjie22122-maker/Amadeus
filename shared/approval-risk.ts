@@ -1,7 +1,7 @@
 import { literalBody, onlySearchTerms } from './search-arguments.js';
 
 const systemChange =
-  /\b(?:format(?!-(?:table|list|wide|custom|hex)\b)|diskpart|shutdown|reg\s+(?:add|delete)|remove-item|rm\s+-\S+|del(?=\s)|rmdir|git\s+push)\b/i;
+  /\b(?:format(?!-(?:table|list|wide|custom|hex)\b)|diskpart|shutdown|reg\s+(?:add|delete)|remove-item|rm\s+-\S+|del(?=\s)|rmdir|rmtree(?=\s*\()|git\s+push)\b/i;
 const external = /\b(install|download|curl|wget|pip|npm|npx)\b/i;
 function actionable(command: string, pattern: RegExp) {
   if (!pattern.test(command)) return false;

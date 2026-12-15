@@ -3736,6 +3736,10 @@ test('paged deferred cards start one scoped continuation with a fresh manual dec
         const user = req.messages.findLast((m) => m.role === 'user' && !m.contextKind)!;
         assert.ok(user.content.includes('PDF') && user.content.includes('Keep inside project'));
         assert.ok(!user.content.includes('untrusted-original'));
+        const scope = f.store.get<any>('deferred-followup', current.id);
+        assert.equal(scope.review.length, 1);
+        assert.equal(scope.skipped.length, 1);
+        assert.equal(scope.manual, undefined);
         await assert.rejects(
           f.runtime.inputs.request(
             current,
@@ -3812,6 +3816,7 @@ test('paged deferred cards start one scoped continuation with a fresh manual dec
     );
     const waiting = f.store.pendingInputs()[0];
     assert.equal(waiting.payload.forceManual, true);
+    assert.equal(waiting.payload.followupReview, true);
     assert.equal(waiting.payload.command, blocked.command);
     assert.ok(!items.some((i: any) => i.id === waiting.id));
     assert.throws(() => f.runtime.inputs.answer(items[0].id, 'old', true), { code: 'STALE_INPUT' });

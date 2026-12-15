@@ -25,7 +25,7 @@ if (-not (Test-Path -LiteralPath $setup -PathType Leaf) -or (Get-Item -LiteralPa
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('amadeus-test-' + [guid]::NewGuid().ToString('N'))
 $target = Join-Path $testRoot 'Windows QA\Amadeus'
 $remove = Join-Path $target 'Uninstall Amadeus.exe'
-$module = Join-Path $target 'resources\app\build\server\services\review-command.js'
+$module = Join-Path $target 'resources\app\build\server\main.js'
 $probe = Join-Path $target 'resources\verify-install.mjs'
 $node = Join-Path $target 'resources\runtime\node.exe'
 New-Item -ItemType Directory -Path $testRoot | Out-Null

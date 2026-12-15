@@ -21,6 +21,17 @@ test('completed assessment replaces initial unknown label without changing enfor
   assert.equal(view(payload, true).label, '低风险');
   assert.equal(view(payload, true).detail, assessment.reason);
 });
+test('a manual follow-up has its own label and cannot conceal recursive removal', () => {
+  const payload = { command: 'python inventory.py', forceManual: true, followupReview: true };
+  assert.equal(view(payload, true).level, 'unknown');
+  assert.equal(view(payload, true).label, '需重新确认');
+  assert.equal(view(payload, false).label, 'Fresh review needed');
+  assert.equal(approvalRisk(payload).automatic, false);
+  assert.equal(
+    view({ ...payload, command: 'python -c "shutil.rmtree(path)"' }, true).level,
+    'high',
+  );
+});
 test('review failures distinguish capacity, provider and response from action danger', () => {
   for (const code of [
     'REVIEW_TIMEOUT',

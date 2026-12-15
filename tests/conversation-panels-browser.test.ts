@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import { chromium, expect } from '@playwright/test';
+import { createApp } from '../server/http/app.js';
+
+test(
+  'live timeline changes keep one schedule panel, recovery card, follow-up and receipt',
+  {
+    skip: process.env.AMADEUS_TEST_WORKBENCH !== '1',
+    timeout: 60000,
+  },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'amadeus-panels-'));
+    const { app, store, config } = await createApp({
+      directory,
+      dist: resolve(process.env.AMADEUS_TEST_UI_DIST || 'dist'),
+    });
+    let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+    t.after(async () => {
+      await browser?.close();
+      await app.close();
+      await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+    });
+    const now = Date.now();
+    const chat = 'panels',
+      run = 'turn';
+    const common = {
+      createdAt: now,
+      updatedAt: now,
+      profileId: config.get().defaultProfileId,
+      reasoning: 'auto',
+    };
+    store.put('conversation', {
+      ...common,
+      id: chat,
+      title: 'Panel lifecycle',
+      permission: 'auto',
+      continuousReview: true,
+      projectId: null,
+      pinned: false,
+      archived: false,
+      parentId: null,
+      forkEvent: null,
+      skillIds: [],
+      knowledge: false,
+      memory: false,
+    });
+    store.put('run', {
+      ...common,
+      id: run,
+      conversationId: chat,
+      status: 'running',
+      depth: 0,
+      parentRunId: null,
+      error: null,
+      checkpoints: [],
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: 0,
+      modelCalls: 1,
+      estimatedUsd: 0,
+      maxSteps: 10,
+    });
+    store.event(chat, run, 'user.message', { text: 'Prepare a report' });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    browser = await chromium.launch({
+      channel: process.platform === 'win32' ? 'msedge' : undefined,
+      headless: true,
+    });
+    const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.addInitScript((id) => {
+      localStorage.setItem('agentdemo.language', 'zh');
+      localStorage.setItem('agentdemo.chat', id);
+    }, chat);
+    await page.goto('http://127.0.0.1:' + (app.server.address() as { port: number }).port);
+    const schedule = page.locator('.conversation-schedules');
+    const recovery = page.locator('.recovery-card');
+    const deferred = page.locator('.deferred-followup');
+    const receipt = page.locator('.run-receipt');
+    await expect(schedule).toHaveCount(1);
+    await schedule.locator('.chat-schedule-manage').click();
+    // Real SSE refreshes the selected conversation while the run is active.
+    // Only write synthetic receipts. No tool or model is invoked.
+    for (let i = 0; i < 3; i++) {
+      const effect = store.beginEffect(run, 'background_command', {});
+      const job = {
+        id: 'job-' + i,
+        runId: run,
+        conversationId: chat,
+        effectId: effect,
+        command: 'fixture',
+        status: 'running',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        stdout: '',
+        stderr: '',
+      };
+      store.put('effect-reference', {
+        id: effect,
+        runId: run,
+        protocol: 'command-job',
+        jobId: job.id,
+      });
+      store.put('command-job', job);
+      store.event(chat, run, 'run.status', { status: 'running' });
+      await expect(recovery).toContainText(job.id);
+      store.event(chat, run, 'assistant.message', { text: 'Progress ' + i, final: false });
+      await page.getByText('Progress ' + i, { exact: true }).waitFor();
+      assert.equal(await schedule.count(), 1, 'a timeline update left a stale schedule panel');
+      await expect(recovery.locator(':scope > summary')).toHaveText('后台执行中 1');
+      await expect(schedule.locator('.chat-schedule-manage')).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      );
+      store.endEffect(effect, 'done');
+      const finished = { ...job, status: 'completed', updatedAt: Date.now() };
+      store.put('command-job', finished);
+      // No further run status or manual refresh should be needed to clear the old waiting card.
+      store.event(chat, run, 'command.background', { ...finished, jobId: job.id });
+      await expect(recovery).toHaveCount(0);
+      assert.equal(await schedule.count(), 1);
+    }
+    store.event(chat, run, 'file.changes-limited', { note: 'Partial fixture' });
+    const diff = page.locator('.diff-group > summary');
+    await expect(diff).toContainText('文件改动检查范围有限');
+    await expect(diff).not.toContainText('0 个文件');
+    store.event(chat, run, 'file.changed', { path: '@0/file.md', after: 'test' });
+    await expect(diff).toContainText('1 个文件 · 1 次修改 · 仅部分文件');
+    const item = {
+      id: 'held',
+      conversationId: chat,
+      runId: run,
+      kind: 'approval',
+      status: 'deferred',
+      answer: null,
+      createdAt: Date.now(),
+      payload: { reason: 'Inspect report', command: 'synthetic' },
+    };
+    store.put('input', item);
+    store.event(chat, run, 'input.requested', item);
+    store.transition(run, 'interrupted');
+    await expect(deferred).toHaveCount(1);
+    await deferred.getByLabel('跳过此项').check();
+    // An unresolved effect hides the follow-up while the run receipt remains.
+    const effect = store.beginEffect(run, 'fixture', {});
+    store.event(chat, run, 'effect.review-deferred', { effectId: effect });
+    await expect(recovery).toContainText(effect);
+    assert.equal(await deferred.count(), 0, 'stale follow-up kept an obsolete decision active');
+    store.endEffect(effect, 'done');
+    store.event(chat, run, 'effect.reconciled', { effectId: effect });
+    await expect(recovery).toHaveCount(0);
+    await expect(deferred).toHaveCount(1);
+    await expect(deferred.getByLabel('跳过此项')).not.toBeChecked();
+    await expect(receipt).toHaveCount(1);
+    await expect(schedule).toHaveCount(1);
+    await schedule.locator('.chat-schedule-manage').click();
+    await expect(schedule.getByRole('button', { name: '添加定时任务' })).toHaveCount(1);
+    assert.equal(store.list('scheduled-work').length, 0);
+    assert.deepEqual(errors, []);
+  },
+);

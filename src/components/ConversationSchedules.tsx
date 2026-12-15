@@ -75,17 +75,20 @@ export function ConversationSchedules({
       setBusy(null);
     }
   };
+  const compact = !manage && data.schedules.length === 0;
   return (
-    <section className="conversation-schedules">
+    <section className={compact ? 'conversation-schedules compact' : 'conversation-schedules'}>
       {error && <p role="status">{error}</p>}
       <div className="chat-schedule-heading">
-        <span>
-          <Clock3 size={14} />
-          {zh ? '定时任务' : 'Scheduled tasks'}
-          {data.schedules.length > 0 && (
-            <span className="chat-schedule-count">{data.schedules.length}</span>
-          )}
-        </span>
+        {!compact && (
+          <span>
+            <Clock3 size={14} />
+            {zh ? '定时任务' : 'Scheduled tasks'}
+            {data.schedules.length > 0 && (
+              <span className="chat-schedule-count">{data.schedules.length}</span>
+            )}
+          </span>
+        )}
         <button
           className="chat-schedule-manage"
           aria-expanded={manage}
@@ -107,11 +110,11 @@ export function ConversationSchedules({
                 ? '管理'
                 : 'Manage'
               : zh
-                ? '添加'
-                : 'Add'}
+                ? '添加定时任务'
+                : 'Add scheduled task'}
         </button>
       </div>
-      {!manage && (
+      {!manage && !compact && (
         <div className="chat-schedule-list">
           {data.schedules.map((task: any) => (
             <article className="chat-schedule-card" key={task.id}>
