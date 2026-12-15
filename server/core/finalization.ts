@@ -24,8 +24,15 @@ export async function finalizeRun(
     await reconcileFileGoals(store, run, files, candidate?.signal);
   const deferred = outstanding(store, run).length;
   if (unresolved || deferred) {
+    // A held method is not an explanation for every outstanding deliverable.
+    // Report open checks alongside it without marking any approval resolved.
+    const assessment =
+      !unresolved && deferred ? deliveryEvidence(store, run, 'progress') : undefined;
+    const open = assessment?.blockers.tasks.length ?? 0;
     return store.transaction(() => {
       if (pending()) return 'input_pending' as const;
+      if (assessment && open)
+        store.event(run.conversationId, run.id, 'delivery.assessed', assessment);
       if (candidate) {
         store.appendCheckpoint(run.id, candidate.message);
         store.event(run.conversationId, run.id, 'assistant.message', {
@@ -42,7 +49,12 @@ export async function finalizeRun(
           ? 'Read-only inspection finished. Some operation outcomes remain unresolved; no side effects were replayed.'
           : 'Decisions deferred: ' +
               deferred +
-              '. These decisions remain open after independent work. Deferred actions were not executed.',
+              '. Deferred actions were not executed.' +
+              (open
+                ? ' Plan checks open: ' +
+                  open +
+                  '. Review remaining work separately from the held actions.'
+                : ''),
       );
       return 'interrupted' as const;
     });

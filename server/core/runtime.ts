@@ -26,6 +26,7 @@ import { toolHooks } from '../services/tool-hooks.js';
 import { prepareResume, checkUnattendedOutcomes } from './resume-preparation.js';
 import { runtimeMessages } from './context-reuse.js';
 import { refreshWorkflowGuidance } from './workflow-guidance.js';
+import { skillChecklist } from './skill-checklist.js';
 import { RunPump } from './run-pump.js';
 import { restrictedChat } from '../services/chat-access.js';
 import { RunEnvironment } from './run-environment.js';
@@ -615,7 +616,7 @@ export class Runtime implements TeamPort {
           run.checkpoints.push({
             role: 'system',
             content:
-              'New user input is being delivered. Reassess the current task plan. For changed multi-step scope, inspect_plan and extend_plan with new acceptance checks; preserve completed work and evidence. A question or status request does not require adding tasks. Do not claim the plan was updated until its tool succeeds.',
+              'New user input is being delivered. Reassess the current task plan. For changed multi-step scope, inspect_plan and extend_plan with new acceptance checks. Preserve completed work and evidence. Do not continue superseded branches. A fresh start means separate new work: leave old work untouched unless the user explicitly requests cleanup. A question or status request does not require adding tasks. Do not claim the plan was updated until its tool succeeds.',
           });
         }
         const attached = pending.map((m) =>
@@ -697,6 +698,22 @@ export class Runtime implements TeamPort {
             'The explicitly configured model-step limit was reached.',
           );
         const taskSnapshot = cognitive.snapshot(run);
+        const focus = run.checkpoints.findLast((m) => m.contextKind === 'plan-focus');
+        if (
+          focus &&
+          (pending.length ||
+            !ctx.conversation.continuousReview ||
+            run.checkpoints
+              .slice(run.checkpoints.indexOf(focus) + 1)
+              .some((m) =>
+                m.calls?.some((c) =>
+                  ['create_plan', 'extend_plan', 'update_task', 'record_verification'].includes(
+                    c.name,
+                  ),
+                ),
+              ))
+        )
+          run.checkpoints = run.checkpoints.filter((m) => m.contextKind !== 'plan-focus');
         if (
           taskSnapshot &&
           run.checkpoints.findLast((m) => m.contextKind === 'task-snapshot')?.content !==
@@ -709,6 +726,17 @@ export class Runtime implements TeamPort {
           ? specs.filter((t) => t.name === 'report_scheduled_result')
           : specs;
         refreshWorkflowGuidance(ctx, modelTools);
+        const checklist = skillChecklist(this.store, run);
+        const lastChecklist = run.checkpoints.findLast((m) => m.contextKind === 'skill-snapshot');
+        if (checklist !== (lastChecklist?.content ?? '') || (checklist && steps % 12 === 0)) {
+          if (checklist)
+            run.checkpoints.push({
+              role: 'user',
+              contextKind: 'skill-snapshot',
+              content: checklist,
+            });
+          else run.checkpoints = run.checkpoints.filter((m) => m.contextKind !== 'skill-snapshot');
+        }
         const contextBudget = await this.contextManager.compact(run, profile, signal, modelTools);
         cognitive.context(run, contextBudget);
         this.store.put('run', run);
@@ -1005,7 +1033,7 @@ export class Runtime implements TeamPort {
               );
             if (this.hasPending(key)) continue;
           }
-          if (canAdvance() && !reportOnly && progress.next(run)) continue;
+          if (canAdvance() && !reportOnly && progress.next(run, true)) continue;
           // Wait for pending inputs, jobs and receipts before demanding final reports.
           const scheduled = run.scheduledTaskId
             ? this.store.maybe<ScheduledWork>('scheduled-work', run.scheduledTaskId)
@@ -1160,6 +1188,7 @@ export class Runtime implements TeamPort {
             text: result.message.content,
             final: false,
           });
+        progress.actionTaken();
         const outputs = await this.toolExecutor.batch(run, result.message.calls, ctx);
         const hostWaited =
           canAdvance() &&
@@ -1178,6 +1207,8 @@ export class Runtime implements TeamPort {
           hostWaited,
         );
         if (decision.action === 'stop') throw new AppError('STAGNATION', decision.reason);
+        if (canAdvance() && !decision.message && !hostWaited)
+          progress.afterWork(run, result.message.calls);
         if (decision.message) {
           run.checkpoints.push({
             role: 'user',

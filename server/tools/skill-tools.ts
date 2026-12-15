@@ -10,8 +10,8 @@ import type { Skill } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
 import { FileScope } from '../services/paths.js';
 import { assert } from '../foundation/errors.js';
-import type { ToolRegistry } from './registry.js';
-import { verifySkillSource } from '../services/skills.js';
+import type { ToolContext, ToolRegistry } from './registry.js';
+import { skillReadVersion, verifySkillSource } from '../services/skills.js';
 
 async function enabled(store: Store, id: string) {
   const skill = store.get<Skill>('skill', id);
@@ -66,11 +66,12 @@ export async function materializeSkill(
     note: 'Exact resource copy only. Dependencies and execution are not verified; command permissions still apply.',
   };
 }
-function recordRead(c: any, skillId: string, resource: string, content: string) {
+function recordRead(c: ToolContext, skill: Skill, resource: string, content: string) {
   c.store.put('skill-read', {
-    id: c.run.id + ':' + skillId + ':' + resource,
+    id: c.run.id + ':' + skill.id + ':' + resource,
     runId: c.run.id,
-    skillId,
+    skillId: skill.id,
+    entryHash: skillReadVersion(skill),
     resource,
     sha256: createHash('sha256').update(content).digest('hex'),
   });
@@ -223,7 +224,7 @@ export function installSkills(registry: ToolRegistry) {
     schema: z.object({ id: z.string() }),
     run: async (a, c) => {
       const skill = await enabled(c.store, a.id);
-      recordRead(c, a.id, 'SKILL.md', skill.content);
+      recordRead(c, skill, 'SKILL.md', skill.content);
       return text(
         skill.content +
           (skill.manifest
@@ -250,10 +251,10 @@ export function installSkills(registry: ToolRegistry) {
       'Read a UTF-8 resource from an enabled skill. For exact binary or executable copies use materialize_skill_file.',
     schema: z.object({ id: z.string(), path: z.string() }),
     run: async (a, c) => {
-      const content = await new FileScope([dirname((await enabled(c.store, a.id)).source)]).read(
-        a.path,
-      );
-      recordRead(c, a.id, a.path, content);
+      const skill = await enabled(c.store, a.id);
+      const content = await new FileScope([dirname(skill.source)]).read(a.path);
+      // A raw frontmatter read must not replace the load receipt for read_skill.
+      if (a.path !== 'SKILL.md') recordRead(c, skill, a.path, content);
       return text(content);
     },
   });
@@ -267,6 +268,7 @@ export function installSkills(registry: ToolRegistry) {
     run: async (a, c) => {
       const skill = await enabled(c.store, a.id);
       const files = new FileScope([dirname(skill.source)]);
+      const entryHash = skillReadVersion(skill);
       const resources = [];
       for (const resource of [
         'SKILL.md',
@@ -279,7 +281,7 @@ export function installSkills(registry: ToolRegistry) {
           resources.push({
             resource,
             state:
-              previous?.sha256 === hash
+              previous?.sha256 === hash && previous.entryHash === entryHash
                 ? 'read_current'
                 : previous
                   ? 'changed_since_read'

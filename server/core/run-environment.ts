@@ -20,6 +20,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { assert } from '../foundation/errors.js';
 import { RUNTIME_FACTS } from './context-reuse.js';
+import { followupScope } from '../services/deferred-followup.js';
 import { SYSTEM, TEAM_ENTRY, BACKGROUND_GUIDANCE, MEMBER_CONTINUITY } from './prompts.js';
 // No lifecycle, scheduler, provider or execution-controller access.
 export class RunEnvironment {
@@ -188,8 +189,9 @@ export class RunEnvironment {
           ? ctx.files.roots
           : 'No project. Only a private conversation artifact directory.',
         permission: ctx.conversation.permission,
-        continuousReview:
-          ctx.conversation.permission === 'auto' && ctx.conversation.continuousReview
+        continuousReview: followupScope(this.store, run)?.manual
+          ? 'This continuation waits for live manual decisions when approval is required. Recheck the current scope and evidence. The old request was not approved. Do not repeat skipped work.'
+          : ctx.conversation.permission === 'auto' && ctx.conversation.continuousReview
             ? 'User selected continuous work. Required human decisions are saved without waiting. A deferred method was not approved or executed. Preserve the goal, inspect the plan, and continue ready independent tasks. Seek a genuinely different authorized approach. Verify results using existing receipts and outputs. Never rephrase or replay a blocked operation or treat silence as consent. Keep external services running unless a stop is explicitly authorized and safe. Prefer the existing job ID and event-driven waits. For an owned job use cancel_background_command only when appropriate. Do not poll using repeated commands. For long tasks prove one end-to-end unit early. Save compact checkpoints after every batch with accepted outputs, pending IDs and exact next work. Update completed plan steps with actual evidence before the next submission. An external queue handoff, wrapper timeout or preview cannot establish final delivery. Wait for the same receipt and verify the files. If across-restart work is requested, check existing schedules before proposing a bounded follow-up with approval. Distinguish verified alternatives from remaining decisions in your report.'
             : undefined,
         ...(ctx.conversation.permission === 'read-only'

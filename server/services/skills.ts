@@ -29,20 +29,21 @@ export function parseSkill(text: string) {
       ? String(revision).trim().slice(0, 100)
       : '';
   const anyBins = strings(meta.metadata?.openclaw?.requires?.anyBins);
+  const verification = meta.verification ?? meta.metadata?.verification;
   const manifest =
     version ||
     anyBins.length ||
     meta.requires ||
     meta.tools ||
     meta['allowed-tools'] ||
-    meta.verification ||
+    verification ||
     meta.hooks
       ? {
           ...(version ? { version } : {}),
           ...(anyBins.length ? { anyBins } : {}),
           requires: strings(meta.requires),
           tools: strings(meta.tools || meta['allowed-tools']),
-          verification: strings(meta.verification),
+          verification: strings(verification),
           hasHooks: !!meta.hooks,
         }
       : undefined;
@@ -54,6 +55,12 @@ export function parseSkill(text: string) {
   };
 }
 const digest = (source: string) => createHash('sha256').update(source).digest('hex');
+
+// Managed packages and legacy imports may have no entry digest. Bind reads to
+// the imported instructions AND metadata, including frontmatter-only changes.
+export function skillReadVersion(skill: Skill) {
+  return skill.entryHash ?? digest(JSON.stringify([skill.source, skill.content, skill.manifest]));
+}
 
 /** Imported folders keep live supporting files. Do not combine them with a stale entry point. */
 export async function verifySkillSource(skill: Skill) {

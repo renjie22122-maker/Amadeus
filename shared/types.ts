@@ -36,6 +36,8 @@ export interface ModelMessage {
     | 'runtime-advice'
     | 'workflow-guidance'
     | 'task-snapshot'
+    | 'skill-snapshot'
+    | 'plan-focus'
     | 'source-ledger'
     | 'history-handoff'
     | 'trust-ledger';

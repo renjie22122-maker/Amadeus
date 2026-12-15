@@ -506,7 +506,7 @@ export function InterruptedOperation({
   );
 }
 
-export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
+export function InputCard({ input, zh, t, refresh, notify, resume, followup }: any) {
   const [answer, setAnswer] = useState('');
   const [sending, setSending] = useState(false);
   const pending = input.status === 'pending';
@@ -651,6 +651,11 @@ export function InputCard({ input, zh, t, refresh, notify, resume }: any) {
               )}
             </p>
             {!resolution && clarification && <p>{clarification}</p>}
+            {!resolution && followup && (
+              <button type="button" onClick={followup}>
+                {zh ? '补充决定并继续' : 'Review and continue'}
+              </button>
+            )}
             {input.kind === 'question' && !!input.payload.options?.length && (
               <ul>
                 {input.payload.options.map((value: string, index: number) => (

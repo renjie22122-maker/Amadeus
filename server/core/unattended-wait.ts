@@ -1,5 +1,6 @@
 import type { EventEmitter } from 'node:events';
 import type { AgentEvent, Conversation, Run, ToolCall } from '../../shared/types.js';
+import type { CommandJob } from '../contracts/ports.js';
 import type { Store } from '../storage/store.js';
 import { canAdjustRun, liveKey } from './live-settings.js';
 import { watchWindowMs } from '../foundation/job-receipt.js';
@@ -81,11 +82,102 @@ export class UnattendedWait {
   private last = '';
   private repeats = 0;
   private since = 0;
+  private logs = new Map<string, string>();
 
   constructor(
     private store: Store,
     private bus: EventEmitter,
   ) {}
+
+  // A foreground log tail is frequently rewritten (timestamps, last-N, quoting)
+  // while the actual job stays the same. This heuristic ONLY delays another
+  // model call. It never classifies a command as safe or treats a log as proof.
+  private logObservation(calls: ToolCall[], outputs: string[], run: Run): Target[] | undefined {
+    if (outputs.length !== calls.length) return;
+    let probe: string | undefined, cwd: string | undefined;
+    for (const [i, call] of calls.entries()) {
+      if (call.name !== 'run_command') continue;
+      let result;
+      try {
+        result = JSON.parse(outputs[i]);
+      } catch {
+        continue;
+      }
+      if (
+        result?.explicitlyBackground &&
+        result.runId === run.id &&
+        result.conversationId === run.conversationId &&
+        typeof result.id === 'string'
+      ) {
+        const job = this.store.maybe<CommandJob>('command-job', result.id);
+        if (
+          !job?.explicitlyBackground ||
+          job.runId !== run.id ||
+          job.conversationId !== run.conversationId
+        )
+          continue;
+        const path =
+          /(?:^|\s)>{1,2}\s*(?:"([^"]+\.log)"|'([^']+\.log)'|([^\s"'<>|&]+\.log))(?=\s|$)/i.exec(
+            job.command,
+          );
+        if (path) {
+          if (this.logs.size >= 16) this.logs.delete(this.logs.keys().next().value!);
+          this.logs.set(job.id, (path[1] || path[2] || path[3]).replaceAll('\\', '/'));
+        }
+        continue;
+      }
+      if (
+        calls.length !== 1 ||
+        !this.logs.size ||
+        result?.code !== 0 ||
+        result.timedOut ||
+        result.aborted ||
+        result.truncated ||
+        !result.execution?.cwd ||
+        call.arguments.background
+      )
+        continue;
+      probe = String(call.arguments.command ?? '').replaceAll('\\', '/');
+      cwd = result.execution.cwd;
+    }
+    if (
+      !probe ||
+      !/(?:\bGet-Content\b|\btype\s|\btail\s|\bread(?:_text|lines)?\s*\()/i.test(probe) ||
+      /[><]|\b(?:write|unlink|remove|rename|mkdir|rmtree|start-process|set-content|add-content)\b/i.test(
+        probe,
+      )
+    )
+      return;
+    const targets: Target[] = [];
+    for (const [id, log] of this.logs) {
+      const job = this.store.maybe<CommandJob>('command-job', id);
+      if (!job || !live(job.status) || job.readyObserved) {
+        this.logs.delete(id);
+        continue;
+      }
+      if (
+        job.status !== 'running' ||
+        job.runId !== run.id ||
+        job.conversationId !== run.conversationId ||
+        !job.explicitlyBackground ||
+        job.cwd !== cwd
+      )
+        continue;
+      // Also recognize join(root, 'subdir', 'name.log') with the same path components.
+      const parts = log.split('/').filter(Boolean);
+      if (
+        !probe.includes(log) &&
+        !(
+          parts.length > 1 &&
+          parts.every((part) => probe!.includes(part)) &&
+          (probe.includes("'" + parts.at(-1) + "'") || probe.includes('"' + parts.at(-1) + '"'))
+        )
+      )
+        continue;
+      targets.push({ kind: 'command-job', id, status: job.status, error: !!job.error });
+    }
+    if (targets.length === 1) return targets;
+  }
 
   // A final draft cannot substitute for a still-running generation belonging
   // to an unfinished plan. Ignore foreign jobs and mere status lookups.
@@ -137,8 +229,9 @@ export class UnattendedWait {
       conversation.continuousReview &&
       !run.scheduledTaskId &&
       !run.recoveryOnly;
-    const targets = eligible ? observations(calls, outputs, run) : undefined;
-    const key = targets?.length ? JSON.stringify(targets) : '';
+    const logs = eligible ? this.logObservation(calls, outputs, run) : undefined;
+    const targets = logs ?? (eligible ? observations(calls, outputs, run) : undefined);
+    const key = targets?.length ? JSON.stringify([!!logs, targets]) : '';
     if (!targets?.length || key !== this.last) {
       this.last = key;
       this.repeats = 0;
@@ -147,7 +240,11 @@ export class UnattendedWait {
     }
     const remaining = watchWindowMs - (Date.now() - this.since);
     if (remaining <= 0) return;
-    const delayMs = Math.min(remaining, delays[Math.min(this.repeats++, delays.length - 1)]);
+    const delayMs = Math.min(
+      remaining,
+      logs ? 120000 : Infinity,
+      delays[Math.min(this.repeats++, delays.length - 1)],
+    );
     return this.wait(run, conversation, signal, targets, delayMs);
   }
 
@@ -263,7 +360,12 @@ export class UnattendedWait {
           (reason === 'timeout'
             ? 'The host waited for unchanged job status. No completion was observed.'
             : 'A job changed while the host was waiting. Check the latest receipt before using its output.') +
-          ' Continue independent work or wait for the original job. Do not resubmit it or claim success from scheduling.',
+          ' Continue independent work or wait for the original job. Do not resubmit it or claim success from scheduling.' +
+          (targets.length === 1 && targets[0].kind === 'command-job'
+            ? ' Use wait_background_command with the existing id ' +
+              JSON.stringify(targets[0].id) +
+              ' instead of launching more log checks.'
+            : ''),
       });
     return true;
   }

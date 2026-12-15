@@ -138,6 +138,8 @@ export class ToolRegistry {
       ctx.store.maybe<{ names: string[] }>('tool-selection', ctx.run.id)?.names || [],
     );
     const collaboration = ctx.conversation.teamStrategy !== 'off';
+    const board = ctx.store.maybe<{ tasks: unknown[] }>('task-board', rootRun(ctx.store, ctx.run));
+    const planned = !!board?.tasks.length;
     const team = collaboration && ctx.store.maybe<any>('team-space', rootRun(ctx.store, ctx.run));
     const teamTools = new Set(
       team
@@ -162,6 +164,13 @@ export class ToolRegistry {
     return all.filter(
       (t) =>
         coreTools.has(t.name) ||
+        (planned &&
+          [
+            'update_task',
+            'record_verification',
+            'record_task_acceptance',
+            'inspect_delivery_evidence',
+          ].includes(t.name)) ||
         selected.includes(t.name) ||
         (collaboration && teamTools.has(t.name)),
     );

@@ -35,6 +35,7 @@ import { MediaGallery } from './components/MediaGallery';
 import { TeamManagement } from './components/TeamManagement';
 import { TeamChat } from './components/TeamChat';
 import { ConversationStatus } from './components/ConversationStatus';
+import { DeferredFollowup } from './components/DeferredFollowup';
 import { DisplaySettings } from './components/DisplaySettings';
 import { Attention } from './components/Attention';
 import { Elapsed } from './components/Elapsed';
@@ -248,6 +249,33 @@ export function App() {
     }, [selected, detail?.runs, state?.runs]),
     run = currentRuns.at(-1),
     running = run && !ended(run.status);
+  const heldInputs =
+    run?.status === 'interrupted' &&
+    !run.parentRunId &&
+    conversation?.id === selected &&
+    !conversation.archived &&
+    !conversation.isolationId &&
+    !conversation.remoteChatOnly &&
+    !conversation.remoteMemoryOnly &&
+    !detail?.unknownEffects.length
+      ? (detail?.inputs ?? []).filter(
+          (input) =>
+            input.runId === run.id &&
+            input.conversationId === selected &&
+            input.status === 'deferred' &&
+            !input.payload.deferredResolution &&
+            input.answer === null,
+        )
+      : [];
+  const openFollowup = (inputId?: string) => {
+    const node = document.getElementById(
+      inputId ? 'deferred-followup-' + inputId : 'deferred-followup',
+    );
+    if (!node) return;
+    stick.current = false;
+    node.focus({ preventScroll: true });
+    node.scrollIntoView({ block: 'center' });
+  };
   const descendants = useMemo(
     () => (run && state ? runDescendants(state.runs, run.id) : []),
     [state?.runs, run?.id],
@@ -544,6 +572,9 @@ export function App() {
             zh={language === 'zh'}
             key={e.id}
             input={input}
+            followup={
+              heldInputs.some((h) => h.id === input.id) ? () => openFollowup(input.id) : undefined
+            }
             resume={send}
             t={t}
             notify={notify}
@@ -573,11 +604,20 @@ export function App() {
       else if (e.type === 'run.status' && e.data.error) {
         flush();
         const deferred = /^Decisions deferred: (\d+)\./.exec(e.data.error);
+        const openChecks = /Plan checks open: (\d+)\./.exec(e.data.error);
         nodes.push(
           <div key={e.id} className={deferred ? 'notice' : 'notice error'}>
             {deferred && language === 'zh'
-              ? `仍有 ${deferred[1]} 项需要你决定。请查看标为“已暂缓”的记录，补充要求后继续。原操作均未执行。`
+              ? `${deferred[1]} 项操作已暂缓，均未执行。` +
+                (openChecks
+                  ? `计划中另有 ${openChecks[1]} 项未完成或待核验。可指定跳过无关操作，继续剩余工作。`
+                  : '请核对暂缓记录，按需补充要求。')
               : e.data.error}
+            {deferred && e.runId === run?.id && heldInputs.length > 0 && (
+              <button type="button" onClick={() => openFollowup()}>
+                {language === 'zh' ? '处理暂缓事项' : 'Resolve deferred items'}
+              </button>
+            )}
           </div>,
         );
       }
@@ -1084,6 +1124,29 @@ export function App() {
                       />
                     ) : (
                       timeline()
+                    )}
+                    {heldInputs.length > 0 && run && selected && (
+                      <DeferredFollowup
+                        key={run.id}
+                        inputs={heldInputs}
+                        zh={language === 'zh'}
+                        onSubmit={async (decisions) => {
+                          if (selectedRef.current !== selected)
+                            throw new Error(
+                              language === 'zh'
+                                ? '对话已切换，请重新核对。'
+                                : 'Conversation changed.',
+                            );
+                          await api(
+                            '/conversations/' + encodeURIComponent(selected) + '/deferred-followup',
+                            { runId: run.id, decisions, language: language === 'zh' ? 'zh' : 'en' },
+                          );
+                          if (selectedRef.current === selected) stick.current = true;
+                          await Promise.all([load(selected, true), refresh()]).catch((e) =>
+                            notify(e.message),
+                          );
+                        }}
+                      />
                     )}
                     {conversation && !conversation.parentId && !conversation.isolationId && (
                       <ConversationSchedules

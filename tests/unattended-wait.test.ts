@@ -177,6 +177,47 @@ test('host command readiness can wake a wait but cannot establish success', asyn
   assert.match(f.store.pendingRuntimeInbox('run')[0].content, /Check the latest receipt/);
 });
 
+test('rewritten log checks wait on the original job, wake on steering, and leave other actions alone', async (t) => {
+  const f = fixture(t);
+  const command = 'python batch.py > project/production/render.log 2>&1';
+  const job = { ...f.cmd, explicitlyBackground: true, command, cwd: 'work' };
+  f.store.put('command-job', job);
+  await f.batch([f.call('run_command', { command, background: true })], [job]);
+  const probe = (command: string, cwd = 'work', code = 0) =>
+    f.batch(
+      [f.call('run_command', { command, background: false })],
+      [{ code, execution: { cwd } }],
+    );
+  const log = 'Get-Content project/production/render.log -Tail 5';
+  for (let i = 0; i < 2; i++) {
+    await probe(log, 'different');
+    await probe(log, 'work', 1);
+    await probe('Get-Content another/production/render.log');
+    await probe(log + ' > project/summary.txt');
+  }
+  assert.deepEqual(f.waits(), []);
+  await probe(log);
+  const pending = probe(
+    "python -c \"root='project'; p=join(root,'production','render.log');print(open(p).read()[-180:])\"",
+  );
+  assert.deepEqual(f.waits(), [5000]);
+  f.emit('user.message');
+  await pending;
+  assert.deepEqual(f.wakes(), ['input']);
+  await probe(log);
+  const next = probe(log.replace('5', '8'));
+  f.store.put('command-job', { ...job, status: 'completed' });
+  f.emit('command.background', { ...job, status: 'completed' });
+  await next;
+  assert.deepEqual(f.wakes(), ['input', 'changed']);
+  assert.match(f.store.pendingRuntimeInbox(f.run.id)[0].content, /wait_background_command.*cmd-1/);
+  f.consume();
+  await probe(log);
+  await probe(log);
+  assert.equal(f.waits().length, 2);
+  f.clean();
+});
+
 test('steering, team messages and cancellation release both the timer and event listener', async (t) => {
   const f = fixture(t);
   for (const name of ['user.message', 'team.message.received']) {

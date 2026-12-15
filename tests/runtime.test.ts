@@ -2959,13 +2959,22 @@ test('stream overflow reduces only the failing step and never replays prior tool
       ...f.config.get(),
       profiles: f.config.get().profiles.map((p) => ({
         ...p,
+        // Exercise stream retries, not a separate context-compaction model request.
+        contextWindow: 131072,
         maxOutputTokens: 32768,
         reasoningFormat: 'openai',
         efforts: ['auto', 'low'],
       })),
     });
     const r = f.runtime.start('chat', 'Inspect');
-    await until(() => f.store.runHeader(r.id).status === 'completed');
+    await until(() =>
+      ['completed', 'interrupted', 'failed'].includes(f.store.runHeader(r.id).status),
+    );
+    assert.equal(
+      f.store.runHeader(r.id).status,
+      'completed',
+      f.store.runHeader(r.id).error ?? undefined,
+    );
     assert.deepEqual(limits, [32768, 32768, 8192, 4096, 32768]);
     assert.deepEqual(efforts, ['auto', 'auto', 'low', 'low', 'auto']);
     const events = f.store.events('chat');
@@ -3612,6 +3621,214 @@ test('remote chat snapshots replace prior projections while real user messages r
     f.store.close();
   }
 });
+test('continuous work can recover a second premature answer without retrying deferred cleanup', async () => {
+  let calls = 0;
+  const f = await setup({
+    complete: async (req) => {
+      calls++;
+      if (calls <= 2) return result('I prepared a preview. Shall I continue?');
+      if (calls === 3) {
+        assert.ok(req.tools.some((t) => t.name === 'update_task'));
+        assert.ok(req.tools.some((t) => t.name === 'record_verification'));
+        assert.ok(
+          req.messages.some(
+            (m) =>
+              m.content.includes('One final recovery') &&
+              m.content.includes('Check the current time'),
+          ),
+        );
+        return result('', [{ id: 'clock', name: 'read_clock', arguments: {} }]);
+      }
+      if (calls === 4) {
+        const e = f.store
+          .events('chat')
+          .find((e) => e.type === 'tool.completed' && e.data.name === 'read_clock')!;
+        return result('', [
+          {
+            id: 'finish',
+            name: 'update_task',
+            arguments: { id: 'independent', status: 'done', revision: 1, evidence: [e.id] },
+          },
+        ]);
+      }
+      return result('Time checked. Cleanup was not performed.');
+    },
+  });
+  try {
+    f.store.put('conversation', {
+      ...f.store.get<any>('conversation', 'chat'),
+      permission: 'auto',
+      continuousReview: true,
+    });
+    const run = f.runtime.start('chat', 'Check the current time independently.', 8);
+    f.store.put('input', {
+      id: 'high',
+      conversationId: 'chat',
+      runId: run.id,
+      status: 'deferred',
+      answer: null,
+      kind: 'approval',
+      payload: { command: 'blocked cleanup', autoReview: { assessment: { risk: 'high' } } },
+    });
+    f.store.event('chat', run.id, 'input.deferred', { id: 'high' });
+    f.store.put('task-board', {
+      id: run.id,
+      revision: 1,
+      tasks: [
+        {
+          id: 'independent',
+          title: 'Time',
+          kind: 'inspect',
+          status: 'pending',
+          owner: null,
+          dependsOn: [],
+          evidence: [],
+          note: '',
+          acceptance: 'Check the current time',
+        },
+      ],
+    });
+    await until(() => f.store.runHeader(run.id).status === 'interrupted');
+    assert.equal(calls, 5);
+    assert.deepEqual(
+      f.store.eventsForRun(run.id, ['tool.started']).map((e) => e.data.name),
+      ['read_clock', 'update_task'],
+    );
+    assert.equal(f.store.get<any>('task-board', run.id).tasks[0].status, 'done');
+    assert.equal(f.store.get<any>('input', 'high').answer, null);
+    assert.equal(f.store.eventsForRun(run.id, ['assistant.message']).length, 1);
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
+test('paged deferred cards start one scoped continuation with a fresh manual decision, never an old grant', async () => {
+  const blocked = {
+    command: 'test scope A',
+    cwd: 'project',
+    backend: 'approval-host',
+    reason: 'untrusted-original',
+  };
+  const skipped = { ...blocked, command: 'test scope B' };
+  let calls = 0;
+  const f = await setup({
+    complete: async (req) => {
+      const current = f.runtime.active('chat')!;
+      if (++calls === 1) {
+        for (const payload of [blocked, skipped])
+          await assert.rejects(
+            f.runtime.inputs.request(
+              current,
+              'approval',
+              { ...payload, forceManual: true },
+              req.signal,
+            ),
+            { code: 'REVIEW_DEFERRED' },
+          );
+        await assert.rejects(
+          f.runtime.inputs.request(current, 'question', { question: 'Which format?' }, req.signal),
+          { code: 'REVIEW_DEFERRED' },
+        );
+        return result('Work held');
+      }
+      if (calls === 2) {
+        const user = req.messages.findLast((m) => m.role === 'user' && !m.contextKind)!;
+        assert.ok(user.content.includes('PDF') && user.content.includes('Keep inside project'));
+        assert.ok(!user.content.includes('untrusted-original'));
+        await assert.rejects(
+          f.runtime.inputs.request(
+            current,
+            'approval',
+            { ...skipped, reason: 'changed wording' },
+            req.signal,
+          ),
+          { code: 'APPROVAL_DENIED' },
+        );
+        const answer = await f.runtime.inputs.request(current, 'approval', blocked, req.signal);
+        assert.equal(answer, 'Reviewed now');
+      }
+      return result('Done');
+    },
+  });
+  f.store.put('conversation', {
+    ...f.store.get<any>('conversation', 'chat'),
+    permission: 'auto',
+    continuousReview: true,
+  });
+  const { app } = await createApp({ directory: f.dir, runtime: f.runtime });
+  try {
+    const boot = await app.inject({ url: '/api/bootstrap', headers: { host: '127.0.0.1:8810' } });
+    const headers = {
+      host: '127.0.0.1:8810',
+      cookie: String(boot.headers['set-cookie']).split(';')[0],
+      'x-csrf-token': boot.json().csrf,
+    };
+    const prior = f.runtime.start('chat', 'Make the project');
+    await until(() => f.store.runHeader(prior.id).status === 'interrupted');
+    const view = await app.inject({ url: '/api/conversations/chat?limit=1&inputFrom=0', headers });
+    const items = view.json().inputs;
+    assert.equal(items.length, 3);
+    assert.equal(view.json().events.length, 1);
+    const decisions = items.map((q: any) => ({
+      inputId: q.id,
+      ...(q.kind === 'question'
+        ? { action: 'answer', note: 'PDF' }
+        : q.payload.command === blocked.command
+          ? { action: 'review', note: 'Keep inside project' }
+          : { action: 'skip', note: '' }),
+    }));
+    const follow = (values: any) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/conversations/chat/deferred-followup',
+        headers,
+        payload: { runId: prior.id, decisions: values },
+      });
+    assert.equal((await follow(decisions.slice(1))).statusCode, 409);
+    assert.equal(
+      (await follow(decisions.map((d: any) => ({ ...d, action: 'review' })))).statusCode,
+      409,
+    );
+    assert.equal(
+      (await follow(decisions.map((d: any) => ({ ...d, inputId: 'foreign' })))).statusCode,
+      409,
+    );
+    const submitted = await follow(decisions);
+    assert.equal(submitted.statusCode, 200, submitted.body);
+    const key = submitted.json().runId;
+    assert.equal((await follow(decisions)).json().duplicate, true);
+    assert.equal(
+      (await follow(decisions.map((d: any) => ({ ...d, action: 'skip' })))).statusCode,
+      409,
+    );
+    await until(() =>
+      ['waiting_approval', 'failed', 'interrupted'].includes(f.store.runHeader(key).status),
+    );
+    assert.equal(
+      f.store.runHeader(key).status,
+      'waiting_approval',
+      f.store.runHeader(key).error ?? undefined,
+    );
+    const waiting = f.store.pendingInputs()[0];
+    assert.equal(waiting.payload.forceManual, true);
+    assert.equal(waiting.payload.command, blocked.command);
+    assert.ok(!items.some((i: any) => i.id === waiting.id));
+    assert.throws(() => f.runtime.inputs.answer(items[0].id, 'old', true), { code: 'STALE_INPUT' });
+    f.runtime.inputs.answer(waiting.id, 'Reviewed now', true);
+    await until(() => f.store.runHeader(key).status === 'completed');
+    assert.equal(calls, 2);
+    assert.equal(f.store.get<any>('conversation', 'chat').continuousReview, true);
+    for (const original of items) assert.deepEqual(f.store.get('input', original.id), original);
+    assert.equal(f.store.eventsForRun(key, ['input.followup'])[0].data.approved, false);
+    const next = f.runtime.start('chat', 'New scope');
+    await until(() => f.store.runHeader(next.id).status === 'completed');
+    assert.equal(f.store.maybe('deferred-followup', next.id), undefined);
+  } finally {
+    await app.close();
+  }
+});
+
 test('unfinished plan keeps its board and stops repeated unchanged completion checks', async () => {
   const f = await setup({ complete: async () => result('Stage result; more remains.') });
   try {

@@ -4,6 +4,8 @@ const replaceable = new Set<ModelMessage['contextKind']>([
   'chat-snapshot',
   'runtime-snapshot',
   'task-snapshot',
+  'skill-snapshot',
+  'plan-focus',
   'workflow-guidance',
 ]);
 export const isContextSnapshot = (message: ModelMessage) => replaceable.has(message.contextKind);

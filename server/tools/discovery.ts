@@ -71,7 +71,6 @@ export const coreTools = new Set([
   'create_plan',
   'extend_plan',
   'inspect_plan',
-  'update_plan',
   'spawn_agent',
   'list_agents',
   'continue_agent',

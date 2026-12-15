@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Conversation, ModelMessage, Run } from '../../shared/types.js';
 import { projectHistory } from '../core/history-projector.js';
+import { continueDeferred } from '../core/deferred-continuation.js';
 import type { Runtime } from '../core/runtime.js';
 import { assert } from '../foundation/errors.js';
 import { id } from '../storage/store.js';
@@ -20,6 +21,9 @@ const submission = z.object({
 
 export function messageRoutes(app: FastifyInstance, runtime: Runtime) {
   const store = runtime.store;
+  app.post<{ Params: { id: string } }>('/api/conversations/:id/deferred-followup', async (req) =>
+    continueDeferred(runtime, req.params.id, req.body),
+  );
   app.post<{ Params: { id: string } }>('/api/conversations/:id/message', async (req) => {
     const { text, ...options } = submission.parse(req.body);
     if (options.origin === 'resume') options.attachmentIds = [];

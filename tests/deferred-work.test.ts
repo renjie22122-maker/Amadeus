@@ -417,6 +417,56 @@ test('a later shift only resumes planning after a fresh milestone', async (t) =>
   assert.equal(f.store.eventsForRun('run', ['cognitive.intervention']).at(-1)?.data.attempt, 1);
 });
 
+test('steered independent work stays visible after a high-risk hold without granting it', async (t) => {
+  const f = await fixture(t);
+  f.defer('cleanup', { autoReview: { assessment: { risk: 'high' } } });
+  const task = {
+    status: 'pending',
+    owner: null,
+    dependsOn: [],
+    evidence: [],
+    acceptance: 'observe the final product',
+  };
+  const tasks = Array.from({ length: 8 }, (_, i) => ({ ...task, id: 'prior-' + i }));
+  f.store.event('chat', 'run', 'user.message', {
+    origin: 'user',
+    steering: true,
+    text: 'Use a separate folder.',
+  });
+  f.store.event('chat', 'run', 'plan.updated', { revision: 3, added: ['fresh'] });
+  f.store.put('task-board', {
+    id: 'run',
+    revision: 3,
+    tasks: [...tasks, { ...task, id: 'fresh', title: 'Complete new work' }],
+  });
+  for (let i = 0; i < 12; i++)
+    f.progress.afterWork(f.run, [{ id: 'call', name: 'read_file', arguments: {} }]);
+  assert.equal(f.run.checkpoints.at(-1)?.contextKind, 'plan-focus');
+  assert.equal(f.progress.next(f.run, true), true);
+  assert.match(
+    f.run.checkpoints.at(-1)!.content,
+    /"ready":\[\{"id":"fresh".+observe the final product/,
+  );
+  assert.equal(f.progress.next(f.run, true), true);
+  assert.equal(f.progress.next(f.run, true), false);
+  assert.deepEqual(f.held(), ['cleanup']);
+  assert.equal(f.store.eventsForRun('run', ['tool.started']).length, 0);
+  assert.equal(f.store.get<any>('task-board', 'run').tasks.length, 9);
+});
+
+test('new finished receipts advance one checkpoint, never from repeated or failed observations', async (t) => {
+  const f = await fixture(t);
+  const task = { id: 'remaining', status: 'pending', owner: null, dependsOn: [] };
+  f.store.put('task-board', { id: 'run', revision: 1, tasks: [task] });
+  assert.equal(f.progress.next(f.run, true), true);
+  f.progress.actionTaken();
+  for (const state of ['failed', 'missing', 'finished', 'finished']) {
+    const seen = f.store.eventsForRun('run', ['unattended.settled']).length;
+    f.store.event('chat', 'run', 'unattended.settled', { prompt: 'receipt-A', state });
+    assert.equal(f.progress.next(f.run, true), seen === 2);
+  }
+});
+
 test('lost audit records and an echoed assertion are never completion evidence', async (t) => {
   const f = await fixture(t);
   f.defer();

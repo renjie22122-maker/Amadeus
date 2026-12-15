@@ -64,10 +64,20 @@ export function conversationViewRoutes(app: FastifyInstance, runtime: Runtime) {
             .prepare(
               `SELECT data FROM records WHERE kind='input' AND id IN (
         SELECT json_extract(data,'$.id') FROM events WHERE conversation_id=? AND type='input.requested' AND id>=? AND id<?
-        UNION SELECT id FROM records WHERE kind='input' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.conversationId') END=? AND json_extract(data,'$.status')='pending'
+        UNION SELECT id FROM records WHERE kind='input' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.conversationId') END=?
+          AND (json_extract(data,'$.status')='pending' OR
+               (json_extract(data,'$.runId')=? AND json_extract(data,'$.status')='deferred'
+                AND json_extract(data,'$.payload.deferredResolution') IS NULL))
       ) AND json_extract(data,'$.conversationId')=?`,
             )
-            .all(c.id, floor || (page ? (page.events[0]?.id ?? before) : 0), before, c.id, c.id)
+            .all(
+              c.id,
+              floor || (page ? (page.events[0]?.id ?? before) : 0),
+              before,
+              c.id,
+              latest?.status === 'interrupted' ? latest.id : null,
+              c.id,
+            )
             .map((row) => JSON.parse(String(row.data)));
     const mediaPurpose = new Map<string, string | undefined>();
     return {

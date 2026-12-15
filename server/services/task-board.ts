@@ -263,11 +263,14 @@ export class TaskBoard {
           note: '',
         }));
       this.store.put('compiled-plan', { id: board.id, ...compiled, createdAt: Date.now() });
-      return this.save({
-        ...board,
-        revision: board.revision + 1,
-        tasks: [...board.tasks, ...additions],
-      });
+      return this.save(
+        {
+          ...board,
+          revision: board.revision + 1,
+          tasks: [...board.tasks, ...additions],
+        },
+        additions.map((task) => task.id),
+      );
     });
   }
   update(
@@ -556,10 +559,13 @@ export class TaskBoard {
       return board;
     });
   }
-  private save(board: Board) {
+  private save(board: Board, added?: string[]) {
     this.store.put('task-board', board);
     const root = this.store.runHeader(board.id);
-    this.store.event(root.conversationId, root.id, 'plan.updated', { revision: board.revision });
+    this.store.event(root.conversationId, root.id, 'plan.updated', {
+      revision: board.revision,
+      ...(added?.length ? { added } : {}),
+    });
     return board;
   }
 }
