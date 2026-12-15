@@ -1,4 +1,5 @@
 import type { ToolOutcome } from '../../shared/types.js';
+import { batchNotComplete } from '../foundation/job-receipt.js';
 /** Legacy decoding is restricted to historical records lacking typed outcomes. */
 export function resultSucceeded(data: any): boolean {
   if (data.outcome)
@@ -8,7 +9,7 @@ export function resultSucceeded(data: any): boolean {
   if (data.name === 'run_command') {
     try {
       const r = JSON.parse(data.output);
-      return r.code === 0 && !r.timedOut && !r.aborted;
+      return r.code === 0 && !r.timedOut && !r.aborted && !batchNotComplete(r.stdout);
     } catch {
       return false;
     }
@@ -16,6 +17,8 @@ export function resultSucceeded(data: any): boolean {
   return true;
 }
 export function commandOutcome(result: any): ToolOutcome {
+  if (result.code === 0 && !result.timedOut && !result.aborted && batchNotComplete(result.stdout))
+    return { status: 'succeeded', code: 'COMMAND_SCHEDULED', executionStarted: true };
   return {
     status:
       result.timedOut || result.aborted ? 'unknown' : result.code === 0 ? 'succeeded' : 'failed',

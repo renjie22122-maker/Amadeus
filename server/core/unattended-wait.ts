@@ -1,7 +1,8 @@
 import type { EventEmitter } from 'node:events';
 import type { AgentEvent, Conversation, Run, ToolCall } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
-import { liveKey } from './live-settings.js';
+import { canAdjustRun, liveKey } from './live-settings.js';
+import { watchWindowMs } from '../foundation/job-receipt.js';
 
 type JobKind = 'media-job' | 'command-job' | 'mcp-job';
 type Receipt = {
@@ -15,7 +16,7 @@ type Receipt = {
 type Target = { kind: JobKind; id: string; status: string; error: boolean };
 // After five identical observations, wait quietly for the event instead of
 // asking the model for the same status every two minutes overnight.
-const delays = [5000, 20000, 60000, 120000, 120000, 900000];
+const delays = [5000, 20000, 60000, 120000, 120000, 900000, 1800000, 3600000, 10800000];
 const live = (status: string) => ['waiting_approval', 'running', 'queued'].includes(status);
 
 // Only pure status reads qualify. Honor explicit tool waits, mixed batches,
@@ -79,11 +80,49 @@ type WakeReason = 'input' | 'changed' | 'timeout' | 'settings';
 export class UnattendedWait {
   private last = '';
   private repeats = 0;
+  private since = 0;
 
   constructor(
     private store: Store,
     private bus: EventEmitter,
   ) {}
+
+  // A final draft cannot substitute for a still-running generation belonging
+  // to an unfinished plan. Ignore foreign jobs and mere status lookups.
+  async beforeFinal(run: Run, conversation: Conversation, signal: AbortSignal) {
+    if (
+      !conversation.continuousReview ||
+      conversation.permission !== 'auto' ||
+      !canAdjustRun(conversation, run)
+    )
+      return;
+    const board = this.store.maybe<{ tasks: { status: string }[] }>('task-board', run.id);
+    if (!board?.tasks.some((t) => ['pending', 'running'].includes(t.status))) return;
+    const rows = this.store.db
+      .prepare(
+        "SELECT json_extract(data,'$.jobId') AS id FROM records WHERE kind='effect-reference' AND json_extract(data,'$.protocol')='media-job' AND json_extract(data,'$.runId')=?",
+      )
+      .all(run.id);
+    const targets: Target[] = [];
+    let remaining = watchWindowMs;
+    for (const row of rows) {
+      const job = this.store.maybe<Receipt & { createdAt: number }>('media-job', String(row.id));
+      if (
+        !job ||
+        job.runId !== run.id ||
+        job.conversationId !== conversation.id ||
+        !live(job.status) ||
+        !Number.isFinite(job.createdAt)
+      )
+        continue;
+      const ms = job.createdAt + watchWindowMs - Date.now();
+      if (ms <= 0) continue;
+      remaining = Math.min(ms, remaining);
+      targets.push({ kind: 'media-job', id: job.id, status: job.status, error: !!job.error });
+      if (targets.length >= 32) break;
+    }
+    if (targets.length) return this.wait(run, conversation, signal, targets, remaining);
+  }
 
   async afterBatch(
     run: Run,
@@ -103,8 +142,22 @@ export class UnattendedWait {
     if (!targets?.length || key !== this.last) {
       this.last = key;
       this.repeats = 0;
+      this.since = Date.now();
       return;
     }
+    const remaining = watchWindowMs - (Date.now() - this.since);
+    if (remaining <= 0) return;
+    const delayMs = Math.min(remaining, delays[Math.min(this.repeats++, delays.length - 1)]);
+    return this.wait(run, conversation, signal, targets, delayMs);
+  }
+
+  private async wait(
+    run: Run,
+    conversation: Conversation,
+    signal: AbortSignal,
+    targets: Target[],
+    delayMs: number,
+  ) {
     const { conversationId, id: runId } = run;
     const inspect = (): WakeReason | undefined => {
       if (
@@ -136,10 +189,6 @@ export class UnattendedWait {
       this.last = '';
       return;
     }
-    // If one receipt has shown no change for roughly eight hours, restore
-    // the normal loop guard. Run/step and cost limits still apply throughout.
-    if (this.repeats >= 37) return;
-    const delayMs = delays[Math.min(this.repeats++, delays.length - 1)];
     const start = this.store.event(conversationId, runId, 'unattended.wait', {
       delayMs,
       targets: targets.map(({ id, kind }) => ({ id, kind })),
@@ -185,11 +234,11 @@ export class UnattendedWait {
         const job = e.type === 'media.updated' ? e.data.job : e.data;
         if (
           job &&
-          (!live(job.status) ||
-            job.readyObserved ||
-            targets.some(
-              (t) => t.id === job.id && (t.status !== job.status || t.error !== !!job.error),
-            ))
+          targets.some(
+            (t) =>
+              t.id === job.id &&
+              (job.readyObserved || t.status !== job.status || t.error !== !!job.error),
+          )
         )
           finish('changed');
       };

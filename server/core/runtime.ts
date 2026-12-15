@@ -1,4 +1,5 @@
 import { projectHistory } from './history-projector.js';
+import { executionSettings } from '../../shared/execution.js';
 import {
   acceptOnce,
   recordInput,
@@ -44,6 +45,7 @@ import { ToolExecutor } from './tool-executor.js';
 import { CognitiveController } from './cognitive-controller.js';
 import { UnattendedProgress } from './unattended-progress.js';
 import { UnattendedWait } from './unattended-wait.js';
+import { ReceiptWait } from './receipt-wait.js';
 import { outstanding, reconcileFileGoals } from '../services/deferred-work.js';
 import { applyLiveProfile, canAdjustRun, liveKey } from './live-settings.js';
 import { MemoryIndex } from '../services/memory-index.js';
@@ -545,6 +547,11 @@ export class Runtime implements TeamPort {
       let lastPlanCheck: string | undefined;
       const cognitive = new CognitiveController(this.store);
       const unattendedWait = new UnattendedWait(this.store, this.bus);
+      const receipts = new ReceiptWait(
+        this.store,
+        (current) =>
+          executionSettings(this.config.get(), current).commandBackend === 'approval-host',
+      );
       const progress = new UnattendedProgress(this.store, this.config);
       const canAdvance = () => (!run.maxSteps || steps < run.maxSteps) && this.budget.canRetry(run);
       while (!signal.aborted) {
@@ -589,6 +596,17 @@ export class Runtime implements TeamPort {
             this.store.put('run', run);
           });
         const pending = this.store.pendingUserInbox(run.conversationId);
+        if (
+          !pending.length &&
+          canAdvance() &&
+          (await receipts.pending(
+            run,
+            ctx.conversation,
+            signal,
+            feedback.map((item) => item.id),
+          ))
+        )
+          continue;
         if (pending.some((m) => !m.origin || m.origin === 'user')) {
           this.store.remove('response-contract', run.id);
           formatRepairs = 0;
@@ -967,6 +985,10 @@ export class Runtime implements TeamPort {
               signal.throwIfAborted();
             }
             continue;
+          }
+          if (canAdvance() && !reportOnly) {
+            if (await receipts.pending(run, ctx.conversation, signal)) continue;
+            if (await unattendedWait.beforeFinal(run, ctx.conversation, signal)) continue;
           }
           if (this.store.eventsForRun(key, ['input.deferred']).length && !run.recoveryOnly) {
             await reconcileFileGoals(this.store, run, ctx.files, signal);

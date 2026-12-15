@@ -1,7 +1,44 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, openSync, closeSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, openSync, closeSync, fstatSync, readSync } from 'node:fs';
+import { isAbsolute, join, relative, sep } from 'node:path';
+
+// Look only at stderr appended by this launch. Never copy a stack, an absolute
+// installation path or unrelated log text into the startup dialog.
+function startupFailure(log, offset, root) {
+  try {
+    const fd = openSync(log, 'r');
+    let output;
+    try {
+      const tail = Buffer.alloc(16384);
+      const start = Math.max(offset, fstatSync(fd).size - tail.length);
+      output = tail.toString('utf8', 0, readSync(fd, tail, 0, tail.length, start));
+    } finally {
+      closeSync(fd);
+    }
+    const match =
+      /^Error(?: \[ERR_MODULE_NOT_FOUND\])?: Cannot find (?:module|package) '(.+)'(?: imported from .*)?$/m.exec(
+        output,
+      );
+    if (match && /code: '(?:ERR_)?MODULE_NOT_FOUND'/.test(output)) {
+      const name = isAbsolute(match[1]) ? relative(root, match[1]).split(sep).join('/') : '';
+      const file = /^(?:build|node_modules)\/(?:[\w@+-][\w@+.-]*\/)*[\w@+-][\w@+.-]*$/.test(name)
+        ? '（' + name.slice(0, 200) + '）'
+        : '';
+      return Object.assign(
+        new Error(
+          'Amadeus 后台缺少必要模块' +
+            file +
+            '。请退出应用，使用完整安装包重新安装并等待安装完成。请保留个人数据目录，无需单独安装 Node.js。',
+        ),
+        { code: 'DESKTOP_MODULE_MISSING' },
+      );
+    }
+  } catch {
+    // An unavailable or rotated log cannot diagnose this exit.
+  }
+  return new Error('Service exited before becoming ready. Check the desktop logs.');
+}
 
 /** Attaches a desktop window to a service the user already runs; never owns its lifetime. */
 export class AttachedDesktopBackend extends EventEmitter {
@@ -52,12 +89,14 @@ export class DesktopBackend extends EventEmitter {
     const logs = join(this.directory, 'logs');
     mkdirSync(logs, { recursive: true });
     const out = openSync(join(logs, 'desktop-server.log'), 'a');
-    const err = openSync(join(logs, 'desktop-server-errors.log'), 'a');
+    const errorLog = join(logs, 'desktop-server-errors.log');
+    const err = openSync(errorLog, 'a');
     const env = { ...process.env, AGENTDEMO_DATA_DIR: this.directory, PORT: '0' };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.NODE_OPTIONS;
-    let child;
+    let child, errorOffset;
     try {
+      errorOffset = fstatSync(err).size;
       child = spawn(this.node, [join(this.root, 'build/server/main.js')], {
         cwd: this.root,
         env,
@@ -71,10 +110,13 @@ export class DesktopBackend extends EventEmitter {
     this.child = child;
     this.exited = new Promise((resolve) => child.once('close', resolve));
     child.once('close', (code, signal) => {
+      const wasReady = !!this.url;
       this.child = undefined;
       this.url = undefined;
       this.starting = undefined;
-      this.emit('stopped', { code, signal, expected: !!this.stopping });
+      // A launch failure already rejects start(). Only a previously ready
+      // service can stop unexpectedly and require a second UI notification.
+      if (wasReady) this.emit('stopped', { code, signal, expected: !!this.stopping });
     });
     child.once('error', () => {
       this.starting = undefined;
@@ -93,8 +135,7 @@ export class DesktopBackend extends EventEmitter {
       };
       const failed = () =>
         finish(new Error('Could not start the Node service. Check the desktop logs.'));
-      const exited = () =>
-        finish(new Error('Service exited before becoming ready. Check the desktop logs.'));
+      const exited = () => finish(startupFailure(errorLog, errorOffset, this.root));
       const ready = (message) => {
         if (message?.type !== 'amadeus:ready') return;
         try {

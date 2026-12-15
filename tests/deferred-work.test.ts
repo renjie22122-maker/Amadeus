@@ -399,6 +399,24 @@ test('automatic progress is bounded even with fresh ready tasks and is disabled 
   }
 });
 
+test('a later shift only resumes planning after a fresh milestone', async (t) => {
+  const f = await fixture(t);
+  f.defer();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  assert.equal(f.progress.next(f.run), true);
+  t.mock.timers.tick(48 * 3600000);
+  assert.equal(f.progress.next(f.run), false);
+  const task = { id: 'next', status: 'pending', owner: null, dependsOn: [] };
+  f.store.put('task-board', {
+    id: f.run.id,
+    revision: 2,
+    tasks: [{ ...task, id: 'prior', status: 'done' }, task],
+  });
+  assert.equal(f.progress.next(f.run), true);
+  assert.equal(f.progress.next(f.run), false);
+  assert.equal(f.store.eventsForRun('run', ['cognitive.intervention']).at(-1)?.data.attempt, 1);
+});
+
 test('lost audit records and an echoed assertion are never completion evidence', async (t) => {
   const f = await fixture(t);
   f.defer();

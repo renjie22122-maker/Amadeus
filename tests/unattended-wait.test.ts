@@ -61,6 +61,7 @@ function fixture(t: TestContext) {
     store,
     bus,
     controller,
+    gate,
     raw,
     cmd,
     mcp,
@@ -98,12 +99,43 @@ test('only repeated active status reads back off, with a bounded local timer and
   assert.equal(f.store.eventsForRun('run', ['tool.started']).length, 0);
 });
 
+test('finishing an unfinished plan waits only for this run’s own live generation', async (t) => {
+  const f = fixture(t);
+  const finish = () => f.gate.beforeFinal(f.run, f.chat, f.controller.signal);
+  f.store.put('task-board', { id: f.run.id, tasks: [{ status: 'pending' }] });
+  const job = { ...f.raw, createdAt: Date.now() - 48 * 3600000 };
+  f.store.put('media-job', job);
+  await finish();
+  assert.deepEqual(f.waits(), []);
+  f.store.put('effect-reference', {
+    id: 'e',
+    protocol: 'media-job',
+    jobId: job.id,
+    runId: f.run.id,
+  });
+  const waiting = finish();
+  const ms = f.waits()[0];
+  assert.ok(ms <= 24 * 3600000 && ms > 23 * 3600000);
+  f.emit('command.background', { ...f.cmd, status: 'completed' });
+  assert.deepEqual(f.wakes(), []);
+  const result = { ...job, status: 'completed' };
+  f.store.put('media-job', result);
+  f.emit('media.updated', { job: result });
+  assert.equal(await waiting, true);
+  f.clean();
+  assert.deepEqual(f.wakes(), ['changed']);
+  f.consume();
+  await finish();
+  assert.equal(f.waits().length, 1);
+});
+
 test('same-state media heartbeats and other tasks are ignored, a changed receipt wakes immediately', async (t) => {
   const f = fixture(t);
   await f.batch();
   const waiting = f.batch();
   f.emit('media.updated', { job: { ...f.raw, updatedAt: 123 } });
   f.emit('media.updated', { job: { ...f.raw, status: 'completed' } }, 'different-run');
+  f.emit('command.background', { ...f.cmd, status: 'completed' });
   f.emit('user.message', {}, 'different-run');
   assert.equal(f.bus.listenerCount('event'), 1);
   const receipt = { ...f.raw, status: 'failed', error: 'untrusted error' };

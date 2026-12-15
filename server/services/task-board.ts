@@ -6,8 +6,11 @@ import { z } from 'zod';
 import type { Conversation, Run } from '../../shared/types.js';
 import { Store } from '../storage/store.js';
 import { terminal } from '../foundation/lifecycle.js';
-import type { ArtifactStamp } from './verification.js';
+import type { CommandJob } from '../contracts/ports.js';
+import { waitingForEffect } from './effect-recovery-protocols.js';
+import type { ArtifactStamp, TaskObservation } from './verification.js';
 import { assert } from '../foundation/errors.js';
+import { batchNotComplete } from '../foundation/job-receipt.js';
 export const taskInput = z.object({
   id: z.string().min(1).max(80),
   kind: z.enum(['inspect', 'implement', 'verify', 'deliver']).optional(),
@@ -83,6 +86,100 @@ export function rootRun(store: Store, run: Run): string {
   }
   return run.id;
 }
+
+// Task bookkeeping only. Never settle an effect here or relax run completion or handoff.
+export function taskEffectState(store: Store, run: Run) {
+  const active: Pick<CommandJob, 'id' | 'createdAt'>[] = [];
+  const now = Date.now();
+  for (const effect of store.unknownEffects(run.conversationId)) {
+    if (
+      run.recoveryOnly ||
+      run.status !== 'running' ||
+      effect.run_id !== run.id ||
+      effect.tool !== 'background_command'
+    )
+      return { unknown: true, active: [] };
+    const wait = waitingForEffect(store, effect, run.conversationId);
+    const job = wait && store.maybe<CommandJob>('command-job', wait.jobId);
+    // The command service updates the receipt every five seconds, including for quiet jobs.
+    if (
+      !job ||
+      (!job.explicitlyBackground &&
+        !store.db
+          .prepare(
+            "SELECT 1 FROM events WHERE conversation_id=? AND run_id=? AND type='command.yielded' AND json_extract(data,'$.id')=? LIMIT 1",
+          )
+          .get(run.conversationId, run.id, job.id)) ||
+      job.error ||
+      job.errorCode ||
+      !Number.isSafeInteger(job.createdAt) ||
+      !Number.isSafeInteger(job.updatedAt) ||
+      job.createdAt > job.updatedAt ||
+      job.updatedAt > now ||
+      now - job.updatedAt > 30_000
+    )
+      return { unknown: true, active: [] };
+    let args;
+    try {
+      args = JSON.parse(effect.args);
+    } catch {
+      return { unknown: true, active: [] };
+    }
+    if (
+      args?.command !== job.command ||
+      args?.cwd !== job.cwd ||
+      args?.timeoutSeconds !== job.timeoutSeconds
+    )
+      return { unknown: true, active: [] };
+    active.push({ id: job.id, createdAt: job.createdAt });
+  }
+  return { unknown: false, active };
+}
+
+// A successful scheduling call or readiness observation is not a successful job.
+function finishedReceipt(data: { name: string; output: string }) {
+  if (
+    ![
+      'run_command',
+      'wait_background_command',
+      'background_commands',
+      'media_status',
+      'generate_media',
+      'transcribe_media',
+      'mcp_job',
+      'mcp_call',
+    ].includes(data.name)
+  )
+    return true;
+  let receipt;
+  try {
+    receipt = JSON.parse(data.output);
+  } catch {
+    return data.name === 'mcp_call';
+  }
+  if (data.name === 'mcp_call' && !receipt?.effectId) return true;
+  if (data.name === 'run_command')
+    return (
+      receipt?.code === 0 &&
+      !receipt.timedOut &&
+      !receipt.aborted &&
+      !batchNotComplete(receipt.stdout)
+    );
+  if (receipt?.status !== 'completed' || receipt.error || receipt.notStarted) return false;
+  if (data.name === 'wait_background_command' || data.name === 'background_commands')
+    return (
+      receipt.result?.code === 0 &&
+      receipt.result.timedOut === false &&
+      !receipt.result.aborted &&
+      !batchNotComplete(receipt.result.stdout) &&
+      !batchNotComplete(receipt.stdout)
+    );
+  return true;
+}
+
+const receiptHelp =
+  'Use inspect_plan for the latest revision and actual tool-result event IDs. If missing, check the finished outputs, inspect_plan again, then update_task with the relevant successful event IDs.';
+
 export class TaskBoard {
   constructor(private store: Store) {}
   get(run: Run): Board {
@@ -209,26 +306,44 @@ export class TaskBoard {
           'TASK_DEPENDENTS',
           'Reopen downstream tasks first.',
         );
-      if (status === 'done' || status === 'pending')
+      const effects =
+        status === 'done' || status === 'pending' ? taskEffectState(this.store, run) : undefined;
+      if (effects)
         assert(
-          !this.store.unknownEffects(run.conversationId).length,
+          !effects.unknown,
           'OUTCOME_UNKNOWN',
-          'Inspect uncertain effects before completion or release.',
+          'Inspect uncertain effects before completion or release. Do not resubmit unresolved operations.',
         );
+      const active = effects?.active || [];
+      const waitHelp = active.length
+        ? ' A background job is still running. For dependent work use wait_background_command ' +
+          JSON.stringify({ id: active[0].id, seconds: 0 }) +
+          ' and check its final result. Do not resubmit.'
+        : '';
+      if (status === 'pending')
+        assert(!active.length, 'TASK_JOB_RUNNING', 'Wait before releasing a task.' + waitHelp);
       if (status === 'done') {
         assert(
           evidence.length > 0,
           'TASK_EVIDENCE',
-          'Completion needs actual tool-result event IDs.',
+          'Completion needs evidence. ' + receiptHelp + waitHelp,
         );
+        const checked = new Set<string>();
+        const earliest = Math.min(...active.map((job) => job.createdAt));
+        let snapshot: string | undefined;
+        const independentHelp =
+          'While jobs run, only earlier stable reads of every declared artifact can close an independent step.' +
+          waitHelp +
+          ' ' +
+          receiptHelp;
         for (const id of evidence) {
           const row = this.store.db
-            .prepare('SELECT run_id,type,data FROM events WHERE id=?')
+            .prepare('SELECT run_id,type,data,created_at FROM events WHERE id=?')
             .get(id) as any;
           assert(
             row?.type === 'tool.completed' && row.run_id,
             'TASK_EVIDENCE',
-            'Evidence must be an existing tool result.',
+            'Evidence must be an existing tool result. ' + receiptHelp + waitHelp,
           );
           const data = JSON.parse(row.data);
           assert(
@@ -274,9 +389,13 @@ export class TaskBoard {
               'team_discuss',
               'handoff_team_role',
               'end_team_participation',
-            ].includes(data.name) && resultSucceeded(data),
+            ].includes(data.name) &&
+              resultSucceeded(data) &&
+              finishedReceipt(data),
             'TASK_EVIDENCE',
-            'A failed tool or plan update is not completion evidence.',
+            'A failed tool, plan update, scheduling or unfinished job is not completion evidence. Follow any pending external receipt without resubmitting. ' +
+              receiptHelp +
+              waitHelp,
           );
           if (task.kind === 'verify')
             assert(
@@ -289,7 +408,40 @@ export class TaskBoard {
             'TASK_EVIDENCE_SCOPE',
             'Evidence belongs to another task tree.',
           );
+          if (active.length) {
+            const observation: TaskObservation | undefined = data.verification?.tasks?.find(
+              (entry: TaskObservation) => entry.taskId === taskId,
+            );
+            // No command can attest to another running command's outcome. Only backfill an
+            // author's earlier artifact observations. Verification still rehashes current files.
+            assert(
+              row.run_id === run.id &&
+                row.created_at < earliest &&
+                (!task.owner || task.owner === run.id) &&
+                task.kind !== 'deliver' &&
+                task.kind !== 'verify' &&
+                data.name === 'read_file' &&
+                data.outcome?.status === 'succeeded' &&
+                data.verification?.passed === true &&
+                observation?.revision === revision &&
+                observation.before?.complete &&
+                observation.after?.complete &&
+                JSON.stringify(observation.before) === JSON.stringify(observation.after) &&
+                (!snapshot || snapshot === JSON.stringify(observation.after)),
+              'TASK_JOB_RUNNING',
+              independentHelp,
+            );
+            snapshot = JSON.stringify(observation.after);
+            for (const path of observation.checkedPaths)
+              if (observation.after.files[path]) checked.add(path);
+          }
         }
+        if (active.length)
+          assert(
+            task.artifacts?.length && task.artifacts.every((path) => checked.has(path)),
+            'TASK_JOB_RUNNING',
+            independentHelp,
+          );
       }
       if (status === 'running')
         startTaskMeasurement(

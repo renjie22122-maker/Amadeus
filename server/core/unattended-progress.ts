@@ -193,12 +193,7 @@ export class UnattendedProgress {
   }
 
   next(run: Run) {
-    if (
-      !this.eligible(run) ||
-      this.attempts >= 6 ||
-      (this.startedAt && Date.now() - this.startedAt > 600000)
-    )
-      return false;
+    if (!this.eligible(run)) return false;
     const requests = deferredRequests(this.store, run);
     const held = requests.filter((h) => !h.item.payload.deferredResolution);
     if (held.some((h) => h.item.payload.autoReview?.failureCode === 'REVIEW_USER_STOP'))
@@ -223,6 +218,13 @@ export class UnattendedProgress {
       ...requests.filter((h) => h.item.payload.deferredResolution).map((h) => 'goal:' + h.item.id),
     ];
     if (this.attempts && !milestones.some((key) => !this.reached.has(key))) return false;
+    // Idle time alone never renews a continuation. A genuinely new milestone
+    // in a later window can unlock the next stage of a multi-day plan.
+    if (this.attempts && Date.now() - this.startedAt >= 600000) {
+      this.startedAt = 0;
+      this.attempts = 0;
+    }
+    if (this.attempts >= 6) return false;
     for (const key of milestones) this.reached.add(key);
     this.startedAt ||= Date.now();
     const attempt = ++this.attempts;

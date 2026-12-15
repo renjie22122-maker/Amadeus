@@ -5,6 +5,7 @@ import sharp from 'sharp';
 import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { prepareInstallation } from './install-manifest.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 if (process.platform !== 'win32' || process.arch !== 'x64')
@@ -66,6 +67,7 @@ await build({
     directories: { output: 'release', buildResources: '.desktop-runtime' },
     extraMetadata: { main: 'desktop/main.mjs', author: 'Amadeus contributors' },
     asar: false,
+    afterPack: async ({ appOutDir }) => prepareInstallation(root, join(appOutDir, 'resources')),
     npmRebuild: false,
     files: [
       'build/**/*',
@@ -97,6 +99,12 @@ await build({
       artifactName: 'Amadeus-Setup-${version}-${arch}.${ext}',
     },
     nsis: {
+      // Direct extraction checks the result instead of staging 26k files
+      // and relying on a second Windows shell copy into the chosen folder.
+      differentialPackage: false,
+      useZip: true,
+      include: join(import.meta.dirname, 'installer.nsh'),
+      shortcutName: 'Amadeus (Standalone)',
       oneClick: false,
       perMachine: false,
       allowElevation: false,

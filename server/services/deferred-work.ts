@@ -1,4 +1,5 @@
 import type { CommandJob, FilePort } from '../contracts/ports.js';
+import { batchNotComplete } from '../foundation/job-receipt.js';
 import type { PendingInput, Run } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
 import { reviewHash } from './review-cache.js';
@@ -147,6 +148,7 @@ export function successfulChecks(store: Store, run: Run, held: Held[]) {
       job.notStarted ||
       !job.effectId ||
       !r.stdout?.trim() ||
+      batchNotComplete(r.stdout) ||
       !r.execution?.backend ||
       r.execution.cwd !== (r.execution.backend === 'docker' ? '/workspace' : job.cwd) ||
       commandScopeSignals(job.command).processTermination ||

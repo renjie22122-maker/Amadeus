@@ -5,10 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import type { Store } from '../storage/store.js';
+import { pendingReceipt, watchWindowMs } from '../foundation/job-receipt.js';
 
 export const promptId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const uuid = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}';
 export function commandReceipts(stdout: string, portable = false) {
+  const handoff = portable ? undefined : pendingReceipt(stdout);
   return [
     ...new Set(
       Array.from(
@@ -23,7 +25,7 @@ export function commandReceipts(stdout: string, portable = false) {
           ),
         ),
         (m) => m[1],
-      ),
+      ).concat(handoff ? [handoff] : []),
     ),
   ];
 }
@@ -86,7 +88,7 @@ export function pendingOutputs(store: Store, task: Owner): Watch[] {
 const validMediaName = (name: string) =>
   /\.(png|jpe?g|gif|webp|avif|bmp|mp4|mov|m4v|mkv|webm|avi)$/i.test(name);
 const origin = 'http://127.0.0.1:8188';
-async function readBounded(
+export async function readBounded(
   response: Response,
   max: number,
   write: (chunk: Uint8Array) => Promise<void>,
@@ -269,19 +271,22 @@ export class OutputMonitor {
         if (files) Object.assign(watch, { state: 'ready', files, error: undefined });
         else {
           watch.firstMiss ??= now;
-          if (now - watch.firstMiss > 86400000)
+          if (now - watch.firstMiss >= watchWindowMs)
             throw new TerminalOutputError(
-              'Receipt still absent or incomplete after 24 hours. Inspect the existing queue job.',
+              'Receipt still absent or incomplete after 72 hours. Inspect the existing queue job.',
             );
-          watch.next = now + 15000;
+          watch.next = now + (now - watch.firstMiss > 3600000 ? 120000 : 15000);
           watch.tries = 0;
+          delete watch.error;
         }
       })
       .catch((error) => {
         watch.error = String(error.message || error).slice(0, 300);
         watch.tries++;
-        if (error instanceof TerminalOutputError || watch.tries >= 5) watch.state = 'failed';
-        else watch.next = now + Math.min(300000, 10000 * 2 ** (watch.tries - 1));
+        watch.firstMiss ??= now;
+        if (error instanceof TerminalOutputError || now - watch.firstMiss >= watchWindowMs)
+          watch.state = 'failed';
+        else watch.next = now + Math.min(300000, 10000 * 2 ** Math.min(5, watch.tries - 1));
       })
       .finally(() => {
         this.busy = false;

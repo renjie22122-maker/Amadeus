@@ -1,5 +1,5 @@
 // Keep native actions in the main process; renderer commands carry no arguments.
-export function desktopMenus({ command, hide, openData, quit, about, toggleDot }) {
+export function desktopMenus({ command, hide, openData, showUninstaller, quit, about, toggleDot }) {
   return [
     {
       label: 'File',
@@ -9,6 +9,9 @@ export function desktopMenus({ command, hide, openData, quit, about, toggleDot }
         { type: 'separator' },
         { label: 'Settings', accelerator: 'CmdOrCtrl+,', click: () => command('settings') },
         { label: 'Open data folder', click: openData },
+        ...(showUninstaller
+          ? [{ label: 'Show uninstaller / 查看卸载程序', click: showUninstaller }]
+          : []),
         { type: 'separator' },
         { label: 'Hide to tray (keep tasks running)', click: hide },
         { label: 'Quit Amadeus', accelerator: 'CmdOrCtrl+Q', click: quit },

@@ -107,8 +107,8 @@ export function SecurityControl({
             )}
             <p className="muted">
               {zh
-                ? '需要你决定的步骤会暂缓。助手会尝试其他可行方案，核对结果并继续独立工作。仍有必要决定时才中断。复核可能产生模型费用，原操作不会自动重试。'
-                : 'Decisions are deferred while the assistant checks alternatives and advances independent work. Unresolved decisions can still interrupt a run. Review may use model credits. Deferred actions are never retried automatically.'}
+                ? '需要你决定的步骤会暂缓，不会自动重试。助手会继续独立工作，必要时仍会中断。复核可能产生模型费用。支持的任务可按回执等待最多 72 小时，仍受任务预算限制。请保持电脑唤醒和后台运行。'
+                : 'Decisions are deferred while independent work continues. Unresolved decisions can still interrupt a run. Review may use model credits. Deferred actions are never retried automatically. Supported jobs can wait up to 72 hours per receipt within task limits. Keep the computer awake and the backend running.'}
             </p>
           </div>
         )}

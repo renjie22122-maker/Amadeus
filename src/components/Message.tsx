@@ -194,9 +194,13 @@ export function Activity({
   const [expanded, setExpanded] = useState(false);
   const label = (e: AgentEvent) =>
     e.type === 'unattended.wait'
-      ? zh
-        ? `等待原任务状态变化，最多 ${e.data.delayMs / 1000} 秒，期间不请求模型`
-        : `Waiting up to ${e.data.delayMs / 1000}s for the original job without model calls`
+      ? e.data.external === 'comfyui'
+        ? zh
+          ? `正在核对原 ComfyUI 任务 ${String(e.data.prompt).slice(0, 8)}，等待期间不调用模型，也不重复提交`
+          : `Watching original ComfyUI job ${String(e.data.prompt).slice(0, 8)} without model calls or resubmission`
+        : zh
+          ? `等待原任务状态变化，最多 ${e.data.delayMs / 1000} 秒，期间不请求模型`
+          : `Waiting up to ${e.data.delayMs / 1000}s for the original job without model calls`
       : e.type === 'unattended.wake'
         ? zh
           ? '等待结束，继续核对任务状态'

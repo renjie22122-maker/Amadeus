@@ -297,6 +297,20 @@ else {
             },
             hide: () => window.hide(),
             openData: () => void shell.openPath(directory),
+            showUninstaller: app.isPackaged
+              ? () => {
+                  const file = join(process.resourcesPath, '..', 'Uninstall Amadeus.exe');
+                  if (existsSync(file)) shell.showItemInFolder(file);
+                  else
+                    void dialog.showMessageBox(window, {
+                      type: 'info',
+                      title: 'Amadeus',
+                      message: '未找到卸载程序 / Uninstaller not found',
+                      detail:
+                        '请在 Windows 设置的“已安装的应用”中查找 Amadeus。若安装未完成，请在原专用安装目录重新安装，再卸载。请保留个人数据目录。\nCheck Installed apps in Windows Settings. If setup was incomplete, reinstall in the original dedicated app folder before uninstalling.',
+                    });
+                }
+              : undefined,
             quit: () => app.quit(),
             toggleDot,
             about: () =>

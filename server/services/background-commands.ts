@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { pendingReceipt } from '../foundation/job-receipt.js';
 import type { Run, Settings } from '../../shared/types.js';
 import { Store, id } from '../storage/store.js';
 import { execute } from './process.js';
@@ -9,6 +10,8 @@ export type { CommandJob } from '../contracts/ports.js';
 
 /** Give the same host guidance on both the completion notification and later job inspection. */
 export function backgroundGuidance(job: CommandJob) {
+  if (job.status === 'completed' && pendingReceipt(job.result?.stdout))
+    return 'The local command ended with an outstanding external receipt. Check that same ID and verify output files before dependent steps. Never infer completion from the wrapper exit code or resubmit the job.';
   if (job.status === 'waiting_approval')
     return 'Approval snapshot only. The reviewer may decide asynchronously. Inspect background_commands with jobId before reporting a blocker. Do not resubmit or ask the user to approve an already answered request.';
   if (!job.notStarted) return;
@@ -180,6 +183,18 @@ export class BackgroundCommands {
         this.store.transaction(() => {
           save();
           this.store.endEffect(job.effectId, JSON.stringify(result).slice(0, 20000));
+          const prompt = pendingReceipt(result.stdout);
+          if (
+            prompt &&
+            job.status === 'completed' &&
+            !result.aborted &&
+            !result.truncated &&
+            result.execution?.backend === 'approval-host'
+          )
+            this.store.event(job.conversationId, job.runId, 'unattended.receipt', {
+              jobId: job.id,
+              prompt,
+            });
         });
       } catch (error) {
         job.error = errorMessage(error);
