@@ -208,25 +208,6 @@ export function Composer({
   const selectedProfile = conversation
     ? profile
     : state.settings.profiles.find((p) => p.id === state.settings.defaultProfileId);
-  const qwen4 = selectedProfile?.reasoningFormat === 'qwen4';
-  const reasoningControl = (
-    <ReasoningSlider
-      key={(conversation?.id || 'new') + ':' + selectedProfile?.id + ':' + optionSaving}
-      label={t('reasoning')}
-      zh={zh}
-      disabled={optionsLocked}
-      value={conversation?.reasoning ?? defaultReasoning(selectedProfile)}
-      efforts={selectedProfile?.efforts || ['auto']}
-      qwen4={qwen4}
-      running={!!running}
-      effective={
-        run && run.conversationId === conversation?.id && run.profileId === selectedProfile?.id
-          ? run.effectiveReasoning
-          : undefined
-      }
-      onChange={(reasoning) => changeOption({ reasoning })}
-    />
-  );
   return (
     <div className="composer-area">
       <div className="composer-width">
@@ -495,7 +476,6 @@ export function Composer({
 
               {conversation && (
                 <>
-                  {!qwen4 && reasoningControl}
                   <DelegationControl
                     running={!!running}
                     mode={conversation.teamMode || 'auto'}
@@ -527,8 +507,8 @@ export function Composer({
                           ? '此任务运行时无法更改设置。'
                           : 'Settings are fixed for this run.'
                         : zh
-                          ? '模型和思考从下次主模型请求生效，协作设置仅影响后续委派。'
-                          : 'Model and reasoning changes apply to the next main request. Team changes apply to future delegation.'}
+                          ? '协作设置仅影响后续委派。'
+                          : 'Team changes apply to future delegation.'}
                     </small>
                   )}
                 </>
@@ -574,7 +554,26 @@ export function Composer({
                   await saveOptions(patch, id);
                 }}
               />
-              {qwen4 && reasoningControl}
+              {selectedProfile && (
+                <ReasoningSlider
+                  key={(conversation?.id || 'new') + ':' + selectedProfile.id + ':' + optionSaving}
+                  label={t('reasoning')}
+                  zh={zh}
+                  disabled={optionsLocked}
+                  value={conversation?.reasoning ?? defaultReasoning(selectedProfile)}
+                  efforts={selectedProfile.efforts || ['auto']}
+                  qwen4={selectedProfile.reasoningFormat === 'qwen4'}
+                  running={!!running}
+                  effective={
+                    run &&
+                    run.conversationId === conversation?.id &&
+                    run.profileId === selectedProfile.id
+                      ? run.effectiveReasoning
+                      : undefined
+                  }
+                  onChange={(reasoning) => changeOption({ reasoning })}
+                />
+              )}
               {conversation && (
                 <>
                   <SecurityControl
@@ -591,15 +590,7 @@ export function Composer({
                 type="button"
                 className="icon"
                 aria-label={zh ? '更多输入选项' : 'More message options'}
-                title={
-                  qwen4
-                    ? zh
-                      ? '输入建议与协作'
-                      : 'Suggestions and delegation'
-                    : zh
-                      ? '输入建议、推理与协作'
-                      : 'Suggestions, reasoning and delegation'
-                }
+                title={zh ? '输入建议与协作' : 'Suggestions and delegation'}
                 aria-expanded={more}
                 aria-controls="composer-options"
                 onClick={() => setMore((v) => !v)}

@@ -1,16 +1,8 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { Brain } from 'lucide-react';
 import { ControlPopover } from './ControlPopover';
-import { qwen4Name } from '../reasoning';
+import { reasoningName } from '../reasoning';
 const order = ['auto', 'none', 'low', 'medium', 'high', 'max'];
-const names: Record<string, [string, string]> = {
-  auto: ['Auto', '自动'],
-  none: ['Off', '关闭'],
-  low: ['Light', '轻量'],
-  medium: ['Standard', '标准'],
-  high: ['Deep', '深入'],
-  max: ['Maximum', '充分'],
-};
 const descriptions: Record<string, [string, string]> = {
   auto: ['Use the model’s default reasoning setting.', '使用当前模型的默认推理设置。'],
   none: ['Request no additional reasoning from this model.', '请求模型关闭额外推理。'],
@@ -56,8 +48,7 @@ export function ReasoningSlider({
   const index = Math.max(0, choices.indexOf(draft)),
     selected = choices[index],
     lang = zh ? 1 : 0;
-  const name = (level: string) =>
-    qwen4 ? qwen4Name(level, zh) : (names[level] || names.auto)[lang];
+  const name = (level: string) => reasoningName(level, zh);
   const showEffective = qwen4 && value === 'auto' && effective && effective !== 'auto';
   const choose = (v: string) => {
     setDraft(v);
@@ -122,7 +113,7 @@ export function ReasoningSlider({
             {zh ? '最近一次请求' : 'Last request'} · {name(effective)}
           </div>
         )}
-        {qwen4 && running && (
+        {running && (
           <div>
             {zh ? '修改从下一次主模型请求生效。' : 'Changes apply to the next main request.'}
           </div>

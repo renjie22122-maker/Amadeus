@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { chromium, expect } from '@playwright/test';
 import { uiStyles } from './ui-styles.js';
 
-test('Qwen4 offers five effort levels before and during chats, and persists a profile default', async (t) => {
+test('Qwen4 and DeepSeek share one reasoning control across model changes and live requests', async (t) => {
   const edge = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
   let browser;
   try {
@@ -40,8 +40,8 @@ test('Qwen4 offers five effort levels before and during chats, and persists a pr
       const c={id:'chat',profileId:local.id,reasoning:'none',permission:'ask'};
       function App(){
         const [conversation,setConversation]=useState(),[run,setRun]=useState();
-        window.start=()=>setRun({id:'task',conversationId:c.id,profileId:'local',reasoning:'auto',
-          depth:0,status:'running',effectiveReasoning:'low'});
+        window.start=()=>setRun({id:'task',conversationId:c.id,profileId:conversation.profileId,reasoning:'auto',
+          depth:0,status:'running',effectiveReasoning:conversation.profileId==='local'?'low':undefined});
         window.finish=()=>setRun(null);
         const update=async (patch,id)=>{
           window.last={patch,id};
@@ -101,6 +101,17 @@ test('Qwen4 offers five effort levels before and during chats, and persists a pr
   }
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const effort = page.locator('.composer-controls').getByRole('button', { name: /^思考/ });
+  const more = button('更多输入选项');
+  const checkPlacement = async () => {
+    await expect(effort).toBeVisible();
+    await expect(page.locator('.composer-controls .control-chip').nth(1)).toContainText('思考');
+    await expect(more).toHaveAttribute('title', '输入建议与协作');
+    await more.click();
+    await expect(page.locator('#composer-options')).toContainText('输入建议');
+    await expect(page.locator('#composer-options')).toContainText('协作');
+    await expect(page.getByRole('button', { name: /^思考/ })).toHaveCount(1);
+    await more.click();
+  };
   const expected = ['自动', '关闭', '轻度', '充分', '极高'];
   await expect(effort).toContainText('关闭');
   await effort.click();
@@ -138,14 +149,31 @@ test('Qwen4 offers five effort levels before and during chats, and persists a pr
     id: 'chat',
     patch: { profileId: 'cloud', reasoning: 'auto' },
   });
-  await expect(effort).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await checkPlacement();
+  await expect(effort).toContainText('自动');
+  await page.evaluate('window.start()');
+  await effort.click();
+  await expect(page.locator('.effort-stops button')).toHaveText(['自动', '充分', '极高']);
+  await expect(page.locator('.control-description')).toContainText('默认推理设置');
+  await expect(page.locator('.control-note')).toContainText('下一次主模型请求');
+  await button('充分').click();
+  await expect(effort).toContainText('充分');
+  assert.deepEqual(await page.evaluate('window.last'), {
+    id: 'chat',
+    patch: { reasoning: 'high', liveRunId: 'task' },
+  });
+  await page.evaluate('window.finish()');
+  await page.setViewportSize({ width: 360, height: 740 });
+  await checkPlacement();
+  await button('Cloud').click();
   await page.locator('.model-option').filter({ hasText: 'Qwen4' }).click();
   assert.deepEqual(await page.evaluate('window.last'), {
     id: 'chat',
     patch: { profileId: 'local', reasoning: 'none' },
   });
   await page.keyboard.press('Escape');
-  await page.setViewportSize({ width: 360, height: 740 });
+  await checkPlacement();
   await effort.click();
   const bounds = await page.locator('.control-popover').boundingBox();
   assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 360);

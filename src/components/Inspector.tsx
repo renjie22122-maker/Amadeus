@@ -4,7 +4,7 @@ import { X } from 'lucide-react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { Conversation, Project } from '../../shared/types';
 import { defaultReasoning } from '../../shared/model-metadata';
-import { qwen4Name } from '../reasoning';
+import { reasoningName } from '../reasoning';
 import type { Action, RunView, UiState } from '../types';
 
 interface InspectorProps {
@@ -183,7 +183,7 @@ export function Inspector({
                     ) && (
                       <>
                         <dt>{zh ? '最近一次请求的推理强度' : 'Last request effort'}</dt>
-                        <dd>{qwen4Name(run.effectiveReasoning, zh)}</dd>
+                        <dd>{reasoningName(run.effectiveReasoning, zh)}</dd>
                       </>
                     )}
                   <dt>{t('Input')}</dt>

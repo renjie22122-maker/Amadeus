@@ -13,7 +13,7 @@ import { McpExamples } from '../components/McpExamples';
 import { ApprovalSettings } from '../components/ApprovalSettings';
 import { MediaSettings } from '../components/MediaSettings';
 import { matchModel, qwen4Efforts } from '../../shared/model-metadata';
-import { qwen4Name } from '../reasoning';
+import { reasoningName } from '../reasoning';
 import { PlugZap, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useEffect, useState, useRef } from 'react';
 import { api } from '../api';
@@ -393,7 +393,7 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
                       >
                         {qwen4Efforts.map((level) => (
                           <option key={level} value={level}>
-                            {qwen4Name(level, zh)}
+                            {reasoningName(level, zh)}
                           </option>
                         ))}
                       </select>
