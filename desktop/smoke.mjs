@@ -122,6 +122,16 @@ try {
   const attachmentFolder = join(data, 'attachments', 'desktop-fixture');
   mkdirSync(attachmentFolder, { recursive: true });
   copyFileSync(join(directory, 'settings-seed.json'), join(attachmentFolder, 'example.json'));
+  const still = { id: 'still', name: 'icon.png', mime: 'image/png' };
+  const stillPath = join(attachmentFolder, still.name);
+  copyFileSync(join(import.meta.dirname, 'icon.png'), stillPath);
+  store.put('attachment', {
+    ...still,
+    conversationId: 'chat',
+    path: stillPath,
+    messageEventId: -1,
+  });
+  store.event('chat', 'run', 'file.attached', { attachment: still });
   store.put('attachment', {
     id: 'desktop-fixture',
     conversationId: 'chat',
@@ -161,6 +171,32 @@ try {
   };
   enter('launch');
   const page = await launch();
+  async function checkEmbeddedFullscreen(allow) {
+    await page.evaluate((policy) => {
+      const frame = document.createElement('iframe');
+      frame.name = 'fullscreen-probe';
+      frame.allow = policy;
+      document.body.append(frame);
+    }, allow);
+    const probe = page.frame({ name: 'fullscreen-probe' });
+    assert.ok(probe);
+    assert.equal(
+      await probe.evaluate(() =>
+        Promise.race([
+          document.documentElement.requestFullscreen().then(
+            () => true,
+            () => false,
+          ),
+          new Promise((resolve) => setTimeout(() => resolve(!!document.fullscreenElement), 1000)),
+        ]),
+      ),
+      false,
+      'Embedded previews must not inherit app fullscreen permission',
+    );
+    await page.locator('iframe[name=fullscreen-probe]').evaluate((frame) => frame.remove());
+  }
+  enter('preview fullscreen policy');
+  await checkEmbeddedFullscreen("fullscreen 'none'");
   enter('clipboard and notification permissions');
   // Check the actual Electron session without replacing the user's clipboard.
   assert.deepEqual(
@@ -218,6 +254,25 @@ try {
   });
   const chat = page.locator('[data-conversation-id="chat"]');
   await chat.locator('.chat-select').click();
+  enter('attachment viewer fullscreen');
+  await page.locator('.local-media-attachment img[alt="icon.png"]').click();
+  const viewer = page.locator('dialog[open] .media-viewer');
+  await viewer.getByRole('button', { name: /^(原始尺寸|Actual size)$/ }).click();
+  assert.ok(
+    await viewer
+      .locator('img')
+      .evaluate((img) => img.clientWidth === img.naturalWidth && img.naturalWidth > 0),
+  );
+  await viewer.getByRole('button', { name: /^(全屏|Full screen)$/ }).click();
+  await page.waitForFunction(() => document.fullscreenElement?.classList.contains('media-shell'));
+  await viewer.getByRole('button', { name: /^(退出全屏|Exit full screen)$/ }).click();
+  await page.waitForFunction(() => !document.fullscreenElement);
+  await viewer.getByRole('button', { name: /^(关闭查看器|Close viewer)$/ }).click();
+  // A denied request reaching Electron can remain pending. Real previews block
+  // it at the iframe policy first. Test the shell's second guard separately.
+  enter('same-origin iframe permission');
+  await checkEmbeddedFullscreen('fullscreen *');
+  enter('copy code');
   await page.locator('.code-bar button').click();
   assert.equal(await page.evaluate(() => window.copiedText), code);
   await chat.locator('.chat-more').click();

@@ -1,0 +1,205 @@
+/* Inline previews stay inside the message. The viewer itself lives in the dialog layer. */
+.media-image,
+.media-video {
+  position: relative;
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+  line-height: 0;
+}
+button.media-image {
+  border: 0;
+  padding: 0;
+  cursor: zoom-in;
+  background: transparent;
+}
+.media-image img,
+.media-video video {
+  display: block;
+}
+.workbench .media-image,
+.workbench .media-video {
+  width: 100%;
+}
+.media-image > span[aria-hidden],
+.media-expand > span {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px;
+  border-radius: 8px;
+  background: #101116cf;
+  color: white;
+  font-size: 13px;
+  line-height: 1.15;
+  box-shadow: 0 1px 6px #0003;
+  pointer-events: none;
+}
+.media-image > span[aria-hidden] {
+  opacity: 0;
+}
+.media-image:is(:hover, :focus-visible) > span[aria-hidden] {
+  opacity: 1;
+}
+.media-thumbnail-error {
+  display: inline-flex;
+  gap: 8px;
+  line-height: 1.45;
+  align-items: center;
+  overflow-wrap: anywhere;
+  padding: 10px;
+  background: var(--surface2);
+  border-radius: 8px;
+}
+.media-image:has(.media-thumbnail-error) > span[aria-hidden] {
+  display: none;
+}
+/* The middle of a video opens the viewer. Leave the native control strip interactive. */
+button.media-expand {
+  position: absolute;
+  inset: 0 0 min(64px, 45%) 0;
+  background: transparent;
+  padding: 0;
+  border: 0;
+  cursor: zoom-in;
+}
+.media-expand:is(:hover, :focus-visible) > span {
+  background: #101116;
+}
+dialog.modal-backdrop:has(.media-viewer) {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  padding: var(--desktop-titlebar-h, 0px) 0 0;
+  -webkit-app-region: no-drag;
+}
+dialog.modal-backdrop .modal.media-viewer {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border: 0;
+  padding: 0;
+  border-radius: 0;
+}
+.media-shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  color-scheme: dark;
+  background: #0c0d10;
+  color: #f4f4f6;
+  -webkit-app-region: no-drag;
+}
+.media-shell:fullscreen {
+  padding: 0;
+  background: black;
+}
+.media-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 9px 14px;
+  background: #191a20;
+  border-bottom: 1px solid #ffffff16;
+}
+.media-caption {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+}
+.media-caption strong {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 500;
+}
+.media-dimensions,
+.media-shell > small {
+  font-variant-numeric: tabular-nums;
+  color: #bbbcc6;
+  font-size: 13px;
+  margin: 0 12px;
+}
+.media-shell button {
+  min-width: 38px;
+  min-height: 38px;
+  color: #e0e1eb;
+  font-size: 14px;
+  font-weight: 500;
+}
+.media-shell button:hover {
+  background: #ffffff1c;
+}
+.media-shell button[aria-pressed='true'] {
+  color: #d3c6ff;
+  background: #b8a3ff26;
+}
+.media-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.media-stage:focus-visible {
+  outline: 1px solid #b8a3ff;
+  outline-offset: -1px;
+}
+.media-stage > * {
+  flex: none;
+  margin: auto;
+}
+.media-loading {
+  position: absolute;
+  inset: 0;
+  width: max-content;
+  height: max-content;
+  pointer-events: none;
+}
+.media-stage img {
+  cursor: grab;
+  user-select: none;
+}
+.media-stage img:active {
+  cursor: grabbing;
+}
+.media-stage.is-fit img {
+  cursor: zoom-in;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+.media-stage.is-fit video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+@media (max-width: 740px) {
+  .media-toolbar {
+    padding: 6px;
+    justify-content: center;
+    gap: 2px;
+  }
+  .media-toolbar button span {
+    display: none;
+  }
+  .media-caption {
+    flex-basis: 100%;
+    padding-left: 8px;
+    min-height: 26px;
+  }
+  .media-dimensions {
+    margin-right: 8px;
+    max-width: 42%;
+    text-align: right;
+  }
+}

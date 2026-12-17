@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { attachmentAction } from '../attachment-action';
 import { Download, FileText } from 'lucide-react';
 import { useCopyText } from './CopyButton';
+import { MediaImage, MediaVideo, useMediaViewer } from './MediaViewer';
 export function AttachmentPreview({
   attachment: a,
   compact = false,
@@ -20,6 +21,8 @@ export function AttachmentPreview({
   };
 }) {
   const workbench = useWorkbench();
+  const viewer = useMediaViewer();
+  const kind = attachmentKind(a);
   const [failed, setFailed] = useState(false);
   const url = '/api/attachments/' + encodeURIComponent(a.id);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null),
@@ -134,16 +137,9 @@ export function AttachmentPreview({
       {fallback}
       {notice && <small role="alert">{notice}</small>}
       {!compact &&
-        (attachmentKind(a) === 'video' ? (
-          <video
-            onError={() => setFailed(true)}
-            controls
-            playsInline
-            preload="metadata"
-            src={url + '?inline=1'}
-            aria-label={a.name}
-          />
-        ) : attachmentKind(a) === 'audio' ? (
+        (kind === 'video' ? (
+          <MediaVideo onError={() => setFailed(true)} src={url + '?inline=1'} name={a.name} />
+        ) : kind === 'audio' ? (
           <audio
             onError={() => setFailed(true)}
             controls
@@ -151,10 +147,8 @@ export function AttachmentPreview({
             src={url + '?inline=1'}
             aria-label={a.name}
           />
-        ) : attachmentKind(a) === 'image' ? (
-          <a href={url + '?preview=1'} target="_blank" rel="noopener noreferrer">
-            <img src={url + '?preview=1'} alt={a.name} loading="lazy" />
-          </a>
+        ) : kind === 'image' ? (
+          <MediaImage src={url + '?preview=1'} alt={a.name} />
         ) : null)}
       {failed && <small>无法预览，可下载查看 / Preview unavailable; download below.</small>}
       {workbench ? (
@@ -162,7 +156,11 @@ export function AttachmentPreview({
           <button
             className="file-download-card"
             aria-label={'打开 / Open · ' + a.name}
-            onClick={() => workbench(a)}
+            onClick={() => {
+              if (compact && viewer && (kind === 'image' || kind === 'video'))
+                viewer.open({ kind, src: url + '?inline=1', name: a.name });
+              else workbench(a);
+            }}
           >
             <FileText size={22} aria-hidden="true" />
             <span className="file-download-info">

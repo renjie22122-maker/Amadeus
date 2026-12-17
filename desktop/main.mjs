@@ -374,8 +374,8 @@ else {
         if (!backend.url || new URL(url).origin !== backend.url) event.preventDefault();
       });
       const session = window.webContents.session;
-      // Only the app shell needs to copy or notify. Same-origin previews and
-      // attachments must not inherit these permissions from the shared session.
+      // Copy, notifications and user-initiated fullscreen belong to the app shell.
+      // Previews and attachments share the session but must not inherit its grants.
       function appPage(contents, details) {
         if (
           !backend.url ||
@@ -391,16 +391,20 @@ else {
       let notificationsAllowed = false;
       session.setPermissionCheckHandler((contents, permission, origin, details) => {
         if (permission === 'media') return origin === backend.url;
-        if (permission !== 'clipboard-sanitized-write' && permission !== 'notifications')
+        if (
+          permission !== 'clipboard-sanitized-write' &&
+          permission !== 'fullscreen' &&
+          permission !== 'notifications'
+        )
           return false;
         return (
           appPage(contents, details) &&
           URL.parse(origin)?.origin === backend.url &&
-          (permission === 'clipboard-sanitized-write' || notificationsAllowed)
+          (permission !== 'notifications' || notificationsAllowed)
         );
       });
       session.setPermissionRequestHandler(async (contents, permission, callback, details) => {
-        if (permission === 'clipboard-sanitized-write') {
+        if (permission === 'clipboard-sanitized-write' || permission === 'fullscreen') {
           callback(appPage(contents, details));
           return;
         }

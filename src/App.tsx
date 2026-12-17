@@ -32,6 +32,7 @@ import { conversationMarkdown } from './conversation-copy';
 import { ConversationSchedules } from './components/ConversationSchedules';
 import { mediaTimeline } from './media-timeline';
 import { MediaGallery } from './components/MediaGallery';
+import { MediaViewerProvider } from './components/MediaViewer';
 import { TeamManagement } from './components/TeamManagement';
 import { TeamChat } from './components/TeamChat';
 import { ConversationStatus } from './components/ConversationStatus';
@@ -812,7 +813,7 @@ export function App() {
         </button>
       </div>
     );
-  return (
+  const workspace = (
     <div className={'app ' + (!sidebar ? 'no-sidebar' : '')}>
       {'amadeusDesktop' in window && (
         <div className="desktop-titlebar">
@@ -1671,5 +1672,10 @@ export function App() {
         </div>
       )}
     </div>
+  );
+  return (
+    <MediaViewerProvider zh={language === 'zh'} events={detail?.events}>
+      {workspace}
+    </MediaViewerProvider>
   );
 }

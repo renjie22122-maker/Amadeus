@@ -1,5 +1,6 @@
 import { mediaCostLabel } from '../../shared/media-billing';
 import { ModelPreview } from './ModelPreview';
+import { MediaImage, MediaVideo } from './MediaViewer';
 import { useState } from 'react';
 import { api } from '../api';
 export function MediaGallery({ conversationId, jobs, zh, onText }: any) {
@@ -50,9 +51,9 @@ export function MediaGallery({ conversationId, jobs, zh, onText }: any) {
                 {f.preview ? (
                   <ModelPreview src={url} />
                 ) : f.mime.startsWith('image/') ? (
-                  <img loading="lazy" src={url} alt={j.prompt} />
+                  <MediaImage src={url} alt={j.prompt || f.name} name={f.name} />
                 ) : f.mime.startsWith('video/') ? (
-                  <video controls preload="metadata" src={url} />
+                  <MediaVideo src={url} name={f.name} />
                 ) : f.mime.startsWith('audio/') ? (
                   <audio controls preload="metadata" src={url} />
                 ) : null}

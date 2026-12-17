@@ -8,6 +8,7 @@ import rehypeHighlight from 'rehype-highlight';
 import 'katex/dist/katex.min.css';
 import 'highlight.js/styles/github-dark.css';
 import { CopyButton } from './CopyButton';
+import { MediaImage, MediaVideo, useMediaViewer } from './MediaViewer';
 import React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -15,6 +16,50 @@ function plain(node: any): string {
   if (typeof node === 'string') return node;
   if (Array.isArray(node)) return node.map(plain).join('');
   return node?.props ? plain(node.props.children) : '';
+}
+function MediaLink({ node, ...props }: any) {
+  const viewer = useMediaViewer();
+  const kind = localMediaKind(props.href || '');
+  function hasImage(child: any): boolean {
+    return child.tagName === 'img' || child.children?.some(hasImage);
+  }
+  // Separate the link action so an image button is never nested inside it.
+  const linkedImage = node?.children?.some(hasImage);
+  const link = (
+    <a
+      {...props}
+      target={kind ? undefined : '_blank'}
+      rel="noopener noreferrer"
+      onClick={(event) => {
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        if (viewer?.openLink(props.href || '')) event.preventDefault();
+      }}
+    >
+      {linkedImage ? (
+        <span aria-label={viewer?.zh ? '打开链接' : 'Open link'}>↗</span>
+      ) : (
+        props.children
+      )}
+    </a>
+  );
+  if (linkedImage)
+    return (
+      <>
+        {props.children}
+        {link}
+      </>
+    );
+  if (!kind) return link;
+  return (
+    <span className="inline-media">
+      {kind === 'video' ? (
+        <MediaVideo src={props.href} name={plain(props.children) || props.href} />
+      ) : (
+        <audio controls preload="metadata" src={props.href} />
+      )}
+      {link}
+    </span>
+  );
 }
 function Code({ children }: any) {
   const interaction = React.useContext(PreviewContext);
@@ -69,22 +114,8 @@ const options = {
   ],
   components: {
     pre: Code,
-    a: ({ node: _node, ...props }: any) => {
-      const kind = localMediaKind(props.href || '');
-      return kind ? (
-        <span className="inline-media">
-          {kind === 'video' ? (
-            <video controls preload="metadata" src={props.href} />
-          ) : (
-            <audio controls preload="metadata" src={props.href} />
-          )}
-          <a {...props} />
-        </span>
-      ) : (
-        <a {...props} target="_blank" rel="noopener noreferrer" />
-      );
-    },
-    img: ({ node: _node, ...props }: any) => <img {...props} loading="lazy" decoding="async" />,
+    a: MediaLink,
+    img: ({ node: _node, ...props }: any) => <MediaImage {...props} />,
     blockquote: ({ node, children, ...props }: any) => (
       <blockquote {...props}>
         {(props['data-speaker'] || node?.properties?.dataSpeaker) && (

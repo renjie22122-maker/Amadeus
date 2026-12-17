@@ -9,6 +9,7 @@ import { previewDocument } from '../markdown-rich';
 import type { AgentEvent } from '../../shared/types';
 import { WorkbenchContext as Context, type WorkbenchFile as File } from '../workbench-context';
 import { OfficePreview } from './OfficePreview';
+import { MediaImage, MediaVideo } from './MediaViewer';
 const PdfPreview = lazy(() => import('./PdfPreview'));
 function FileView({
   file,
@@ -166,14 +167,13 @@ function FileView({
           />
         </>
       ) : image ? (
-        <img className="workbench-image" alt={file.name} src={url + '?preview=1'} />
+        <MediaImage className="workbench-image" alt={file.name} src={url + '?preview=1'} />
       ) : media ? (
         kind === 'video' ? (
-          <video
+          <MediaVideo
             key={mediaAttempt}
             onError={() => setMediaFailed(true)}
-            controls
-            preload="metadata"
+            name={file.name}
             src={url + '?inline=1'}
           />
         ) : (
@@ -221,6 +221,7 @@ function FileView({
               </p>
               <iframe
                 title={file.name}
+                allow="fullscreen 'none'"
                 sandbox={svg ? '' : 'allow-scripts'}
                 referrerPolicy="no-referrer"
                 srcDoc={previewDocument(result.text)}
@@ -434,7 +435,7 @@ export function WorkbenchProvider({
                         <p>
                           {frame.data.capability} · {new Date(frame.createdAt).toLocaleString()}
                         </p>
-                        <img
+                        <MediaImage
                           className="workbench-image"
                           src={
                             '/api/attachments/' +

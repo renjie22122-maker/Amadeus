@@ -346,6 +346,7 @@ export function CodePreview({
               ref={frame}
               key={version}
               title="Interactive HTML preview"
+              allow="fullscreen 'none'"
               sandbox="allow-scripts"
               referrerPolicy="no-referrer"
               srcDoc={previewDocument(

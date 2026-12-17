@@ -4,7 +4,7 @@ import React from 'react';
 import Markdown from 'react-markdown';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { richMarkdown, localMediaKind, previewDocument } from '../src/markdown-rich.js';
-import { mediaTimeline } from '../src/media-timeline.js';
+import { linkedMedia, mediaTimeline } from '../src/media-timeline.js';
 const render = (s: string) =>
   renderToStaticMarkup(
     React.createElement(Markdown, { remarkPlugins: [richMarkdown], children: s }),
@@ -37,6 +37,38 @@ test('media classification does not auto-embed remote URLs and preview denies ho
   const html = previewDocument('<button>Simulate</button>');
   assert.match(html, /connect-src 'none'/);
   assert.match(html, /form-action 'none'/);
+});
+test('only resolve media links backed by matching receipts, excluding unrelated and remote links', () => {
+  const events: any[] = [
+    {
+      type: 'user.message',
+      data: {
+        attachments: [
+          { id: 'a', name: 'still.png', mime: 'image/png' },
+          { id: 'b', name: 'text.md', mime: 'text/markdown' },
+        ],
+      },
+    },
+    {
+      type: 'media.updated',
+      conversationId: 'chat',
+      data: { job: { id: 'job', outputs: [{ id: '0', name: 'clip.webm', mime: 'video/webm' }] } },
+    },
+  ];
+  assert.equal(
+    linkedMedia('/api/attachments/a?preview=1', events)?.src,
+    '/api/attachments/a?inline=1',
+  );
+  assert.equal(linkedMedia('/api/conversations/chat/media/job/files/0', events)?.kind, 'video');
+  for (const href of [
+    '/api/attachments/b',
+    '/api/attachments/missing',
+    'https://example.com/api/attachments/a',
+    '/api/conversations/other/media/job/files/0',
+    '/api/attachments/a/../b',
+  ]) {
+    assert.equal(linkedMedia(href, events), undefined);
+  }
 });
 test('media updates retain original position even after a later user turn', () => {
   const events: any[] = [
