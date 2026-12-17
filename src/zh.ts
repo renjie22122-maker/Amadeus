@@ -1,8 +1,6 @@
 export const zh: Record<string, string> = {
   'Available models': '可用模型',
   'Select a discovered model': '选择接口返回的模型',
-  'Selecting a model matches declared capabilities. Missing metadata keeps your manual settings.':
-    '选择后自动匹配接口声明的规格；缺失的规格保留手动设置。',
   'Add discovered models to chat selector': '将发现的模型加入对话选项',
   'Models added': '已添加模型',
   'Already configured': '已配置，无需重复添加',
@@ -10,9 +8,6 @@ export const zh: Record<string, string> = {
   'Output truncated; retrying one smaller step':
     '输出达到上限，正在尝试一个更小的步骤（仅重试一次）',
   'Correcting model tool arguments': '正在修正模型工具参数',
-
-  'Output allowance includes reasoning tokens. High reasoning may need a larger limit; the provider must support the value.':
-    '输出额度也包含推理 tokens。高推理等级可能需要更高额度，数值须在模型支持范围内。',
 
   'Close details': '关闭详情',
   Context: '上下文',
@@ -34,7 +29,6 @@ export const zh: Record<string, string> = {
   'Base URL': '接口地址',
   'Reasoning protocol': '推理参数协议',
   'Context window': '上下文容量',
-  'Maximum output tokens': '最大输出 token',
   'Request timeout (seconds)': '单次请求超时（秒）',
   'Vision input supported': '支持图片输入',
   'Supported reasoning levels · confirm with the provider': '可选推理等级 · 以服务商实际支持为准',

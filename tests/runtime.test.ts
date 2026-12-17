@@ -1344,6 +1344,276 @@ test('newly requested operation after recovery is not deduplicated by matching a
   }
 });
 
+function truncatedText(visible: string, pendingToolCalls = 0, overflow = false) {
+  return Object.assign(
+    new AppError(overflow ? 'RESPONSE_SIZE' : 'MODEL_INCOMPLETE', 'limit', 502),
+    {
+      finishReason: 'length',
+      answerCharacters: visible.length,
+      pendingToolCalls,
+      usage: { input: 10, output: 128, cached: 0, measured: true },
+    },
+  );
+}
+
+test('all four wire protocols resume a length stop with bounded context and no tool capability', async (t) => {
+  const { providerFor } = await import('../server/providers/registry.js');
+  const sends: any[] = [];
+  let transport = '';
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    sends.push(JSON.parse(String(init.body)));
+    const first = sends.length === 1;
+    const text = first
+      ? 'Heading\n' + 'word '.repeat(1200) + 'exact boundary'
+      : 'exact boundary end.';
+    const events =
+      transport === 'openai-chat'
+        ? [
+            {
+              choices: [{ delta: { content: text }, finish_reason: first ? 'length' : 'stop' }],
+              usage: { prompt_tokens: 20, completion_tokens: 30 },
+            },
+          ]
+        : transport === 'openai-responses'
+          ? [
+              { type: 'response.output_text.delta', delta: text },
+              {
+                type: first ? 'response.incomplete' : 'response.completed',
+                response: {
+                  status: first ? 'incomplete' : 'completed',
+                  incomplete_details: first ? { reason: 'max_output_tokens' } : undefined,
+                  output: [{ type: 'message' }],
+                  usage: { input_tokens: 20, output_tokens: 30 },
+                },
+              },
+            ]
+          : transport === 'anthropic'
+            ? [
+                { type: 'message_start', message: { id: 'x', usage: { input_tokens: 20 } } },
+                {
+                  type: 'content_block_start',
+                  index: 0,
+                  content_block: { type: 'text', text: '' },
+                },
+                { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+                {
+                  type: 'message_delta',
+                  delta: { stop_reason: first ? 'max_tokens' : 'end_turn' },
+                  usage: { output_tokens: 30 },
+                },
+                { type: 'message_stop' },
+              ]
+            : [
+                {
+                  candidates: [
+                    { content: { parts: [{ text }] }, finishReason: first ? 'MAX_TOKENS' : 'STOP' },
+                  ],
+                  usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 30 },
+                },
+              ];
+    return new Response(events.map((e) => 'data: ' + JSON.stringify(e) + '\n\n').join(''));
+  });
+  for (const kind of ['openai-chat', 'openai-responses', 'anthropic', 'gemini'] as const) {
+    sends.length = 0;
+    transport = kind;
+    const f = await setup({ complete: (req) => providerFor(req.profile).complete(req) });
+    try {
+      f.config.save({
+        ...f.config.get(),
+        profiles: [
+          { ...f.config.profile(), transport: kind, contextWindow: 262144, outputLimit: 131072 },
+        ],
+      });
+      const r = f.runtime.start('chat', 'Write a document');
+      await until(() =>
+        ['completed', 'interrupted', 'failed'].includes(f.store.runHeader(r.id).status),
+      );
+      const done = f.store.runHeader(r.id);
+      assert.equal(done.status, 'completed', kind + ' ' + done.error);
+      assert.equal(done.outputTokens, 60);
+      assert.equal(sends.length, 2);
+      assert.ok(sends[0].tools?.length);
+      assert.equal(sends[1].tools, undefined);
+      const limits = sends.map(
+        (p) => p.max_tokens ?? p.max_output_tokens ?? p.generationConfig.maxOutputTokens,
+      );
+      assert.deepEqual(limits, [32768, 65536]);
+      assert.equal(done.outputBudget?.tokens, 65536);
+      assert.ok(JSON.stringify(sends[1]).includes('exact boundary'));
+      assert.ok(!JSON.stringify(sends[1]).includes('Heading\\nword'));
+      const answers = f.store.eventsForRun(r.id, ['assistant.message']);
+      assert.equal(answers.length, 1);
+      assert.equal(
+        answers[0].data.text,
+        'Heading\n' + 'word '.repeat(1200) + 'exact boundary end.',
+      );
+    } finally {
+      await f.runtime.shutdown();
+      f.store.close();
+    }
+  }
+});
+
+test('a new instruction supersedes the draft before the next continuation request', async (t) => {
+  let calls = 0;
+  const f = await setup({
+    complete: async (req) => {
+      if (++calls === 1) {
+        req.onText('original draft');
+        throw truncatedText('original draft');
+      }
+      assert.ok(req.tools.length);
+      assert.ok(req.messages.some((m) => m.content === 'New instruction'));
+      assert.ok(!req.messages.some((m) => m.content.includes('original draft')));
+      return result('Updated answer');
+    },
+  });
+  t.after(async () => {
+    await f.runtime.shutdown();
+    f.store.close();
+  });
+  const event = f.store.event.bind(f.store);
+  t.mock.method(f.store, 'event', (...args: Parameters<typeof event>) => {
+    const e = event(...args);
+    if (e.type === 'model.output_continuation') f.runtime.steer('chat', 'New instruction');
+    return e;
+  });
+  const r = f.runtime.start('chat', 'First request');
+  await until(() =>
+    ['completed', 'interrupted', 'failed'].includes(f.store.runHeader(r.id).status),
+  );
+  assert.equal(f.store.runHeader(r.id).status, 'completed');
+  assert.deepEqual(
+    f.store.eventsForRun(r.id, ['assistant.message']).map((e) => e.data.text),
+    ['original draft', 'Updated answer'],
+  );
+});
+
+test('text continuations resume only the missing suffix across multiple length and byte stops', async (t) => {
+  const seen: number[] = [];
+  const f = await setup({
+    complete: async (req) => {
+      seen.push(req.profile.maxOutputTokens);
+      if (seen.length === 1)
+        return result('', [{ id: 'once', name: 'list_files', arguments: { path: '.' } }]);
+      if (seen.length === 2) {
+        req.onText('第一章\ncontinuation boundary');
+        throw truncatedText('第一章\ncontinuation boundary');
+      }
+      assert.equal(req.tools.length, 0);
+      assert.match(req.messages.at(-1)!.content, /continuation notice/);
+      assert.equal(req.messages.at(-2)!.role, 'assistant');
+      if (seen.length === 3) {
+        assert.equal(req.messages.at(-2)!.content, '第一章\ncontinuation boundary');
+        req.onText('continuation boundary followed by part two');
+        throw truncatedText('continuation boundary followed by part two', 0, true);
+      }
+      assert.equal(
+        req.messages.at(-2)!.content,
+        '第一章\ncontinuation boundary followed by part two',
+      );
+      const suffix = 'by part two\n结尾';
+      req.onText(suffix);
+      return {
+        ...result(suffix),
+        message: {
+          role: 'assistant' as const,
+          content: suffix,
+          native: [{ type: 'text', text: 'fragment' }],
+        },
+      };
+    },
+  });
+  t.after(async () => {
+    await f.runtime.shutdown();
+    f.store.close();
+  });
+  const r = f.runtime.start('chat', 'Write the document');
+  await until(() =>
+    ['completed', 'interrupted', 'failed'].includes(f.store.runHeader(r.id).status),
+  );
+  const done = f.store.get<import('../shared/types.js').Run>('run', r.id);
+  assert.equal(done.status, 'completed', done.error ?? undefined);
+  assert.equal(done.outputTokens, 260);
+  assert.equal(done.modelCalls, 4);
+  assert.equal(f.store.eventsForRun(r.id, ['tool.started']).length, 1);
+  const answers = f.store.eventsForRun(r.id, ['assistant.message']);
+  assert.equal(answers.length, 1);
+  const expected = '第一章\ncontinuation boundary followed by part two\n结尾';
+  assert.equal(answers[0].data.text, expected);
+  assert.equal(done.checkpoints.at(-1)?.content, expected);
+  assert.equal(done.checkpoints.at(-1)?.native, undefined);
+  assert.deepEqual(
+    f.store.eventsForRun(r.id, ['model.output_continuation']).map((e) => e.data.reason),
+    ['length', 'size'],
+  );
+  assert.equal(f.store.list('output-draft').length, 0);
+});
+
+test('incomplete tools are repaired separately from text and can never be assembled or executed', async (t) => {
+  let calls = 0;
+  const f = await setup({
+    complete: async (req) => {
+      if (++calls === 1) {
+        req.onText('Partial preamble');
+        throw truncatedText('Partial preamble', 1);
+      }
+      assert.ok(req.tools.length);
+      assert.match(req.messages.at(-1)!.content, /None of its tool calls executed/);
+      return result('No changes.');
+    },
+  });
+  t.after(async () => {
+    await f.runtime.shutdown();
+    f.store.close();
+  });
+  const r = f.runtime.start('chat', 'Inspect');
+  await until(() =>
+    ['completed', 'failed', 'interrupted'].includes(f.store.runHeader(r.id).status),
+  );
+  assert.equal(f.store.runHeader(r.id).status, 'completed');
+  assert.equal(f.store.eventsForRun(r.id, ['tool.started', 'model.output_continuation']).length, 0);
+});
+
+test('continuation respects task caps, detects a stuck answer, refuses tool calls and archives partial output', async () => {
+  for (const mode of ['requests', 'repeat', 'tool', 'steps', 'bounded']) {
+    let calls = 0;
+    const f = await setup({
+      complete: async (req) => {
+        if (++calls === 2 && mode === 'tool')
+          return result('', [{ id: 'rogue', name: 'list_files', arguments: { path: '.' } }]);
+        const text = 'some useful visible text ' + (mode === 'bounded' ? calls : 0);
+        req.onText(text);
+        throw truncatedText(text);
+      },
+    });
+    try {
+      if (mode === 'requests') f.config.save({ ...f.config.get(), taskBudget: { maxRequests: 1 } });
+      const r = f.runtime.start('chat', 'Write', mode === 'steps' ? 1 : 0);
+      await until(() =>
+        ['completed', 'failed', 'interrupted'].includes(f.store.runHeader(r.id).status),
+      );
+      assert.equal(f.store.runHeader(r.id).status, 'interrupted', mode);
+      assert.equal(
+        calls,
+        mode === 'steps' || mode === 'requests' ? 1 : mode === 'bounded' ? 9 : 2,
+        mode,
+      );
+      assert.equal(f.store.eventsForRun(r.id, ['tool.started']).length, 0);
+      assert.ok(
+        f.store
+          .eventsForRun(r.id, ['assistant.message'])
+          .some((e) => e.data.incomplete && e.data.text.includes('useful visible text')),
+        mode,
+      );
+      assert.equal(f.store.list('output-draft').length, 0);
+    } finally {
+      await f.runtime.shutdown();
+      f.store.close();
+    }
+  }
+});
+
 test('output truncation retries once, records both costs and preserves completed checkpoints', async () => {
   let n = 0;
   const f = await setup({

@@ -142,7 +142,12 @@ export class GeminiProvider implements ModelProvider {
         usage,
       };
     } catch (error) {
-      if (error instanceof Error) Object.assign(error, { usage });
+      if (error instanceof Error)
+        Object.assign(error, {
+          usage,
+          answerCharacters: content.length,
+          pendingToolCalls: native.filter((b) => b.functionCall || b.executableCode).length,
+        });
       throw error;
     }
   }

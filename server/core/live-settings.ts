@@ -58,6 +58,7 @@ export function applyLiveProfile(run: Run, profile: Profile) {
   ) {
     delete run.contextSample;
     delete run.effectiveReasoning;
+    delete run.outputBudget;
     delete run.lastContextInputTokens;
     delete run.lastContextMeasuredAt;
   }

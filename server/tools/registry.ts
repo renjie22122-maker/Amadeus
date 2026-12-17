@@ -1,4 +1,4 @@
-import { replaceOnce } from '../foundation/literal-edit.js';
+import { editContent } from '../foundation/literal-edit.js';
 import { guardApprovedInstructions } from '../services/message-source.js';
 import { commandScopeSignals } from '../services/process-review.js';
 import { inspectOwnedProcess, revalidateOwnedProcess } from '../services/process-identity.js';
@@ -601,14 +601,30 @@ export function tools() {
     schema: z.object({ path, content: z.string().max(1000000) }),
     run: async (a, c) => {
       await c.files.write(a.path, a.content);
-      return text('Saved ' + a.path);
+      return text(
+        'Saved ' + a.path + ' · SHA-256 ' + createHash('sha256').update(a.content).digest('hex'),
+      );
     },
   });
   registry.add({
     name: 'edit_file',
-    description: 'Replace exactly one matching string. Refuses ambiguous or missing matches.',
+    description:
+      'Replace exactly one matching string. To append a new section, set oldText to an empty string, newText to just the addition and appendAfterSha256 to the latest whole-file SHA-256 receipt. A stale receipt fails without writing.',
     effect: 'write',
-    schema: z.object({ path, oldText: z.string().min(1), newText: z.string() }),
+    schema: z
+      .object({
+        path,
+        oldText: z.string(),
+        newText: z.string(),
+        appendAfterSha256: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/)
+          .optional(),
+      })
+      .refine(
+        (a) => (a.appendAfterSha256 !== undefined ? a.oldText === '' && !!a.newText : !!a.oldText),
+        'Use a nonempty exact match, or a hash-checked append.',
+      ),
     run: async (a, c) => {
       let old: string;
       try {
@@ -616,13 +632,14 @@ export function tools() {
       } catch (error) {
         throw new NotStartedError('EDIT_READ_FAILED', errorMessage(error));
       }
-      const updated = replaceOnce(old, a);
+      const updated = editContent(old, a);
+      const sha256 = createHash('sha256').update(updated).digest('hex');
       c.beforeExecution?.({
         path: a.path,
-        sha256: createHash('sha256').update(updated).digest('hex'),
+        sha256,
       });
       await c.files.write(a.path, updated);
-      return text('Updated ' + a.path);
+      return text('Updated ' + a.path + ' · SHA-256 ' + sha256);
     },
   });
   registry.add({

@@ -1,4 +1,5 @@
 import type { Profile, Reasoning } from '../../shared/types.js';
+import { declaredOutputLimit } from '../../shared/model-metadata.js';
 import { assert } from '../foundation/errors.js';
 import { AnthropicProvider } from './anthropic.js';
 import { GeminiProvider } from './gemini.js';
@@ -40,7 +41,21 @@ export async function discoverModels(profile: Profile) {
     id: m.id || m.name?.replace(/^models\//, ''),
     name: m.display_name || m.displayName || m.name || m.id,
     contextWindow: m.context_window ?? m.context_length ?? m.inputTokenLimit ?? null,
-    maxOutputTokens: m.max_output_tokens ?? m.max_completion_tokens ?? m.outputTokenLimit ?? null,
+    // Context size and generic token counts may include input. Accept only
+    // fields that specifically describe the per-request output capacity.
+    maxOutputTokens:
+      [
+        m.max_output_tokens,
+        m.max_completion_tokens,
+        m.outputTokenLimit,
+        m.output_token_limit,
+        m.maxOutputTokens,
+        m.top_provider?.max_completion_tokens,
+        m.capabilities?.max_output_tokens,
+        m.limits?.max_output_tokens,
+      ]
+        .map(declaredOutputLimit)
+        .find((limit) => limit !== undefined) ?? null,
     reasoningFormat:
       new URL(profile.baseUrl).hostname === 'api.deepseek.com'
         ? 'deepseek'

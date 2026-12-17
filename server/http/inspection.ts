@@ -96,7 +96,11 @@ export function inspectionRoutes(app: FastifyInstance, runtime: Runtime) {
     const configured = config.get().profiles.find((p) => p.id === (run?.profileId || c.profileId));
     // Match the effective per-run reasoning used by Runtime.execute and sampleContext.
     const profile = configured
-      ? { ...configured, reasoning: run?.effectiveReasoning ?? run?.reasoning ?? c.reasoning }
+      ? {
+          ...configured,
+          reasoning: run?.effectiveReasoning ?? run?.reasoning ?? c.reasoning,
+          maxOutputTokens: run?.outputBudget?.tokens ?? configured.maxOutputTokens,
+        }
       : undefined;
     const currentConfig = JSON.stringify(config.public());
     if (previousConfig !== currentConfig) {

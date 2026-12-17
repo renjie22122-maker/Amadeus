@@ -1,5 +1,7 @@
 import { projectHistory } from './history-projector.js';
 import { automaticEffort, taskProfile } from './task-reasoning.js';
+import { outputProfile, repairEffort } from './output-policy.js';
+import { OutputContinuation, outputStop } from './output-continuation.js';
 import { portableHistory, priorContext } from './portable-history.js';
 import { isLoopbackEndpoint } from '../providers/protocol.js';
 import { executionSettings } from '../../shared/execution.js';
@@ -43,7 +45,7 @@ import { TeamAutomation } from '../services/team-automation.js';
 import { Teams } from '../services/team-space.js';
 import { DelegationManager } from './delegation-manager.js';
 import { termination } from './termination.js';
-import { profileKey } from './context-budget.js';
+import { messageUnits, profileKey } from './context-budget.js';
 import { ContextManager } from './context-manager.js';
 import { ToolExecutor } from './tool-executor.js';
 import { CognitiveController } from './cognitive-controller.js';
@@ -537,6 +539,7 @@ export class Runtime implements TeamPort {
   }
   private async execute(key: string, signal: AbortSignal) {
     let run = this.store.get<Run>('run', key);
+    const draft = new OutputContinuation(this.store, key, run.conversationId);
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       run = this.store.transition(key, 'running');
@@ -580,6 +583,7 @@ export class Runtime implements TeamPort {
       let steps = 0,
         protocolRepairs = 0,
         lengthRepairs = 0,
+        emptyStops = 0,
         sizeRepairs = 0,
         memoryRepairs = 0,
         deliveryRepairs = 0,
@@ -597,9 +601,23 @@ export class Runtime implements TeamPort {
       );
       const progress = new UnattendedProgress(this.store, this.config);
       const canAdvance = () => (!run.maxSteps || steps < run.maxSteps) && this.budget.canRetry(run);
+      const discardDraft = () => {
+        if (!draft.count) return;
+        this.store.event(run.conversationId, key, 'assistant.message', {
+          messageId: draft.messageId,
+          text: draft.text,
+          final: false,
+          incomplete: true,
+        });
+        this.streams.delete(key);
+        draft.clear();
+        lengthRepairs = sizeRepairs = protocolRepairs = emptyStops = 0;
+        recovery.nextSegment();
+      };
       while (!signal.aborted) {
         const next = changedSettings();
         if (next) {
+          if (next.profileId !== profile.id) discardDraft();
           const selected = this.config.profile(next.profileId);
           assert(
             selected.efforts.includes(next.reasoning),
@@ -639,6 +657,8 @@ export class Runtime implements TeamPort {
             this.store.put('run', run);
           });
         const pending = this.store.pendingUserInbox(run.conversationId);
+        if (pending.length || feedback.length) discardDraft();
+        if (pending.length) emptyStops = lengthRepairs = sizeRepairs = 0;
         const latestRequest = pending.findLast((m) => !m.origin || m.origin === 'user');
         if (latestRequest)
           automatic = automaticEffort(latestRequest.content, !!latestRequest.attachmentIds.length);
@@ -785,12 +805,56 @@ export class Runtime implements TeamPort {
             });
           else run.checkpoints = run.checkpoints.filter((m) => m.contextKind !== 'skill-snapshot');
         }
-        const effective = taskProfile(run, profile, automatic);
-        const contextBudget = await this.contextManager.compact(run, effective, signal, modelTools);
+        const tail = draft.prompt(profile.contextWindow);
+        const requestTools = draft.count ? [] : modelTools;
+        const extras = [
+          ...modelStepBudget(run.maxSteps, steps, this.store.maybe('research-progress', run.id)),
+          ...tail,
+        ];
+        const overhead = messageUnits(extras);
+        const selected = taskProfile(run, profile, automatic);
+        const effective = outputProfile(
+          this.store,
+          run,
+          repairEffort(selected, profile.reasoning === 'auto', emptyStops),
+          requestTools,
+          automatic,
+          lengthRepairs + draft.count,
+          overhead,
+        );
+        const requestProfile = smallerResponse(effective, sizeRepairs);
+        if (
+          requestProfile.reasoningFormat === 'qwen4' ||
+          selected.reasoning !== requestProfile.reasoning
+        )
+          run.effectiveReasoning = requestProfile.reasoning;
+        run.outputBudget!.tokens = requestProfile.maxOutputTokens;
+        const contextBudget = await this.contextManager.compact(
+          run,
+          requestProfile,
+          signal,
+          requestTools,
+          overhead,
+        );
         cognitive.context(run, contextBudget);
         this.store.put('run', run);
         if (changedSettings()) continue;
-        const messageId = id();
+        const messageId = draft.messageId ?? id();
+        let segment = '';
+        const commitSuffix = (text: string) => {
+          const stream = this.streams.get(key);
+          if (!stream || !text.startsWith(stream.text)) return;
+          const start = stream.text.length;
+          stream.text = text;
+          for (let offset = start; offset < text.length; offset += 16384)
+            this.bus.emit('delta', {
+              conversationId: run.conversationId,
+              runId: key,
+              messageId,
+              offset,
+              text: text.slice(offset, offset + 16384),
+            });
+        };
         let result: ModelResult;
         try {
           const response = await this.modelPool.run<ModelResult | null>(
@@ -798,9 +862,14 @@ export class Runtime implements TeamPort {
             () => {
               // Queue time is not a model step. Never spend a request on a
               // connection that was superseded while waiting for the slot.
-              if (changedSettings()) return Promise.resolve(null);
+              if (changedSettings() || (draft.count && this.hasPending(key)))
+                return Promise.resolve(null);
               steps++;
-              this.streams.set(key, { conversationId: run.conversationId, messageId, text: '' });
+              this.streams.set(key, {
+                conversationId: run.conversationId,
+                messageId,
+                text: draft.text,
+              });
               this.store.event(run.conversationId, key, 'model.started', {
                 messageId,
                 model: profile.model,
@@ -814,17 +883,10 @@ export class Runtime implements TeamPort {
                   504,
                 );
               return this.complete(run, {
-                profile: { ...smallerResponse(effective, sizeRepairs), timeoutMs },
+                profile: { ...requestProfile, timeoutMs },
                 managedRetries: true,
-                messages: [
-                  ...run.checkpoints,
-                  ...modelStepBudget(
-                    run.maxSteps,
-                    steps - 1,
-                    this.store.maybe('research-progress', run.id),
-                  ),
-                ],
-                tools: modelTools,
+                messages: [...run.checkpoints, ...extras],
+                tools: requestTools,
                 signal,
                 onProgress: (progress) =>
                   this.bus.emit('inference', {
@@ -834,6 +896,12 @@ export class Runtime implements TeamPort {
                     ...progress,
                   }),
                 onText: (text) => {
+                  // A continuation can begin by repeating its boundary. Commit
+                  // only the de-duplicated text, never speculative tool JSON.
+                  if (draft.count) {
+                    segment += text;
+                    return;
+                  }
                   const stream = this.streams.get(key);
                   const offset = stream?.text.length || 0;
                   if (stream) stream.text += text;
@@ -850,7 +918,9 @@ export class Runtime implements TeamPort {
             this.executionScope(run),
           );
           if (!response) continue;
-          result = response;
+          result = { ...response, message: draft.finish(response.message) };
+          if (draft.count) commitSuffix(result.message.content);
+          draft.clear();
         } catch (error) {
           if (
             signal.aborted ||
@@ -872,14 +942,14 @@ export class Runtime implements TeamPort {
           );
           if (retry) {
             const partial = this.streams.get(key);
-            if (partial?.text)
+            if (!draft.count && partial?.text)
               this.store.event(run.conversationId, key, 'assistant.message', {
                 messageId,
                 text: partial.text,
                 final: false,
                 incomplete: true,
               });
-            this.streams.delete(key);
+            if (!draft.count) this.streams.delete(key);
             this.store.event(run.conversationId, key, 'model.reconnecting', {
               failure: providerFailureDiagnostic(error),
               ...retry,
@@ -889,17 +959,54 @@ export class Runtime implements TeamPort {
             await recoveryDelay(retry.delayMs, undefined, { signal });
             continue;
           }
+          const stop = outputStop(error);
+          const change = changedSettings();
           if (
-            !signal.aborted &&
-            error instanceof AppError &&
-            (error.code === 'RESPONSE_SIZE' ||
-              (error.code === 'MODEL_INCOMPLETE' &&
-                (error as AppError & { finishReason?: string }).finishReason === 'length')) &&
-            lengthRepairs++ < 2
+            stop === 'length' &&
+            !(error as { pendingToolCalls?: number }).pendingToolCalls &&
+            !(draft.count ? segment : this.streams.get(key)?.text)
+          )
+            emptyStops++;
+          if (
+            stop &&
+            !reportOnly &&
+            !this.hasPending(key) &&
+            (!change || change.profileId === profile.id)
           ) {
+            const stream = this.streams.get(key);
+            if (draft.accept(error, draft.count ? segment : (stream?.text ?? ''), messageId)) {
+              commitSuffix(draft.text);
+              if (stop === 'size') sizeRepairs++;
+              recovery.nextSegment();
+              continue;
+            }
+          }
+          if (draft.count) {
+            if (this.hasPending(key) || changedSettings()) {
+              discardDraft();
+              continue;
+            }
+            // Empty/reasoning-only output can get one larger attempt on the
+            // same boundary. Never turn a text continuation into a tool retry.
+            if (
+              (stop || (error instanceof AppError && error.code === 'EMPTY_RESPONSE')) &&
+              !segment &&
+              !(error as { pendingToolCalls?: number }).pendingToolCalls &&
+              lengthRepairs++ < 1
+            ) {
+              recovery.nextSegment();
+              continue;
+            }
+            throw error;
+          }
+          if (!signal.aborted && error instanceof AppError && stop && lengthRepairs++ < 2) {
             const overflow = error.code === 'RESPONSE_SIZE';
+            recovery.nextSegment();
             if (overflow) sizeRepairs++;
-            const repairProfile = smallerResponse(effective, sizeRepairs);
+            const repairProfile = smallerResponse(
+              repairEffort(effective, profile.reasoning === 'auto', emptyStops),
+              sizeRepairs,
+            );
             const partial = this.streams.get(key);
             if (partial?.text)
               this.store.event(run.conversationId, key, 'assistant.message', {
@@ -917,7 +1024,7 @@ export class Runtime implements TeamPort {
               outputLimit: repairProfile.maxOutputTokens,
               reasoning: repairProfile.reasoning,
               message:
-                'Output was truncated. Retrying with a smaller response (at most two repairs); completed operations will not be replayed.',
+                'Output was truncated. Requesting one complete, smaller step (at most two repairs). Completed operations will not be replayed.',
             });
             run.checkpoints.push({
               role: 'user',
@@ -982,6 +1089,7 @@ export class Runtime implements TeamPort {
         }
         protocolRepairs = 0;
         lengthRepairs = 0;
+        emptyStops = 0;
         sizeRepairs = 0;
         recovery.success();
         if (signal.aborted) throw abortError();
@@ -1315,6 +1423,7 @@ export class Runtime implements TeamPort {
           this.stop(child.id);
     } finally {
       clearTimeout(deadlineTimer);
+      draft.clear();
     }
   }
   private scheduleTeams(key: string) {

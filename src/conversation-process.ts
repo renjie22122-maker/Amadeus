@@ -38,6 +38,7 @@ export function collapsibleProcess(
               'context.compacted',
               'child.started',
               'model.protocol-repair',
+              'model.output_continuation',
               'model.reconnecting',
               'cognitive.intervention',
             ].includes(e.type)),

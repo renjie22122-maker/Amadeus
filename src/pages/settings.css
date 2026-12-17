@@ -63,10 +63,30 @@
   padding: 0 0.5rem;
   font-weight: 600;
 }
+.output-settings {
+  margin-bottom: 18px;
+}
+.output-fields label {
+  margin-bottom: 8px;
+  justify-content: flex-end;
+}
+.output-settings small {
+  display: block;
+  line-height: 1.6;
+}
+.output-settings button {
+  color: var(--accent);
+  font-size: 0.875rem;
+  padding-inline: 0;
+}
+.output-fields,
 .budget-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
-  gap: 1rem;
+  gap: 0.5rem 1rem;
+}
+.budget-fields {
+  row-gap: 1rem;
 }
 .budget-fields label:last-child {
   grid-column: 1 / -1;

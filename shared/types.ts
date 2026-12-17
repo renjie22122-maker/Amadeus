@@ -55,6 +55,7 @@ export interface ModelMessage {
   native?: unknown[];
   images?: string[];
 }
+export type OutputStrategy = 'adaptive' | 'maximum' | 'custom';
 export interface Profile {
   id: string;
   name: string;
@@ -66,6 +67,8 @@ export interface Profile {
   reasoningFormat: 'none' | 'openai' | 'deepseek' | 'anthropic' | 'gemini' | 'qwen4';
   efforts: Reasoning[];
   contextWindow: number;
+  outputStrategy?: OutputStrategy;
+  outputLimit?: number;
   maxOutputTokens: number;
   timeoutMs: number;
   vision: boolean;
@@ -273,6 +276,7 @@ export interface Run {
   reasoning: Reasoning;
   /** Concrete effort for the current request when Amadeus resolves the selected policy. */
   effectiveReasoning?: Reasoning;
+  outputBudget?: { strategy: OutputStrategy; tokens: number; ceiling: number };
   providerFingerprint?: string;
   usageComplete?: boolean;
   unreportedUsageReasons?: Record<string, number>;

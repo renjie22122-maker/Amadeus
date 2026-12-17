@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { AutoReview } from '../server/services/auto-review.js';
 import { TaskBudget } from '../server/core/task-budget.js';
 import { AppError } from '../server/foundation/errors.js';
+import type { ModelRequest } from '../server/providers/protocol.js';
 import { Inputs } from '../server/services/approvals.js';
 import { Configuration } from '../server/services/settings.js';
 import { Store } from '../server/storage/store.js';
@@ -499,6 +500,230 @@ test('a dropped stream before the first event shares the single repair slot and 
     assert.equal(result.firstFailureCode, 'MODEL_NETWORK');
     assert.equal(JSON.stringify(result).includes('private-response-body'), false);
     if (response === 'invalid') assert.equal(result.failureCode, 'REVIEW_INVALID_RESPONSE');
+  }
+});
+
+const receipt = { input: 10, output: 6, cached: 3, measured: true };
+function truncated(req: ModelRequest, text = '') {
+  if (text) req.onText(text);
+  return Object.assign(new AppError('MODEL_INCOMPLETE', 'private-provider-body'), {
+    finishReason: 'length',
+    answerCharacters: text.length,
+    reasoningCharacters: 7000,
+    pendingToolCalls: 0,
+    usage: receipt,
+  });
+}
+
+test('truncation gets a single tool-free reassessment with the same evidence and deadline', async (t) => {
+  const f = await setup();
+  t.after(() => f.store.close());
+  for (const [outputStrategy, outputLimit, maxOutputTokens, expected] of [
+    ['adaptive', 6200, 1024, [4096, 6200]],
+    ['custom', 10000, 2048, [2048, 2048]],
+    ['maximum', 100000, 4096, [4096, 8192]],
+    ['maximum', 2000, 4096, [2000, 2000]],
+  ] as const) {
+    const profile = {
+      ...f.config.profile('test'),
+      outputStrategy,
+      outputLimit,
+      maxOutputTokens,
+      prices: { input: 1, output: 2, cached: 0 },
+    };
+    f.config.save({ ...f.config.get(), profiles: [profile] });
+    const requests: ModelRequest[] = [];
+    const review = new AutoReview(f.store, f.config, () => ({
+      complete: async (req) => {
+        requests.push(req);
+        if (requests.length === 1) throw truncated(req, '{"reason":"private-partial');
+        return { message: { role: 'assistant', content: approved() }, usage: receipt };
+      },
+    }));
+    const result = await review.review(f.run, { action: 'read' }, new AbortController().signal);
+    assert.equal(result.decision, 'allow');
+    assert.deepEqual(
+      requests.map((r) => r.profile.maxOutputTokens),
+      expected,
+    );
+    assert.ok(requests.every((r) => r.tools.length === 0));
+    assert.deepEqual(requests[0].messages[1], requests[1].messages[1]);
+    assert.equal(requests[0].signal, requests[1].signal);
+    assert.match(requests[1].messages[0].content, /Required JSON Schema/);
+    assert.equal(result.firstFailureCode, 'MODEL_INCOMPLETE');
+    assert.equal(result.outputRepairAttempts, 1);
+    assert.deepEqual(result.usage, { input: 20, output: 12, cached: 6, measured: true });
+    assert.equal(result.estimatedUsd, 38 / 1e6);
+    assert.doesNotMatch(JSON.stringify([result, requests[1].messages]), /private-/);
+    assert.equal(f.config.profile('test').maxOutputTokens, maxOutputTokens);
+  }
+});
+
+test('reasoning-only, empty and missing-finish responses use one repair slot per review', async (t) => {
+  const f = await setup();
+  t.after(() => f.store.close());
+  for (const mode of ['empty', 'thinking', 'missing finish', 'missing schema', 'retry truncated']) {
+    const calls: number[] = [];
+    const review = new AutoReview(f.store, f.config, () => ({
+      complete: async (req) => {
+        calls.push(req.profile.maxOutputTokens);
+        if (calls.length === 1) {
+          if (mode === 'empty')
+            return { message: { role: 'assistant', content: '' }, usage: receipt };
+          if (mode === 'thinking')
+            throw Object.assign(new AppError('EMPTY_RESPONSE', 'no visible output'), {
+              reasoningCharacters: 9200,
+              usage: receipt,
+            });
+          if (mode === 'missing finish')
+            throw Object.assign(new AppError('MODEL_INCOMPLETE', 'no finish'), {
+              finishReason: '',
+              usage: receipt,
+            });
+          throw truncated(req);
+        }
+        if (mode === 'retry truncated') throw truncated(req);
+        return {
+          message: { role: 'assistant', content: mode === 'missing schema' ? '{}' : approved() },
+          usage: receipt,
+        };
+      },
+    }));
+    const result = await review.review(f.run, {}, new AbortController().signal);
+    assert.equal(calls.length, 2);
+    if (mode === 'thinking') assert.deepEqual(calls, [4096, 8192]);
+    const failed = mode === 'missing schema' || mode === 'retry truncated';
+    assert.equal(result.decision, failed ? 'ask' : 'allow');
+    assert.equal(result.usage.output, 12);
+    if (mode === 'retry truncated') assert.equal(result.providerFailure.code, 'MODEL_INCOMPLETE');
+    if (mode === 'missing schema') assert.equal(result.failureCode, 'REVIEW_INVALID_RESPONSE');
+  }
+});
+
+test('incomplete safety restrictions, pending tools and non-length stops cannot be retried into an allow', async (t) => {
+  const f = await setup();
+  t.after(() => f.store.close());
+  for (const first of [
+    '{"effectsKnown":false}',
+    '{"risk":"unknown",',
+    '{"authorization":"none"}',
+    '{"decision":"deny",',
+    '{"bounded":false}',
+    '{"sensitiveData":true}',
+    '{"securityChange":true}',
+    '{"clarification":"Confirm authorization?"}',
+    'tool',
+    'filter',
+    'streamed restriction',
+  ]) {
+    let calls = 0;
+    const review = new AutoReview(f.store, f.config, () => ({
+      complete: async (req) => {
+        if (++calls === 1) {
+          if (first === 'tool') throw Object.assign(truncated(req), { pendingToolCalls: 1 });
+          if (first === 'filter')
+            throw Object.assign(truncated(req), { finishReason: 'content_filter' });
+          if (first === 'streamed restriction') throw truncated(req, '{"effectsKnown":false,');
+        }
+        return {
+          message: { role: 'assistant', content: calls === 1 ? first : approved() },
+          usage: receipt,
+        };
+      },
+    }));
+    const result = await review.review(f.run, {}, new AbortController().signal);
+    assert.equal(calls, 1, first);
+    assert.equal(result.decision, 'ask', first);
+  }
+});
+
+test('a recovered assessment superseded by new instructions is invalidated and never replenishes its repair slot', async (t) => {
+  const f = await setup();
+  t.after(() => f.store.close());
+  let calls = 0;
+  const review = new AutoReview(f.store, f.config, () => ({
+    complete: async (req) => {
+      if (++calls === 1) throw truncated(req);
+      if (calls === 2)
+        f.store.event('chat', 'run', 'user.message', { content: 'Only read the index.' });
+      if (calls === 3) {
+        assert.match(req.messages[1].content, /Only read the index/);
+        throw truncated(req);
+      }
+      return { message: { role: 'assistant', content: approved() }, usage: receipt };
+    },
+  }));
+  const result = await review.review(f.run, {}, new AbortController().signal);
+  assert.equal(calls, 3);
+  assert.equal(result.decision, 'ask');
+  assert.equal(result.refreshCount, 1);
+  assert.equal(result.usage.output, 18);
+  assert.equal(f.store.list('approval-review').length, 1);
+});
+
+test('truncated concurrent reviews share inference, receipts and the host budget', async (t) => {
+  const f = await setup();
+  t.after(() => f.store.close());
+  const budget = new TaskBudget(f.store, () => ({
+    ...f.config.get(),
+    taskBudget: { maxRequests: 2 },
+  }));
+  budget.initialize(f.run);
+  let calls = 0;
+  const review = new AutoReview(f.store, f.config, () => ({
+    complete: (req) =>
+      budget.complete(f.run, req, async (input) => {
+        if (++calls === 1) throw truncated(input);
+        return { message: { role: 'assistant', content: approved() }, usage: receipt };
+      }),
+  }));
+  const signal = new AbortController().signal;
+  const results = await Promise.all([
+    review.review(f.run, {}, signal),
+    review.review(f.run, {}, signal),
+  ]);
+  assert.ok(results.every((r) => r.decision === 'allow'));
+  assert.equal(
+    results.reduce((n, r) => n + (r.usage?.output ?? 0), 0),
+    12,
+  );
+  assert.equal((await review.review(f.run, {}, signal)).decision, 'ask');
+  assert.equal(calls, 2);
+});
+
+test('a replacement assessment cannot bypass the authorization and risk gates or call tools', async (t) => {
+  const f = await setup();
+  t.after(() => f.store.close());
+  for (const change of [
+    { authorization: 'none' },
+    { risk: 'high' },
+    { effectsKnown: false },
+    { bounded: false },
+    { sensitiveData: true },
+    { securityChange: true },
+    { evidence: [91] },
+    { calls: [{ id: 'x', name: 'test', arguments: {} }] },
+  ]) {
+    let calls = 0;
+    const review = new AutoReview(f.store, f.config, () => ({
+      complete: async (req) => {
+        if (++calls === 1) throw truncated(req);
+        return {
+          message: {
+            role: 'assistant',
+            content:
+              'calls' in change
+                ? approved()
+                : JSON.stringify({ ...JSON.parse(approved()), ...change }),
+            calls: change.calls,
+          },
+          usage: receipt,
+        };
+      },
+    }));
+    const result = await review.review(f.run, {}, new AbortController().signal);
+    assert.equal(calls, 2);
+    assert.equal(result.decision, 'ask');
   }
 });
 

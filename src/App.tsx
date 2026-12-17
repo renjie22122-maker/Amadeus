@@ -597,6 +597,7 @@ export function App() {
           'unattended.wake',
           'deferred.checked',
           'model.protocol-repair',
+          'model.output_continuation',
           'model.reconnecting',
           'child.started',
         ].includes(e.type)

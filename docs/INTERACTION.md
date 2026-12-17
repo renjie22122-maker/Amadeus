@@ -40,7 +40,13 @@ Creation relationships are distinct from task dependencies. Communication counts
 
 ## Model request recovery
 
-Model requests retry dropped streams and temporary HTTP errors (408, 429, 500, 502, 503 and 504) up to five times within one step timeout. Delays are 2, 4, 8, 16 and 30 seconds, extended when the provider specifies a longer `Retry-After`. Streams exceeding 32 MB trigger a smaller response allowance for that step. Automatic reasoning can temporarily use low effort if the provider declares support. Size and output-length errors share two repair attempts. The next successful step restores the profile. Incomplete tool calls never execute. Completed operations remain in the same run.
+Main conversations default to Adaptive output on every connection. The budget considers task difficulty, reasoning effort, observed generation speed and available context. In model settings, choose Maximum or Custom to change the strategy, or enter the provider's per-request limit. Unknown models keep the existing allowance until metadata or a manual limit is available. Run details show the last request budget. Context capacity and output limits apply independently.
+
+After an explicit length stop or a stream size limit, the assistant can save visible text and continue from its ending if no tool calls are pending. It removes exact overlap and stops on repeated output without progress. Each answer allows up to eight extra requests and two million UTF-16 code units in total. Each request counts towards usage. An interrupted draft is marked incomplete on restart. Tools are disabled during continuation. Partial tool calls never execute. The assistant can request a smaller complete step up to twice. Large files can be written in sections using the previous write receipt's SHA-256 to guard each append.
+
+The first response and active generation have separate timers. Dropped streams and temporary HTTP errors (408, 429, 500, 502, 503 and 504) allow up to five ordinary retries within the step retry window. Delays are 2, 4, 8, 16 and 30 seconds, extended for a longer `Retry-After`. Active streams have an idle timeout and a total generation deadline of 10 minutes to six hours depending on the allowance. Each response is limited to 64–256 MiB and each event to 4–16 MiB. Large fragmented events can use encrypted temporary disk storage.
+
+Automatic review allows one repair per review for problems such as truncation, missing output, malformed decisions or invalid citations. Each decision still requires evidence of user authorization and action scope. A refusal or unresolved impact cannot become approval through this repair.
 
 ## Long commands and timeout tests
 

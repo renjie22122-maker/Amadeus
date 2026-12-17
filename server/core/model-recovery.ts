@@ -68,6 +68,10 @@ export class ModelRecovery {
 
   success() {
     this.successfulSteps++;
+    this.nextSegment();
+  }
+
+  nextSegment() {
     this.deadline = this.quick = this.extended = this.until = 0;
   }
 

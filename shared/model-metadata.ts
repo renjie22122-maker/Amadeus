@@ -17,6 +17,30 @@ export function localQwen4(profile: Pick<Profile, 'transport' | 'baseUrl' | 'mod
   );
 }
 
+// Fallbacks stay out of saved capability overrides. The local launcher has no
+// declared output cap, so use an application default independent of its context.
+export function inferredOutputLimit(
+  profile: Pick<Profile, 'transport' | 'baseUrl' | 'model'>,
+): number | undefined {
+  if (localQwen4(profile)) return 65536;
+  if (
+    URL.parse(profile.baseUrl)?.origin === 'https://api.deepseek.com' &&
+    ['deepseek-flash', 'deepseek-v4-pro'].includes(profile.model)
+  )
+    return 393216;
+  return undefined;
+}
+
+export function declaredOutputLimit(value: unknown): number | undefined {
+  const tokens = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  return typeof tokens === 'number' &&
+    Number.isInteger(tokens) &&
+    tokens > 0 &&
+    tokens <= 10_000_000
+    ? tokens
+    : undefined;
+}
+
 export function matchModel(profile: Profile, metadata: any): Profile {
   const qwen4 =
     localQwen4({ ...profile, model: metadata.id }) ||
@@ -34,25 +58,36 @@ export function matchModel(profile: Profile, metadata: any): Profile {
         ]),
       ]
     : undefined;
-  const positive = (n: any) => Number.isInteger(n) && n > 0;
-  const contextWindow = positive(metadata.contextWindow)
-    ? metadata.contextWindow
-    : profile.contextWindow;
-  // A model ceiling is not a recommendation to generate that much on every request.
+  const contextWindow =
+    Number.isInteger(metadata.contextWindow) &&
+    metadata.contextWindow >= 4096 &&
+    metadata.contextWindow <= 10_000_000
+      ? metadata.contextWindow
+      : profile.contextWindow;
+  const sameModel = profile.model === metadata.id;
+  const outputLimit =
+    (sameModel ? profile.outputLimit : undefined) ?? declaredOutputLimit(metadata.maxOutputTokens);
+  // Keep the legacy suggestion for new selections separate from the model's
+  // declared limit. Rediscovery and custom mode preserve the user's allowance.
   const suggested = efforts?.some((e) => e === 'high' || e === 'max') ? 131072 : 8192;
-  const maxOutputTokens = Math.min(
-    contextWindow - 1024,
-    positive(metadata.maxOutputTokens) ? metadata.maxOutputTokens : profile.maxOutputTokens,
-    qwen4 ? profile.maxOutputTokens : Math.max(profile.maxOutputTokens, suggested),
-  );
+  const maxOutputTokens =
+    sameModel || profile.outputStrategy === 'custom'
+      ? profile.maxOutputTokens
+      : Math.max(
+          256,
+          Math.min(
+            contextWindow - 1024,
+            outputLimit ?? profile.maxOutputTokens,
+            qwen4 ? profile.maxOutputTokens : Math.max(profile.maxOutputTokens, suggested),
+          ),
+        );
   const result: Profile = {
     ...profile,
     model: metadata.id,
     contextWindow,
     maxOutputTokens,
-    ...(profile.model !== metadata.id
-      ? { prices: { input: null, output: null, cached: null } }
-      : {}),
+    outputLimit,
+    ...(!sameModel ? { prices: { input: null, output: null, cached: null } } : {}),
     ...(!qwen4 && maxOutputTokens > 8192 && efforts?.includes('max')
       ? { timeoutMs: Math.max(profile.timeoutMs, 300000) }
       : {}),

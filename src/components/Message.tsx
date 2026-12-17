@@ -193,7 +193,7 @@ export function Activity({
   quiet?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const label = (e: AgentEvent) =>
+  const activityLabel = (e: AgentEvent) =>
     e.type === 'unattended.wait'
       ? e.data.external === 'comfyui'
         ? zh
@@ -345,6 +345,20 @@ export function Activity({
                                     : e.type === 'child.started'
                                       ? 'Delegated · ' + e.data.task
                                       : e.type;
+  const label = (event: AgentEvent) => {
+    if (event.type !== 'model.output_continuation') return activityLabel(event);
+    const { reason, attempt, limit } = event.data;
+    const progress = attempt + '/' + limit;
+    if (reason === 'size')
+      return zh
+        ? '响应过大，分段续写 · ' + progress
+        : 'Response too large. Continuing in parts · ' + progress;
+    return zh
+      ? '达到单次输出上限，自动续写 · ' + progress
+      : 'Output limit reached. Continuing the reply · ' + progress;
+  };
+  const continuation =
+    !quiet && !expanded && events.findLast((event) => event.type === 'model.output_continuation');
   return (
     <details
       className={'activity' + (quiet ? ' activity-quiet' : '')}
@@ -357,6 +371,7 @@ export function Activity({
         <span>
           {t('steps')} · {events.length}
         </span>
+        {continuation && <span role="status">{label(continuation)}</span>}
         <ChevronDown size={14} />
       </summary>
       <div className="activity-preview">

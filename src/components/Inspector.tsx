@@ -1,4 +1,5 @@
 import { SkillPicker } from './SkillPicker';
+import { OutputBudget } from './OutputSettings';
 import { ContextPanel, FilesPanel } from './InspectorPanels';
 import { X } from 'lucide-react';
 import type { Dispatch, SetStateAction } from 'react';
@@ -176,6 +177,7 @@ export function Inspector({
                   </p>
                 )}
                 <dl>
+                  {run.outputBudget && <OutputBudget budget={run.outputBudget} zh={zh} />}
                   {run.effectiveReasoning &&
                     run.effectiveReasoning !== 'auto' &&
                     state.settings.profiles.some(

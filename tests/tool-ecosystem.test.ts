@@ -1363,6 +1363,29 @@ test('real read batches verify independent tasks even before another output exis
   );
 });
 
+test('incremental file sections use a verifiable receipt and a repeated append cannot duplicate work', async (t) => {
+  const f = fixture(t);
+  const { prepareFileReview } = await import('../server/services/file-review.js');
+  const { textHash } = await import('../server/tools/patch.js');
+  const path = 'sections.md',
+    content = '第一部分\n';
+  const saved = await f.registry.invoke('write_file', { path, content }, f.ctx);
+  assert.ok(JSON.stringify(saved).includes(textHash(content)));
+  const append = {
+    path,
+    oldText: '',
+    newText: 'second $&\n',
+    appendAfterSha256: textHash(content),
+  };
+  const preview = await prepareFileReview(f.ctx.files, 'edit_file', append);
+  assert.ok(preview!.evidence[0].after.includes('second $&'));
+  const receipt = await f.registry.invoke('edit_file', append, f.ctx);
+  assert.ok(JSON.stringify(receipt).includes(textHash(content + append.newText)));
+  await assert.rejects(prepareFileReview(f.ctx.files, 'edit_file', append), /SHA-256/);
+  await assert.rejects(f.registry.invoke('edit_file', append, f.ctx), /SHA-256/);
+  assert.equal(await f.ctx.files.read(path), content + append.newText);
+});
+
 test('literal edits and patches preserve dollar sequences in the review and the written file', async (t) => {
   const f = fixture(t);
   const { prepareFileReview } = await import('../server/services/file-review.js');

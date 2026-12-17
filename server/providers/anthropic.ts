@@ -154,7 +154,14 @@ export class AnthropicProvider implements ModelProvider {
         responseId,
       };
     } catch (error) {
-      if (error instanceof Error) Object.assign(error, { usage });
+      if (error instanceof Error)
+        Object.assign(error, {
+          usage,
+          answerCharacters: content.length,
+          pendingToolCalls: [...blocks.values()].filter(
+            (b) => b.type === 'tool_use' || b.type === 'server_tool_use',
+          ).length,
+        });
       throw error;
     }
   }

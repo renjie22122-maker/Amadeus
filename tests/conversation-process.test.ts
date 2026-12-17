@@ -41,6 +41,14 @@ test('incomplete output and latest final remain visible', () => {
   ];
   assert.deepEqual([...collapsibleProcess(events, [{ id: 'r', status: 'completed' }])], [2]);
 });
+test('automatic continuations fold only after the final answer is delivered', () => {
+  const events = [
+    event(1, 'model.output_continuation', { attempt: 1, limit: 8, reason: 'length' }),
+    event(2, 'assistant.message', { final: true }),
+  ];
+  assert.equal(collapsibleProcess(events, [{ id: 'r', status: 'running' }]).size, 0);
+  assert.deepEqual([...collapsibleProcess(events, [{ id: 'r', status: 'completed' }])], [1]);
+});
 
 test('completed run folds approval cards including pending ones, preserving questions and user chronology', () => {
   const events = [

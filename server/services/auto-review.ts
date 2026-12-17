@@ -33,7 +33,13 @@ import {
   reviewValidationIssue,
 } from './review-policy.js';
 import type { Conversation, Run } from '../../shared/types.js';
-import { emptyUsage, type ModelProvider, type ModelResult } from '../providers/protocol.js';
+import type { ModelProvider, ModelResult } from '../providers/protocol.js';
+import {
+  blocksReviewRepair,
+  completeReview,
+  reviewOutputTokens,
+  type ReviewResponse,
+} from './auto-review-recovery.js';
 import type { Configuration } from './settings.js';
 import { Store, id } from '../storage/store.js';
 
@@ -45,37 +51,9 @@ const assessmentPrompt =
   '\nRequired JSON Schema: ' +
   REVIEW_RESPONSE_SCHEMA;
 
-function emptyReviewFailure(error: unknown) {
-  if (!(error instanceof Error)) return;
-  const failure = providerFailureDiagnostic(error);
-  const progress = error as {
-    answerCharacters?: number;
-    reasoningCharacters?: number;
-    pendingToolCalls?: number;
-  };
-  if (
-    progress.answerCharacters ||
-    progress.reasoningCharacters ||
-    progress.pendingToolCalls ||
-    failure.stream?.eventCount
-  )
-    return;
-  // Connect and HTTP retries belong to the provider. A stream which already
-  // delivered an event may contain a decision and must never be replayed here.
-  if (
-    failure.code === 'EMPTY_RESPONSE' ||
-    (failure.phase === 'stream' &&
-      failure.stream?.eventCount === 0 &&
-      ['MODEL_NETWORK', 'MODEL_STREAM_IDLE', 'TRUNCATED_STREAM', 'INVALID_STREAM'].includes(
-        failure.code,
-      ))
-  )
-    return failure.code;
-}
-
 export class AutoReview {
   private pool = new ModelPool(() => 1);
-  private flights = new ReviewFlights<ModelResult>();
+  private flights = new ReviewFlights<ReviewResponse>();
   constructor(
     private store: Store,
     private config: Configuration,
@@ -144,7 +122,6 @@ export class AutoReview {
             : original.efforts.includes('low')
               ? ('low' as const)
               : ('auto' as const),
-          maxOutputTokens: Math.min(original.maxOutputTokens, 4096),
           timeoutMs: settings.autoReview?.timeoutMs || 30000,
         };
         reviewSignal ??= AbortSignal.any([signal, AbortSignal.timeout(profile.timeoutMs)]);
@@ -252,81 +229,98 @@ export class AutoReview {
             reuse: 'provider-prefix-eligible',
             hitRate: null,
           };
-          phase = 'queue';
-          const queuedAt = Date.now();
           const activeSignal = reviewSignal;
-          const flight = this.flights.get(
-            signal,
-            reviewHash(snapshot.stamp + run.id + JSON.stringify(profile) + content),
-            record.id,
-            () =>
-              this.pool.run(
-                activeSignal,
-                () => {
-                  requireCurrent();
-                  phase = 'provider';
-                  record.queueMs = Date.now() - queuedAt;
-                  return boundedReview(
-                    this.provider(profile, run).complete({
-                      profile,
-                      tools: [],
-                      retryTransientConnect: true,
-                      signal: activeSignal,
-                      onText: () => {},
-                      messages: [
-                        {
-                          role: 'system',
-                          content: assessmentPrompt,
-                        },
-                        {
-                          role: 'user',
-                          content,
-                        },
-                      ],
-                    }),
-                    activeSignal,
-                  );
-                },
-                run.conversationId,
-              ),
-          );
-          if (flight.joined) {
-            record.sharedReviewId = flight.owner;
-            phase = 'shared-review';
-          }
-          let result: ModelResult | undefined;
-          let u: ModelResult['usage'];
-          try {
-            result = await boundedReview(flight.work, activeSignal);
-            u = result.usage;
-          } catch (error) {
-            const code = emptyReviewFailure(error);
-            if (!code || activeSignal.aborted) throw error;
-            record.firstFailureCode = code;
-            u = (error as { usage?: ModelResult['usage'] }).usage ?? emptyUsage();
-          }
-          if (!flight.joined) record.usage = u;
-          record.cache.hitRate =
-            u.measured && u.input > 0 ? Math.min(1, Math.max(0, u.cached / u.input)) : null;
           record.model = profile.model;
+          record.estimatedUsd = null;
           const prices = modelPricing(profile).prices;
-          record.estimatedUsd =
-            !flight.joined &&
-            u.measured &&
-            prices.input !== null &&
-            prices.output !== null &&
-            prices.cached !== null
-              ? (Math.max(0, u.input - u.cached) * prices.input +
-                  u.cached * prices.cached +
-                  u.output * prices.output) /
-                1e6
-              : null;
+          const accountUsage = (usage: ModelResult['usage'], repair: boolean, joined: boolean) => {
+            if (!repair)
+              record.cache.hitRate =
+                usage.measured && usage.input > 0
+                  ? Math.min(1, Math.max(0, usage.cached / usage.input))
+                  : null;
+            if (joined) return;
+            const prior = { usage: record.usage, estimatedUsd: record.estimatedUsd };
+            if (repair) record.repairUsage = usage;
+            record.usage = usage;
+            record.estimatedUsd =
+              usage.measured &&
+              prices.input !== null &&
+              prices.output !== null &&
+              prices.cached !== null
+                ? (Math.max(0, usage.input - usage.cached) * prices.input +
+                    usage.cached * prices.cached +
+                    usage.output * prices.output) /
+                  1e6
+                : null;
+            combineReviewUsage(record, prior);
+          };
+          const assess = async (prompt: string, repair = false, extend = false) => {
+            const requested = {
+              ...profile,
+              maxOutputTokens: reviewOutputTokens(original, prompt, content, extend),
+            };
+            record[repair ? 'repairOutputLimit' : 'outputLimit'] = requested.maxOutputTokens;
+            phase = 'queue';
+            const queuedAt = Date.now();
+            const flight = this.flights.get(
+              signal,
+              reviewHash(
+                JSON.stringify([snapshot.stamp, run.id, requested, prompt, content, repair]),
+              ),
+              record.id,
+              () =>
+                this.pool.run(
+                  activeSignal,
+                  () => {
+                    requireCurrent();
+                    phase = 'provider';
+                    record[repair ? 'repairQueueMs' : 'queueMs'] = Date.now() - queuedAt;
+                    return boundedReview(
+                      completeReview(
+                        this.provider(requested, run),
+                        {
+                          profile: requested,
+                          tools: [],
+                          retryTransientConnect: true,
+                          signal: activeSignal,
+                          messages: [
+                            { role: 'system', content: prompt },
+                            { role: 'user', content },
+                          ],
+                        },
+                        !repair && !repairedOnce,
+                      ),
+                      activeSignal,
+                    );
+                  },
+                  run.conversationId,
+                ),
+            );
+            if (flight.joined) {
+              record[repair ? 'sharedRepairId' : 'sharedReviewId'] = flight.owner;
+              phase = 'shared-review';
+            }
+            let response: ReviewResponse;
+            try {
+              response = await boundedReview(flight.work, activeSignal);
+            } catch (error) {
+              const usage = (error as { usage?: ModelResult['usage'] })?.usage;
+              if (usage) accountUsage(usage, repair, flight.joined);
+              throw error;
+            }
+            accountUsage(response.usage, repair, flight.joined);
+            return response;
+          };
+          const result = await assess(assessmentPrompt);
           const decode = (text: string) =>
             JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ''));
           const messageIds = messages.map((message) => message.id);
           let parsed: ReturnType<typeof decideAssessment> | undefined;
           let unresolvedCitation: ReturnType<typeof decideAssessment>['assessment'] | undefined;
-          if (result) {
+          if ('failure' in result) {
+            record.firstFailureCode = result.failure.code;
+          } else {
             phase = 'validate-response';
             if (result.message.calls?.length) throw Error('Reviewer may not call tools.');
             let raw;
@@ -350,22 +344,28 @@ export class AutoReview {
               }
             } catch (error) {
               record.validationIssue = reviewValidationIssue(error);
-              if (raw?.decision != null || raw?.allow === false) throw error;
+              if (
+                !record.citationRepair &&
+                blocksReviewRepair(JSON.stringify(raw) ?? result.message.content)
+              )
+                throw error;
               parsed = undefined;
             }
           }
           if (!parsed) {
-            // An empty stream and a malformed response draw on a single repair
-            // attempt, the original deadline and the same task-budgeted provider.
+            // Every failure mode draws on the same repair allowance, deadline
+            // and task budget. Never replay the operation under review.
             activeSignal.throwIfAborted();
             requireCurrent();
             if (repairedOnce) throw Error('Response repair budget exhausted.');
             repairedOnce = true;
-            if (record.firstFailureCode) record.emptyResponseRetries = 1;
+            const extendOutput = 'failure' in result && result.failure.extend;
+            if (extendOutput) record.outputRepairAttempts = 1;
+            else if (record.firstFailureCode) record.emptyResponseRetries = 1;
             else record.formatRepairAttempts = 1;
-            phase = 'provider';
             const prompt = record.firstFailureCode
-              ? assessmentPrompt
+              ? assessmentPrompt +
+                '\nThe previous assessment was empty or incomplete. Start a fresh assessment of the same evidence. Use one short sentence for the reason and include all required JSON fields. Keep unresolved effects, scope and authorization unknown.'
               : assessmentPrompt +
                 '\nYour previous response did not validate. Return only the exact JSON assessment schema with enum strings and numeric humanMessages IDs. Do not return decision/allow fields. Reassess the same evidence; uncertainty must remain uncertainty.' +
                 '\nValidation issues (no source content): ' +
@@ -376,61 +376,8 @@ export class AutoReview {
                     '. Keep any unresolved effects or scope unknown. If there is no supporting message, report authorization none or unknown.'
                   : '') +
                 '\nIf you assess explicit or implicit authority, cite the supporting humanMessages numeric IDs. If none actually supports the action, return none or unknown. Never invent a citation.';
-            const repairFlight = this.flights.get(
-              signal,
-              reviewHash(
-                'format-repair:' + snapshot.stamp + run.id + JSON.stringify(profile) + content,
-              ),
-              record.id,
-              () =>
-                this.pool.run(
-                  activeSignal,
-                  () => {
-                    requireCurrent();
-                    return boundedReview(
-                      this.provider(profile, run).complete({
-                        profile,
-                        tools: [],
-                        retryTransientConnect: true,
-                        signal: activeSignal,
-                        onText: () => {},
-                        messages: [
-                          { role: 'system', content: prompt },
-                          { role: 'user', content },
-                        ],
-                      }),
-                      activeSignal,
-                    );
-                  },
-                  run.conversationId,
-                ),
-            );
-            const repaired = await boundedReview(repairFlight.work, activeSignal);
-            if (repairFlight.joined) record.sharedRepairId = repairFlight.owner;
-            else {
-              record.repairUsage = repaired.usage;
-              const prior = record.usage;
-              record.usage = {
-                input: (prior?.input || 0) + repaired.usage.input,
-                output: (prior?.output || 0) + repaired.usage.output,
-                cached: (prior?.cached || 0) + repaired.usage.cached,
-                measured: (!prior || prior.measured) && repaired.usage.measured,
-              };
-              if (
-                repaired.usage.measured &&
-                prices.input != null &&
-                prices.output != null &&
-                prices.cached != null &&
-                (!prior || record.estimatedUsd != null)
-              )
-                record.estimatedUsd =
-                  (record.estimatedUsd || 0) +
-                  (Math.max(0, repaired.usage.input - repaired.usage.cached) * prices.input +
-                    repaired.usage.output * prices.output +
-                    repaired.usage.cached * prices.cached) /
-                    1e6;
-              else record.estimatedUsd = null;
-            }
+            const repaired = await assess(prompt, true, extendOutput);
+            if ('failure' in repaired) throw Error('Response repair budget exhausted.');
             phase = 'validate-response';
             if (repaired.message.calls?.length) throw Error('Reviewer may not call tools.');
             try {
@@ -559,7 +506,7 @@ export class AutoReview {
         if (
           round < maxRefreshes &&
           !record.failureCode &&
-          !record.firstFailureCode &&
+          (!record.firstFailureCode || record.assessment) &&
           !payload.forceHuman &&
           !payload.forceManual
         ) {

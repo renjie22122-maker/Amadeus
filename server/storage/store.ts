@@ -583,6 +583,19 @@ export class Store {
     // Status and approval cancellation commit together. Unknown effects remain untouched.
     this.transaction(() => {
       for (const run of this.runMetadata().filter((r) => !terminal(r.status))) {
+        const draft = this.maybe<{ messageId: string; conversationId: string; text: string }>(
+          'output-draft',
+          run.id,
+        );
+        if (draft && draft.conversationId === run.conversationId) {
+          this.event(run.conversationId, run.id, 'assistant.message', {
+            messageId: draft.messageId,
+            text: draft.text,
+            final: false,
+            incomplete: true,
+          });
+          this.remove('output-draft', run.id);
+        }
         this.transitionHeader(
           run.id,
           'interrupted',

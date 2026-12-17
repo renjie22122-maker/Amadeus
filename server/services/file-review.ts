@@ -1,5 +1,5 @@
 import type { FilePort } from '../contracts/ports.js';
-import { replaceOnce } from '../foundation/literal-edit.js';
+import { editContent, replaceOnce } from '../foundation/literal-edit.js';
 import { diffLines } from 'diff';
 import { createHash } from 'node:crypto';
 import { NotStartedError } from '../foundation/errors.js';
@@ -27,13 +27,9 @@ export async function prepareFileReview(files: FilePort, name: string, args: Rec
       if (before === null) throw new NotStartedError('EDIT_READ_FAILED', 'File missing');
       if (name === 'apply_patch' && hash(before) !== row.expectedSha256)
         throw new NotStartedError('PATCH_STALE', 'File changed before review');
-      for (const edit of name === 'apply_patch' ? row.edits : [row]) {
-        after = replaceOnce(
-          after,
-          edit,
-          name === 'apply_patch' ? 'PATCH_CONFLICT' : 'EDIT_CONFLICT',
-        );
-      }
+      if (name === 'apply_patch') {
+        for (const edit of row.edits) after = replaceOnce(after, edit, 'PATCH_CONFLICT');
+      } else after = editContent(after, row);
     }
     snapshots.push({ path: row.path, before, after });
   }

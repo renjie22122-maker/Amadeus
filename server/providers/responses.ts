@@ -79,10 +79,13 @@ export class ResponsesProvider implements ModelProvider {
       input.retryTransientConnect,
       input.managedRetries,
     );
+    let pendingTool = false;
     let content = '',
       final: any;
     try {
       for await (const e of sse(response)) {
+        if (e.type?.includes('function_call') || e.item?.type?.endsWith('_call'))
+          pendingTool = true;
         if (['response.completed', 'response.incomplete', 'response.failed'].includes(e.type))
           final = e.response;
         assert(
@@ -141,7 +144,13 @@ export class ResponsesProvider implements ModelProvider {
         responseId: final.id,
       };
     } catch (error) {
-      if (error instanceof Error) Object.assign(error, { usage: standardUsage(final?.usage) });
+      if (error instanceof Error)
+        Object.assign(error, {
+          usage: standardUsage(final?.usage),
+          answerCharacters: content.length,
+          pendingToolCalls:
+            pendingTool || final?.output?.some((b: any) => b.type?.endsWith('_call')) ? 1 : 0,
+        });
       throw error;
     }
   }

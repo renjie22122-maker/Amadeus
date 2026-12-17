@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { chromium, expect } from '@playwright/test';
 import { uiStyles } from './ui-styles.js';
 
-test('Qwen4 and DeepSeek share one reasoning control across model changes and live requests', async (t) => {
+test('Qwen4 and cloud models share reasoning controls, output strategies and live request details', async (t) => {
   const edge = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
   let browser;
   try {
@@ -28,6 +28,7 @@ test('Qwen4 and DeepSeek share one reasoning control across model changes and li
       import {Composer} from './src/components/Composer';
       import {Activity} from './src/components/Message';
       import {SettingsPage} from './src/pages/Settings';
+      import {Inspector} from './src/components/Inspector';
       import {qwen4Efforts} from './shared/model-metadata';
       import './src/chat-ux.css';
       const local={id:'local',name:'Qwen4 本地 · 1M 超长',model:'Qwen4',transport:'openai-chat',
@@ -37,7 +38,7 @@ test('Qwen4 and DeepSeek share one reasoning control across model changes and li
         reasoningFormat:'deepseek',reasoning:'high',efforts:['auto','high','max']};
       const settings={profiles:[local,cloud],defaultProfileId:'local',commandBackend:'approval-host',
         mcp:[],embedding:{},editVersion:'1'};
-      const c={id:'chat',profileId:local.id,reasoning:'none',permission:'ask'};
+      const c={id:'chat',profileId:local.id,reasoning:'none',permission:'ask',skillIds:[]};
       function App(){
         const [conversation,setConversation]=useState(),[run,setRun]=useState();
         window.start=()=>setRun({id:'task',conversationId:c.id,profileId:conversation.profileId,reasoning:'auto',
@@ -57,8 +58,17 @@ test('Qwen4 and DeepSeek share one reasoning control across model changes and li
       }
       const root=createRoot(document.getElementById('root'));
       root.render(<App/>);
-      window.settings=()=>root.render(<SettingsPage settings={settings} language="zh" t={s=>s}
-        notify={text=>window.notice=text} refresh={async()=>{}}/>);`,
+      window.settings=(language='zh')=>root.render(<SettingsPage settings={settings} language={language} t={s=>s}
+        notify={text=>window.notice=text} refresh={async()=>{}}/>);
+      window.output=(zh,reason)=>root.render(<>
+        <Activity zh={zh} t={s=>s} events={[
+          {id:1,type:'model.output_continuation',data:{reason,attempt:2,limit:8}},
+          {id:2,type:'model.started',data:{model:'Qwen4'}}
+        ]}/>
+        <Inspector zh={zh} t={s=>s} tab="settings" conversation={c} state={{settings,skills:[]}}
+          run={{inputTokens:1,outputTokens:2,cachedTokens:0,estimatedUsd:null,
+            outputBudget:{strategy:'maximum',tokens:3000,ceiling:4096}}}/>
+      </>);`,
       resolveDir: process.cwd(),
       loader: 'tsx',
     },
@@ -85,6 +95,14 @@ test('Qwen4 and DeepSeek share one reasoning control across model changes and li
       });
     if (req.url() === 'https://fixture.invalid/api/settings/video-accounts')
       return route.fulfill({ json: { accounts: [], revision: 0, conversations: [] } });
+    if (req.url() === 'https://fixture.invalid/api/models')
+      return route.fulfill({
+        json: [
+          { id: 'Cloud model', name: 'Cloud', maxOutputTokens: 32768 },
+          { id: 'small', name: 'Small', maxOutputTokens: 2048 },
+          { id: 'unknown', name: 'Unknown' },
+        ],
+      });
     if (req.url() === 'https://fixture.invalid/api/settings' && req.method() === 'PATCH') {
       saved = req.postDataJSON();
       return route.fulfill({
@@ -189,11 +207,77 @@ test('Qwen4 and DeepSeek share one reasoning control across model changes and li
   await expect(initial.locator('option')).toHaveText(expected);
   await expect(initial).toHaveValue('none');
   await initial.selectOption('auto');
+  const strategy = page.getByRole('combobox', { name: '输出策略' });
+  const limit = page.getByRole('spinbutton', { name: /模型单次输出上限/ });
+  await expect(strategy).toHaveValue('adaptive');
+  await expect(strategy.locator('option')).toHaveText(['自适应', '最大', '自定义']);
+  await expect(page.getByRole('spinbutton', { name: /上限未知时使用/ })).toHaveValue('8192');
+  await strategy.selectOption('maximum');
+  await expect(page.locator('.output-settings')).toContainText('模型可以提前结束');
+  await limit.fill('10000001');
+  await expect(page.locator('.output-settings [role="alert"]')).toContainText('10,000,000');
+  await limit.fill('65536');
+  await button('Cloud').click();
+  await expect(strategy).toHaveValue('adaptive');
+  await button('discover').click();
+  await expect(limit).toHaveValue('32768');
+  await limit.fill('12345');
+  await button('discover').click();
+  await expect(limit).toHaveValue('12345');
+  await strategy.selectOption('custom');
+  const allowance = page.getByRole('spinbutton', { name: /自定义额度/ });
+  await allowance.fill('100');
+  await strategy.selectOption('maximum');
+  await expect(page.locator('.output-settings [aria-invalid="true"]')).toHaveValue('100');
+  await button('save').click();
+  await expect.poll(() => page.evaluate('window.notice')).toContain('请检查「Cloud」');
+  assert.equal(Boolean(saved), false);
+  await strategy.selectOption('custom');
+  await allowance.fill('3000');
+  const models = page.getByRole('combobox', { name: 'Available models' });
+  await models.selectOption('small');
+  await expect(limit).toHaveValue('2048');
+  await expect(allowance).toHaveValue('3000');
+  await models.selectOption('unknown');
+  await expect(limit).toHaveValue('');
+  await models.selectOption('Cloud model');
+  await limit.fill('12345');
   await button('save').click();
   await expect.poll(() => page.evaluate('window.notice')).toBe('设置已保存');
   assert.equal(saved.profiles[0].reasoning, 'auto');
   assert.equal(saved.profiles[0].reasoningFormat, 'qwen4');
   assert.deepEqual(saved.profiles[0].efforts, ['auto', 'none', 'low', 'high', 'max']);
   assert.equal(saved.profiles[1].reasoning, 'high');
+  assert.equal(saved.profiles[0].outputStrategy, 'maximum');
+  assert.equal(saved.profiles[0].outputLimit, 65536);
+  assert.equal(saved.profiles[1].outputStrategy, 'custom');
+  assert.equal(saved.profiles[1].outputLimit, 12345);
+  assert.equal(saved.profiles[1].maxOutputTokens, 3000);
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.evaluate('window.settings("en")');
+  await button('addConnection').click();
+  const newStrategy = page.getByRole('combobox', { name: 'Output strategy' });
+  await expect(newStrategy).toHaveValue('adaptive');
+  await newStrategy.selectOption('maximum');
+  await expect(page.locator('.output-settings')).toContainText('The model can finish early');
+  const newLimit = page.getByRole('spinbutton', { name: /Model output limit/ });
+  await page.getByRole('combobox', { name: 'model', exact: true }).fill('deepseek-flash');
+  await expect(newLimit).toHaveAttribute('placeholder', /393.216/);
+  await newLimit.fill('4000');
+  await page.getByRole('combobox', { name: 'model', exact: true }).fill('typed');
+  await expect(newLimit).toHaveValue('');
+  const boundsMobile = await page.locator('.output-settings').boundingBox();
+  assert.ok(boundsMobile && boundsMobile.x >= 0 && boundsMobile.x + boundsMobile.width <= 360);
+  await page.evaluate('window.output(true, "length")');
+  await expect(page.locator('.activity [role="status"]')).toBeVisible();
+  await expect(page.locator('.activity [role="status"]')).toContainText('自动续写 · 2/8');
+  await expect(page.locator('.inspector dl')).toContainText('最大');
+  await expect(page.locator('.inspector dl')).toContainText(/3.000 tokens/);
+  await expect(page.locator('.inspector dl')).toContainText(/4.096 tokens/);
+  await page.evaluate('window.output(false, "size")');
+  await expect(page.locator('.activity [role="status"]')).toContainText(
+    'Continuing in parts · 2/8',
+  );
+  await expect(page.locator('.inspector dl')).toContainText('Maximum');
   assert.deepEqual(errors, []);
 });

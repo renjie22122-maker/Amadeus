@@ -37,6 +37,7 @@ export class ContextManager {
     profile: Profile,
     signal: AbortSignal,
     tools: import('../../shared/types.js').ToolSpec[],
+    additionalInput = 0,
   ) {
     // Superseded host projections are not conversation history. Prune before
     // the threshold check, including ordinary turns that need no summarization.
@@ -46,7 +47,12 @@ export class ContextManager {
     const count = boundary ? run.checkpoints.slice(0, boundary.count).filter(keep).length : 0;
     run.checkpoints = run.checkpoints.filter(keep);
     delete run.historyBoundary;
-    const before = contextBudget(run.checkpoints, tools, profile, this.ratio(), run.contextSample);
+    // The step notice and continuation suffix only live in this request.
+    // Reserve their space without raising the compaction model's output cap.
+    const reserved = additionalInput
+      ? { ...profile, maxOutputTokens: profile.maxOutputTokens + additionalInput }
+      : profile;
+    const before = contextBudget(run.checkpoints, tools, reserved, this.ratio(), run.contextSample);
     assert(
       before.threshold > 0,
       'CONTEXT_CONFIGURATION',
@@ -92,7 +98,7 @@ export class ContextManager {
       const fresh = contextBudget(
         [run.checkpoints[0], ...run.checkpoints.slice(count)],
         tools,
-        profile,
+        reserved,
         this.ratio(),
       );
       const next = reduceHistory(
@@ -104,7 +110,7 @@ export class ContextManager {
         boundary?.switched,
       );
       if (next) {
-        const after = contextBudget(next, tools, profile, this.ratio());
+        const after = contextBudget(next, tools, reserved, this.ratio());
         if (after.tokens < before.tokens && after.tokens < before.threshold) {
           checked(before, true);
           await this.lifecycle('beforeCompaction', run);
@@ -189,7 +195,7 @@ export class ContextManager {
         ...snapshots,
       ],
       tools,
-      profile,
+      reserved,
       this.ratio(),
       run.contextSample,
     );
@@ -333,7 +339,7 @@ export class ContextManager {
       run.checkpoints,
     );
     assertSourceRetention(run.checkpoints, next, resolveSources);
-    const after = contextBudget(next, tools, profile, this.ratio(), run.contextSample);
+    const after = contextBudget(next, tools, reserved, this.ratio(), run.contextSample);
     assert(
       after.tokens < before.tokens && after.tokens < before.threshold,
       'COMPACTION_INSUFFICIENT',

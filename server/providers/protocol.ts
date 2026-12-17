@@ -1,4 +1,5 @@
 import { normalizeProviderFailure, retryableModelHttp, transportFailure } from './failure.js';
+import { SseEvents } from './sse-event.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ModelMessage, Profile, ToolCall, ToolSpec, Usage } from '../../shared/types.js';
 import { AppError, assert } from '../foundation/errors.js';
@@ -127,9 +128,30 @@ export function endpoint(profile: Profile, suffix: string) {
   const base = profile.baseUrl.replace(/\/$/, '');
   return base.endsWith(suffix) ? base : base + suffix;
 }
+// Wire bytes include per-token framing, usage and timings. A final event may also
+// repeat the full answer. Bound each JSON parse separately from cumulative traffic.
+export function streamLimits(maxOutputTokens = 8192) {
+  const tokens =
+    Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0 ? maxOutputTokens : 8192;
+  const MiB = 1024 * 1024;
+  return {
+    wireBytes: Math.min(256 * MiB, Math.max(64 * MiB, tokens * 2048)),
+    eventBytes: Math.min(16 * MiB, Math.max(4 * MiB, tokens * 96)),
+    events: Math.min(2_000_000, Math.max(131_072, tokens * 4)),
+    // Allow slow local generation (~2 tokens/s), with an absolute six-hour ceiling.
+    generationMs: Math.min(6 * 60 * 60_000, Math.max(10 * 60_000, tokens * 500)),
+  };
+}
 const responseTiming = new WeakMap<
   Response,
-  { started: number; headersMs: number; prefillDeadline?: number }
+  {
+    started: number;
+    headersMs: number;
+    local: boolean;
+    prefillDeadline: number;
+    limits: ReturnType<typeof streamLimits>;
+    signal: AbortSignal;
+  }
 >();
 
 export function isLoopbackEndpoint(url: string) {
@@ -156,7 +178,12 @@ export async function request(
   managedRetries = false,
 ) {
   const started = performance.now();
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(profile.timeoutMs)]);
+  // fetch keeps its signal for the body. Disarm only the connection timer on
+  // return. The caller's cancellation still applies throughout generation.
+  const connection = new AbortController();
+  using timer = setTimeout(() => connection.abort(), profile.timeoutMs);
+  timer.unref();
+  const deadline = AbortSignal.any([signal, connection.signal]);
   for (let attempt = 0; ; attempt++) {
     let response: Response;
     try {
@@ -202,14 +229,15 @@ export async function request(
       throw normalizeProviderFailure(error, 'connect');
     }
     if (response.ok) {
-      // Local inference can send HTTP headers before loading the model and
-      // processing the prompt. Allow that work within the original request
-      // deadline, including connection time and retries. Never extend it on pings.
+      // Loopback may send headers before loading and processing the prompt.
       const local = isLoopbackEndpoint(url) && isLoopbackEndpoint(response.url || url);
       responseTiming.set(response, {
         started,
         headersMs: performance.now() - started,
-        prefillDeadline: local ? started + profile.timeoutMs : undefined,
+        local,
+        prefillDeadline: started + profile.timeoutMs,
+        limits: streamLimits(profile.maxOutputTokens),
+        signal,
       });
       return response;
     }
@@ -250,95 +278,142 @@ export async function request(
     throw error;
   }
 }
+
+// Deliver setup and usage frames to adapters without letting placeholders start
+// the generation allowance or reset an idle clock.
+function generationProgress(event: any) {
+  if (Array.isArray(event.choices)) {
+    const choice = event.choices[0],
+      delta = choice?.delta;
+    return !!(
+      choice?.finish_reason ||
+      delta?.content ||
+      delta?.reasoning_content ||
+      delta?.tool_calls?.length
+    );
+  }
+  if (Array.isArray(event.candidates)) {
+    const candidate = event.candidates[0];
+    return !!(
+      candidate?.finishReason ||
+      candidate?.content?.parts?.some(
+        (part: any) => part.text || part.functionCall || part.thoughtSignature,
+      )
+    );
+  }
+  if (event.type === 'content_block_delta') {
+    const d = event.delta;
+    return !!(d?.text || d?.thinking || d?.partial_json || d?.signature);
+  }
+  if (typeof event.type === 'string' && event.type.endsWith('.delta')) return !!event.delta;
+  return (
+    !event.prompt_progress &&
+    !event.usage &&
+    !event.usageMetadata &&
+    ![
+      'message_start',
+      'content_block_start',
+      'response.created',
+      'response.queued',
+      'response.in_progress',
+    ].includes(event.type)
+  );
+}
+
 export async function* sse(response: Response, idleTimeoutMs = 60000): AsyncGenerator<any> {
   assert(response.body, 'EMPTY_RESPONSE', 'Model returned no response body.', 502);
-  const reader = response.body.getReader(),
-    decoder = new TextDecoder();
+  const reader = response.body.getReader();
   const timing = responseTiming.get(response);
+  const limits = timing?.limits ?? streamLimits();
+  const frames = new SseEvents(limits.eventBytes);
   const started = timing?.started ?? performance.now();
   let lastEvent = performance.now(),
     firstByteMs: number | undefined,
     firstEventMs: number | undefined,
-    eventCount = 0;
-  let linePrefix = '',
-    block = '',
+    eventCount = 0,
+    records = 0,
     bytes = 0;
+  const cancel = () => void reader.cancel().catch(() => {});
+  timing?.signal.addEventListener('abort', cancel, { once: true });
+  const deadline = () => {
+    timing?.signal.throwIfAborted();
+    const waiting = firstEventMs === undefined;
+    const hard =
+      firstEventMs === undefined
+        ? (timing?.prefillDeadline ?? started + limits.generationMs)
+        : started + firstEventMs + limits.generationMs;
+    const idle = waiting && timing?.local ? Infinity : lastEvent + idleTimeoutMs;
+    const ms = Math.min(hard, idle) - performance.now();
+    const error = () =>
+      hard <= idle
+        ? new AppError(
+            'MODEL_TIMEOUT',
+            waiting
+              ? 'Model request deadline expired before the first data event.'
+              : 'Model generation exceeded its total time limit. Partial tool calls were not executed.',
+            504,
+          )
+        : new AppError(
+            'MODEL_STREAM_IDLE',
+            'Model stream made no data-event progress within the idle deadline. Keepalives do not count. Partial tool calls were not executed.',
+            504,
+          );
+    if (ms <= 0) throw error();
+    return { ms, error };
+  };
   try {
     while (true) {
+      const { ms, error } = deadline();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const { value, done } = await Promise.race([
         reader.read(),
         new Promise<never>((_, reject) => {
-          const prefillDeadline = eventCount === 0 ? timing?.prefillDeadline : undefined;
-          timer = setTimeout(
-            () => {
-              reject(
-                prefillDeadline !== undefined
-                  ? new AppError(
-                      'MODEL_TIMEOUT',
-                      'Local model request deadline expired before the first data event.',
-                      504,
-                    )
-                  : new AppError(
-                      'MODEL_STREAM_IDLE',
-                      'Model stream made no data-event progress within the idle deadline; keepalive bytes do not count. Partial tool calls were not executed.',
-                      504,
-                    ),
-              );
-              void reader.cancel().catch(() => {});
-            },
-            Math.max(1, (prefillDeadline ?? lastEvent + idleTimeoutMs) - performance.now()),
-          );
+          timer = setTimeout(() => reject(error()), Math.ceil(ms));
         }),
       ]).finally(() => clearTimeout(timer));
+      // A continuously ready reader can starve timers. Check elapsed time too.
+      deadline();
       if (done) {
-        linePrefix += decoder.decode();
-        if (block.trim() || linePrefix.trim())
+        if (frames.incomplete)
           throw new AppError('TRUNCATED_STREAM', 'Model stream ended inside an event.', 502);
         break;
       }
       firstByteMs ??= performance.now() - started;
-      bytes += value.length;
+      bytes += value.byteLength;
       assert(
-        bytes <= 32_000_000,
+        bytes <= limits.wireBytes,
         'RESPONSE_SIZE',
         'Model response exceeded the bounded stream size.',
         502,
       );
-      // Search each chunk once. Large tool arguments can span thousands of reads.
-      const chunk = decoder.decode(value, { stream: true });
-      let at,
-        start = 0;
-      while ((at = chunk.indexOf('\n', start)) >= 0) {
-        let line = linePrefix + chunk.slice(start, at);
-        linePrefix = '';
-        start = at + 1;
-        if (line.endsWith('\r')) line = line.slice(0, -1);
-        if (line) {
-          block += line + '\n';
-          continue;
-        }
-        const text = block
-          .split('\n')
-          .filter((x) => x.startsWith('data:'))
-          .map((x) => x.slice(5).trimStart())
-          .join('\n');
-        block = '';
-        if (!text) continue;
+      for await (const text of frames.push(value)) {
+        deadline();
         if (text === '[DONE]') return;
+        assert(
+          ++records <= limits.events,
+          'RESPONSE_SIZE',
+          'Model response exceeded the stream event limit.',
+          502,
+        );
+        let event;
         try {
-          const event = JSON.parse(text);
+          event = JSON.parse(text);
+        } catch {
+          throw new AppError('INVALID_STREAM', 'Invalid model event JSON.', 502);
+        }
+        if (
+          !event ||
+          /^\{\s*\}\s*$/.test(text) ||
+          ['ping', 'keepalive', 'heartbeat'].includes(event.type)
+        )
+          continue;
+        if (generationProgress(event)) {
           lastEvent = performance.now();
           firstEventMs ??= lastEvent - started;
-          eventCount++;
-          yield event;
-        } catch (e) {
-          if (e instanceof SyntaxError)
-            throw new AppError('INVALID_STREAM', 'Invalid model event JSON.', 502);
-          throw e;
         }
+        eventCount++;
+        yield event;
       }
-      linePrefix += chunk.slice(start);
     }
   } catch (error) {
     const normalized =
@@ -364,8 +439,10 @@ export async function* sse(response: Response, idleTimeoutMs = 60000): AsyncGene
       });
     throw normalized;
   } finally {
-    void reader.cancel().catch(() => {});
+    timing?.signal.removeEventListener('abort', cancel);
+    cancel();
     reader.releaseLock();
+    await frames.close();
   }
 }
 export const emptyUsage = (): Usage => ({ input: 0, output: 0, cached: 0, measured: false });

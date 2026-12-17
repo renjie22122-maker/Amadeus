@@ -361,7 +361,7 @@ test('SSE reports total timeout separately and keeps completed event counts', as
   );
 });
 
-test('SSE enforces the cumulative byte limit, cancels the reader and keeps only counters', async () => {
+test('SSE rejects an oversized unfinished event, cancels the reader and keeps only counters', async () => {
   let cancelled = false;
   const first = new TextEncoder().encode('data: {"text":"private"}\n\n');
   const response = new Response(

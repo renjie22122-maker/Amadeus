@@ -1,5 +1,6 @@
 import { TokenActivity } from '../components/TokenActivity';
 import { ExecutionBudget } from '../components/ExecutionBudget';
+import { invalidOutputField, OutputSettings } from '../components/OutputSettings';
 import { changedSettings, mergeImportedModels } from '../settings-draft';
 import './settings.css';
 import {
@@ -12,7 +13,7 @@ import { McpConnectionSettings } from '../components/McpConnectionSettings';
 import { McpExamples } from '../components/McpExamples';
 import { ApprovalSettings } from '../components/ApprovalSettings';
 import { MediaSettings } from '../components/MediaSettings';
-import { matchModel, qwen4Efforts } from '../../shared/model-metadata';
+import { declaredOutputLimit, matchModel, qwen4Efforts } from '../../shared/model-metadata';
 import { reasoningName } from '../reasoning';
 import { PlugZap, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useEffect, useState, useRef } from 'react';
@@ -106,6 +107,7 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
       efforts: ['auto'],
       contextWindow: 65536,
       maxOutputTokens: 8192,
+      outputStrategy: 'adaptive',
       timeoutMs: 120000,
       vision: false,
       prices: { input: null, output: null, cached: null },
@@ -264,6 +266,7 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
                               ? {
                                   ...p,
                                   transport,
+                                  outputLimit: undefined,
                                   reasoningFormat:
                                     transport === 'openai-chat'
                                       ? 'none'
@@ -288,7 +291,9 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
                     {t('Base URL')}
                     <input
                       value={profile.baseUrl}
-                      onChange={(e) => change('baseUrl', e.target.value)}
+                      onChange={(e) =>
+                        updateProfile({ baseUrl: e.target.value, outputLimit: undefined })
+                      }
                       placeholder="https://api.deepseek.com"
                     />
                   </label>
@@ -329,9 +334,9 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
                         ))}
                       </select>
                       <small>
-                        {t(
-                          'Selecting a model matches declared capabilities. Missing metadata keeps your manual settings.',
-                        )}
+                        {zh
+                          ? '选择模型后自动匹配接口声明的规格。切换模型会重置单次输出上限。'
+                          : 'Selecting a model applies its declared capabilities and resets the previous model’s output limit.'}
                       </small>
                     </label>
                   )}
@@ -349,7 +354,7 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
                             p.id === selected
                               ? metadata
                                 ? matchModel(p, metadata)
-                                : { ...p, model }
+                                : { ...p, model, outputLimit: undefined }
                               : p,
                           ),
                         });
@@ -414,20 +419,6 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
                     />
                   </label>
                   <label>
-                    {t('Maximum output tokens')}
-                    <input
-                      type="number"
-                      aria-label={t('Maximum output tokens')}
-                      value={profile.maxOutputTokens}
-                      onChange={(e) => change('maxOutputTokens', Number(e.target.value))}
-                    />
-                    <small className="muted">
-                      {t(
-                        'Output allowance includes reasoning tokens. High reasoning may need a larger limit; the provider must support the value.',
-                      )}
-                    </small>
-                  </label>
-                  <label>
                     {t('Request timeout (seconds)')}
                     <input
                       type="number"
@@ -435,6 +426,14 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
                       onChange={(e) => change('timeoutMs', Number(e.target.value) * 1000)}
                     />
                   </label>
+                  <OutputSettings
+                    profile={profile}
+                    detected={declaredOutputLimit(
+                      models.find((m) => m.id === profile.model)?.maxOutputTokens,
+                    )}
+                    zh={zh}
+                    onChange={updateProfile}
+                  />
                   <label className="checkbox">
                     <input
                       type="checkbox"
@@ -502,9 +501,17 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
                     disabled={busy}
                     onClick={() =>
                       run(async () => {
-                        setModels(await api('/models', profile));
+                        const list = await api<any[]>('/models', profile);
+                        setModels(list);
+                        const limit = declaredOutputLimit(
+                          list.find((m) => m.id === profile.model)?.maxOutputTokens,
+                        );
+                        if (limit && profile.outputLimit === undefined)
+                          change('outputLimit', limit);
                         notify(
-                          'Model list loaded. Missing capability metadata remains manually configured.',
+                          zh
+                            ? '已加载模型列表。可手动补充接口未声明的规格。'
+                            : 'Model list loaded. You can enter missing capabilities manually.',
                         );
                       })
                     }
@@ -1222,6 +1229,17 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
           onClick={() =>
             run(async () => {
               if (dirty) {
+                const invalid = value.profiles.find(invalidOutputField);
+                if (invalid) {
+                  setSection('models');
+                  setSelected(invalid.id);
+                  notify(
+                    zh
+                      ? `请检查「${invalid.name}」的输出额度。`
+                      : `Check the output limits for ${invalid.name}.`,
+                  );
+                  return;
+                }
                 const saved = await api('/settings', changes, 'PATCH', version);
                 setBase(saved);
                 setValue(saved);

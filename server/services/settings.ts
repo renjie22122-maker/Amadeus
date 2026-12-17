@@ -31,6 +31,8 @@ export const profileSchema = z
       .default('none'),
     efforts: z.array(reasoning).default(['auto']),
     contextWindow: z.number().int().min(4096).max(10_000_000).default(65536),
+    outputStrategy: z.enum(['adaptive', 'maximum', 'custom']).default('adaptive'),
+    outputLimit: z.number().int().min(1).max(10_000_000).optional(),
     maxOutputTokens: z.number().int().min(256).max(1_000_000).default(8192),
     timeoutMs: z.number().int().min(1000).max(1800000).default(120000),
     vision: z.boolean().default(false),

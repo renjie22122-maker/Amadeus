@@ -8,6 +8,7 @@ import { AppError } from '../foundation/errors.js';
 import { COMPACT } from './prompts.js';
 import { sampleContext } from './context-budget.js';
 import { recordPrefill } from './context-policy.js';
+import { recordGenerationRate } from './output-policy.js';
 import { beginForeground } from '../services/local-inference.js';
 import { inferenceProgress } from './inference-progress.js';
 import {
@@ -27,6 +28,10 @@ export async function completeModel(
     started = performance.now();
   const elapsed = () => Math.max(0, Math.round(performance.now() - started));
   const progress = input.onProgress && inferenceProgress(input.onProgress);
+  if (input.managedRetries && run.outputBudget) {
+    // The shared task budget can further reduce the planned reservation.
+    run.outputBudget.tokens = input.profile.maxOutputTokens;
+  }
   let firstTextMs: number | null = null,
     firstThinkingMs: number | null = null;
   const timing = (outcome: 'returned' | 'failed') => ({
@@ -67,6 +72,14 @@ export async function completeModel(
         { usage: result.usage },
       );
     if (input.messages[0]?.content !== COMPACT && result.usage.measured) {
+      const generation = Math.min(firstTextMs ?? Infinity, firstThinkingMs ?? Infinity);
+      if (input.managedRetries)
+        recordGenerationRate(
+          store,
+          input.profile,
+          progress?.measurements.predictedTokens ?? result.usage.output,
+          progress?.measurements.predictedMs ?? elapsed() - generation,
+        );
       recordPrefill(store, run, input.profile, result.usage, timing('returned'));
       run.contextSample = sampleContext(
         input.messages,
