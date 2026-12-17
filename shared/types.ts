@@ -29,6 +29,9 @@ export interface ToolCall {
   arguments: Record<string, unknown>;
 }
 export interface ModelMessage {
+  /** Host-only markers. Never parse an attachment boundary out of new user text. */
+  attachmentPreviewAt?: number;
+  attachmentIds?: string[];
   sourceWarnings?: string[];
   contextKind?:
     | 'chat-snapshot'
@@ -60,7 +63,7 @@ export interface Profile {
   apiKey: string;
   model: string;
   reasoning: Reasoning;
-  reasoningFormat: 'none' | 'openai' | 'deepseek' | 'anthropic' | 'gemini';
+  reasoningFormat: 'none' | 'openai' | 'deepseek' | 'anthropic' | 'gemini' | 'qwen4';
   efforts: Reasoning[];
   contextWindow: number;
   maxOutputTokens: number;
@@ -246,6 +249,8 @@ export interface Run {
   recoveryOnly?: boolean;
   executionBlock?: { signature: string; reason: string };
   contextSample?: ContextSample;
+  /** Unsummarized prefix from an earlier turn, before accepting new input. */
+  historyBoundary?: { count: number; switched: boolean };
   lastContextInputTokens?: number;
   lastContextMeasuredAt?: number;
   id: string;
@@ -266,6 +271,8 @@ export interface Run {
   maxSteps: number;
   profileId: string;
   reasoning: Reasoning;
+  /** Concrete effort for the current request when Amadeus resolves the selected policy. */
+  effectiveReasoning?: Reasoning;
   providerFingerprint?: string;
   usageComplete?: boolean;
   unreportedUsageReasons?: Record<string, number>;

@@ -3,6 +3,8 @@ import { ContextPanel, FilesPanel } from './InspectorPanels';
 import { X } from 'lucide-react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { Conversation, Project } from '../../shared/types';
+import { defaultReasoning } from '../../shared/model-metadata';
+import { qwen4Name } from '../reasoning';
 import type { Action, RunView, UiState } from '../types';
 
 interface InspectorProps {
@@ -49,7 +51,13 @@ export function Inspector({
         ))}
       </nav>
       {conversation && tab === 'context' && (
-        <ContextPanel key={conversation.id} id={conversation.id} zh={zh} live={!!running} />
+        <ContextPanel
+          key={conversation.id}
+          id={conversation.id}
+          zh={zh}
+          live={!!running}
+          contextKey={JSON.stringify([run?.id, conversation.profileId, state.settings.editVersion])}
+        />
       )}
       {conversation && tab === 'files' && (
         <FilesPanel key={conversation.id} id={conversation.id} zh={zh} live={!!running} />
@@ -62,9 +70,11 @@ export function Inspector({
               <select
                 disabled={running}
                 value={conversation.profileId}
-                onChange={(e) =>
-                  void action(() => update({ profileId: e.target.value, reasoning: 'auto' }))
-                }
+                onChange={(e) => {
+                  const profileId = e.target.value;
+                  const profile = state.settings.profiles.find((p) => p.id === profileId);
+                  void action(() => update({ profileId, reasoning: defaultReasoning(profile) }));
+                }}
               >
                 {state.settings.profiles.map((p: any) => (
                   <option key={p.id} value={p.id}>
@@ -166,6 +176,16 @@ export function Inspector({
                   </p>
                 )}
                 <dl>
+                  {run.effectiveReasoning &&
+                    run.effectiveReasoning !== 'auto' &&
+                    state.settings.profiles.some(
+                      (p) => p.id === run.profileId && p.reasoningFormat === 'qwen4',
+                    ) && (
+                      <>
+                        <dt>{zh ? '最近一次请求的推理强度' : 'Last request effort'}</dt>
+                        <dd>{qwen4Name(run.effectiveReasoning, zh)}</dd>
+                      </>
+                    )}
                   <dt>{t('Input')}</dt>
                   <dd>{run.inputTokens.toLocaleString()}</dd>
                   <dt>{t('Output')}</dt>

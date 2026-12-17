@@ -1,77 +1,148 @@
+import type { ContextReading } from '../../shared/context-meter';
+import { describeContext } from './context-reading';
+
 export function ContextUsage({ data, zh }: { data: any; zh: boolean }) {
-  const b = data.budget,
-    tokens = b?.tokens || 0,
-    capacity = b?.capacity || 0,
-    threshold = b?.threshold || 0,
-    percent = capacity ? (tokens / capacity) * 100 : 0;
-  const label =
-    b?.method === 'measured'
+  const meter: ContextReading = data.meter ?? {
+    phase: 'pending',
+    budget: null,
+    compactionCount: 0,
+  };
+  const { status, percent, detail } = describeContext(meter, zh);
+  const { softLimit, capacity, phase, beforeTokens, budget } = meter;
+  const threshold = meter.compressionThresholdTokens ?? data.budget?.threshold;
+  const checked = data.lastCompactionCheck;
+  const showBudget = !!softLimit && softLimit < threshold;
+  const source =
+    budget?.method === 'measured'
       ? zh
-        ? 'API 实测'
-        : 'API measured'
-      : b?.method === 'calibrated'
+        ? '实测输入'
+        : 'Measured input'
+      : budget?.method === 'calibrated'
         ? zh
-          ? 'API 校准估算（包含新增内容）'
-          : 'API-calibrated estimate including new content'
+          ? '校准估算'
+          : 'Calibrated estimate'
         : zh
-          ? '本地估算（尚无有效实测）'
-          : 'Local estimate; no valid measurement yet';
+          ? '本地估算'
+          : 'Local estimate';
   return (
     <section className="context-usage">
-      <strong>{zh ? '上下文用量' : 'Context usage'}</strong>
-      <p>{label}</p>
-      <b>
-        {tokens.toLocaleString()} / {capacity.toLocaleString()} tokens · {percent.toFixed(1)}%
-      </b>
-      <div
-        className="context-usage-track"
-        role="meter"
-        aria-label={zh ? '上下文 token 占用' : 'Context token usage'}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.min(100, percent)}
-      >
-        <span style={{ width: Math.min(100, percent) + '%' }} />
-        {capacity > 0 && <i style={{ left: Math.min(100, (threshold / capacity) * 100) + '%' }} />}
-      </div>
-      <p>
-        {zh ? '红线：压缩阈值' : 'Red marker: compaction threshold'} {threshold.toLocaleString()}{' '}
-        tokens ({capacity ? ((threshold / capacity) * 100).toFixed(1) : 0}%)
-      </p>
-      <small>
-        {zh ? '已预留输出与安全余量' : 'Output and safety reserve'}:{' '}
-        {((b?.reserve || 0) + (b?.margin || 0)).toLocaleString()} tokens.{' '}
-        {zh
-          ? '新增内容、工具定义和图片计入估算。达到红线后在下一次请求前尝试压缩；估算不是精确 tokenizer 计数。'
-          : 'New content, tool definitions and images are estimated. Compression is attempted before the next request at the red marker. Estimates are not exact tokenizer counts.'}
-      </small>
-
-      <p className="inspection-note">
-        {zh ? '当前保存快照：' : 'Saved snapshot: '}
-        {tokens >= threshold && threshold > 0
-          ? zh
-            ? '已达到阈值；下一次模型请求前检查压缩，不会中断正在生成的回复。'
-            : 'At threshold; checked before the next model request, not during an in-flight response.'
-          : zh
-            ? '尚未达到压缩阈值。'
-            : 'Below the compaction threshold.'}
-        {data.lastCompactionCheck && (
-          <>
-            <br />
-            {zh ? '后台最近检查：' : 'Latest runtime check: '}
-            {new Date(data.lastCompactionCheck.checkedAt).toLocaleTimeString()} ·{' '}
-            {data.lastCompactionCheck.tokens.toLocaleString()} /{' '}
-            {data.lastCompactionCheck.threshold.toLocaleString()} tokens ·{' '}
-            {data.lastCompactionCheck.required
-              ? zh
-                ? '达到阈值（不代表压缩已成功）'
-                : 'Threshold reached (not proof of successful compaction)'
-              : zh
-                ? '未达阈值'
-                : 'Below threshold'}
-          </>
-        )}
-      </p>
+      <strong>
+        {zh ? '上下文用量' : 'Context usage'} · {status}
+      </strong>
+      <small>{data.model}</small>
+      {data.selectionChanged && (
+        <p>
+          {zh
+            ? '这里显示所选轮次的模型记录。当前对话已切换模型。'
+            : 'This run used a different model than the one now selected.'}
+        </p>
+      )}
+      {budget && capacity ? (
+        <>
+          <b>
+            {source} · {budget.tokens.toLocaleString()} tokens
+          </b>
+          {phase === 'compacting' && (
+            <p>
+              {zh
+                ? '正在压缩历史。上方显示压缩前的输入量，完成后会更新。'
+                : 'Compacting history. The input shown here is the size before compaction.'}
+            </p>
+          )}
+          {phase === 'unresolved' && (
+            <p>
+              {zh
+                ? '本轮没有收到压缩后的输入量记录。'
+                : 'No post-compaction input size was recorded for this run.'}
+            </p>
+          )}
+          {beforeTokens != null && checked && (
+            <p>
+              {zh ? '最近压缩' : 'Last compaction'} · {beforeTokens.toLocaleString()} →{' '}
+              {checked.tokens.toLocaleString()} tokens
+            </p>
+          )}
+          {percent != null && (
+            <div
+              className="context-usage-track"
+              role="meter"
+              aria-label={zh ? '上下文 token 占用' : 'Context token usage'}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={percent}
+              aria-valuetext={detail}
+            >
+              <span style={{ width: percent + '%' }} />
+              {showBudget && (
+                <i className="budget-marker" style={{ left: (softLimit / capacity) * 100 + '%' }} />
+              )}
+              {threshold > 0 && (
+                <i style={{ left: Math.min(100, (threshold / capacity) * 100) + '%' }} />
+              )}
+            </div>
+          )}
+          <dl className="context-limits">
+            {showBudget && (
+              <>
+                <dt>{zh ? '日常预算' : 'Working budget'}</dt>
+                <dd>{softLimit.toLocaleString()}</dd>
+              </>
+            )}
+            {threshold > 0 && (
+              <>
+                <dt>{zh ? '压缩阈值' : 'Compaction threshold'}</dt>
+                <dd>{threshold.toLocaleString()}</dd>
+              </>
+            )}
+            <dt>{zh ? '模型窗口' : 'Model window'}</dt>
+            <dd>{capacity.toLocaleString()}</dd>
+          </dl>
+          {showBudget && (
+            <small>
+              {checked?.warm
+                ? zh
+                  ? '近期在同一模型上处理过这段历史，本轮保留它以尝试复用缓存。实际命中量见下方缓存记录。'
+                  : 'This model recently processed the same history. It was retained for potential cache reuse. Check reported hits below.'
+                : zh
+                  ? '日常预算用于精简历史，任务需要时可以超过。达到压缩阈值后会在请求前尝试压缩。'
+                  : 'The working budget guides history retention. Required context may exceed it. The higher threshold triggers compaction before a request.'}
+            </small>
+          )}
+        </>
+      ) : (
+        <p>{detail}</p>
+      )}
+      {data.budget && phase === 'ready' && (
+        <details>
+          <summary>{zh ? '上下文检查记录' : 'Context checks'}</summary>
+          {checked && (
+            <p>
+              {zh ? '最近检查' : 'Last checked'} ·{' '}
+              {new Date(checked.checkedAt).toLocaleTimeString()} · {checked.tokens.toLocaleString()}{' '}
+              tokens
+            </p>
+          )}
+          {budget?.method !== 'measured' && data.measuredInput != null && (
+            <p>
+              {zh ? '上次实测输入' : 'Last measured input'} · {data.measuredInput.toLocaleString()}{' '}
+              tokens
+            </p>
+          )}
+          <p>
+            {zh ? '当前快照估算' : 'Saved snapshot estimate'} ·{' '}
+            {data.budget.tokens.toLocaleString()} tokens
+          </p>
+          <p>
+            {zh ? '输出与安全余量' : 'Output and safety reserve'} ·{' '}
+            {(data.budget.reserve + data.budget.margin).toLocaleString()} tokens
+          </p>
+          <small>
+            {zh
+              ? '快照包含消息、图片和工具定义，可能比最近实测输入多出已生成的回复。'
+              : 'The snapshot includes messages, images and tool definitions. It may also include replies generated since the last input measurement.'}
+          </small>
+        </details>
+      )}
 
       {(data.cache || data.cognitive) && (
         <details>

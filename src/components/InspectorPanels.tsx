@@ -6,24 +6,27 @@ import { ContextUsage } from './ContextUsage';
 import { WebPreview } from './WebPreview';
 const inspectionCache = new Map<string, { data: any; at: number }>();
 const inspectionPending = new Map<string, Promise<any>>();
-function requestInspection(url: string) {
-  let pending = inspectionPending.get(url);
+function requestInspection(url: string, cacheKey: string) {
+  let pending = inspectionPending.get(cacheKey);
   if (!pending) {
     pending = api(url)
       .then((data) => {
-        inspectionCache.delete(url);
-        inspectionCache.set(url, { data, at: Date.now() });
+        inspectionCache.delete(cacheKey);
+        inspectionCache.set(cacheKey, { data, at: Date.now() });
         while (inspectionCache.size > 24)
           inspectionCache.delete(inspectionCache.keys().next().value!);
         return data;
       })
-      .finally(() => inspectionPending.delete(url));
-    inspectionPending.set(url, pending);
+      .finally(() => inspectionPending.delete(cacheKey));
+    inspectionPending.set(cacheKey, pending);
   }
   return pending;
 }
-export function useInspectionResource(url: string | null, live: boolean) {
-  const [state, setState] = useState<{ url: string | null; data: any }>({ url: null, data: null });
+export function useInspectionResource(url: string | null, live: boolean, scope = '') {
+  // A request still in flight for a previous profile or a running turn must
+  // never become the final reading for the new selection or completed turn.
+  const cacheKey = JSON.stringify([url, scope, live]);
+  const [state, setState] = useState<{ cacheKey: string; data: any }>({ cacheKey: '', data: null });
   const [error, setError] = useState(''),
     [revision, setRevision] = useState(0);
   useEffect(() => {
@@ -31,17 +34,17 @@ export function useInspectionResource(url: string | null, live: boolean) {
       timer: ReturnType<typeof setTimeout>;
     setError('');
     if (!url) return;
-    const cached = inspectionCache.get(url);
-    if (cached) setState({ url, data: cached.data });
+    const cached = inspectionCache.get(cacheKey);
+    if (cached) setState({ cacheKey, data: cached.data });
     let fetching = false;
     const load = async () => {
       clearTimeout(timer);
       if (!active || fetching || document.hidden) return;
       fetching = true;
       try {
-        const data = await requestInspection(url);
+        const data = await requestInspection(url, cacheKey);
         if (active) {
-          setState({ url, data });
+          setState({ cacheKey, data });
           setError('');
         }
       } catch (e: any) {
@@ -58,11 +61,22 @@ export function useInspectionResource(url: string | null, live: boolean) {
       active = false;
       clearTimeout(timer);
     };
-  }, [url, live, revision]);
-  const data = state.url === url ? state.data : url ? inspectionCache.get(url)?.data : null;
+  }, [url, cacheKey, live, revision]);
+  const data =
+    state.cacheKey === cacheKey ? state.data : url ? inspectionCache.get(cacheKey)?.data : null;
   return { data, error, refresh: () => setRevision((n) => n + 1) };
 }
-export function ContextPanel({ id, zh, live }: { id: string; zh: boolean; live: boolean }) {
+export function ContextPanel({
+  id,
+  zh,
+  live,
+  contextKey,
+}: {
+  id: string;
+  zh: boolean;
+  live: boolean;
+  contextKey: string;
+}) {
   const [offset, setOffset] = useState(0),
     [run, setRun] = useState('');
   const { data, error, refresh } = useInspectionResource(
@@ -72,6 +86,7 @@ export function ContextPanel({ id, zh, live }: { id: string; zh: boolean; live: 
       offset +
       (run ? '&runId=' + encodeURIComponent(run) : ''),
     live,
+    contextKey,
   );
   return (
     <div className="inspection-panel">
@@ -113,36 +128,49 @@ export function ContextPanel({ id, zh, live }: { id: string; zh: boolean; live: 
               {zh ? '序列化字符' : 'serialized chars'}
             </span>
             <span>
-              <b>{data.compactionCount ?? data.compactions.length}</b>
-              {zh ? '次压缩（本对话累计）' : 'compactions in this conversation'}
-              {' · '}
-              {data.compactions.length}
-              {zh ? ' 次（所选轮次）' : ' in selected run'}
+              <b>
+                {data.compactions.length} / {data.compactionCount ?? data.compactions.length}
+              </b>
+              {zh ? '压缩 · 本轮 / 累计' : 'Compactions · run / total'}
             </span>
           </div>
-          <p className="muted">
-            {data.model} · {zh ? '模型容量' : 'Model capacity'}{' '}
-            {data.capacity?.toLocaleString() || '—'} tokens
-          </p>
-          <p className="inspection-note">
-            {zh ? '最近请求 API 实测输入' : 'Latest request API input'}:{' '}
-            {data.measuredInput?.toLocaleString() ?? '—'} tokens
-            <br />
-            {zh ? '压缩触发阈值（tokens）' : 'Compression threshold (tokens)'}:{' '}
-            {data.compressionThresholdTokens?.toLocaleString() ?? '—'}
-          </p>
-          <p className="inspection-note">
-            {zh
-              ? '这是保存的上下文检查点，不是累计账单 token，也不包含尚未保存的流式片段。'
-              : 'Saved context checkpoint; not cumulative billed tokens or unsaved streaming fragments.'}
-          </p>
           {!!data.compactions.length && (
             <details>
               <summary>{zh ? '压缩记录' : 'Compaction history'}</summary>
               {data.compactions.map((c: any, i: number) => (
                 <p key={i} className="inspection-note">
-                  {new Date(c.at).toLocaleTimeString()} · {c.beforeCharacters} → {c.afterCharacters}{' '}
-                  {zh ? '字符' : 'characters'}
+                  {new Date(c.at).toLocaleTimeString()} ·{' '}
+                  {c.strategy === 'model-handoff'
+                    ? zh
+                      ? '切换模型，精简历史'
+                      : 'Model handoff'
+                    : c.strategy === 'cold-history'
+                      ? zh
+                        ? '精简历史'
+                        : 'History reduction'
+                      : c.degraded
+                        ? zh
+                          ? '原文已归档'
+                          : 'Source archived'
+                        : zh
+                          ? '上下文压缩'
+                          : 'Context compaction'}
+                  {c.durationMs != null &&
+                    ' · ' +
+                      (c.durationMs < 1000
+                        ? c.durationMs + ' ms'
+                        : (c.durationMs / 1000).toFixed(1) + ' s')}
+                  <br />
+                  {c.beforeTokens != null && c.afterTokens != null
+                    ? '≈' +
+                      c.beforeTokens.toLocaleString() +
+                      ' → ≈' +
+                      c.afterTokens.toLocaleString() +
+                      ' tokens'
+                    : c.beforeCharacters +
+                      ' → ' +
+                      c.afterCharacters +
+                      (zh ? ' 字符' : ' characters')}
                   {c.economics && (
                     <>
                       <br />

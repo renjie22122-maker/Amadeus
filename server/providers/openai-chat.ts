@@ -1,4 +1,5 @@
 import { cacheStableTools } from './prompt-cache.js';
+import { checkLlamaError, llamaOrigin, llamaProgress, monitorLoad } from './llama-progress.js';
 import { withToolImages } from './protocol.js';
 import { AppError, assert } from '../foundation/errors.js';
 import type { ModelProvider, ModelRequest, ModelResult } from './protocol.js';
@@ -15,12 +16,15 @@ import {
 export function chatPayload({ profile, messages, tools }: ModelRequest) {
   messages = withToolImages(messages);
   tools = cacheStableTools(profile, tools);
+  const fields = reasoningFields(profile);
+  const includeReasoning =
+    profile.reasoningFormat !== 'qwen4' || fields.chat_template_kwargs.enable_thinking;
   return {
     model: profile.model,
     stream: true,
     stream_options: { include_usage: true },
     max_tokens: profile.maxOutputTokens,
-    ...reasoningFields(profile),
+    ...fields,
     messages: messages.map((m) => ({
       role: m.role,
       content: m.images?.length
@@ -39,7 +43,7 @@ export function chatPayload({ profile, messages, tools }: ModelRequest) {
           }
         : {}),
       ...(m.callId ? { tool_call_id: m.callId } : {}),
-      ...(m.reasoning ? { reasoning_content: m.reasoning } : {}),
+      ...(includeReasoning && m.reasoning ? { reasoning_content: m.reasoning } : {}),
     })),
     ...(tools.length
       ? {
@@ -53,15 +57,10 @@ export function chatPayload({ profile, messages, tools }: ModelRequest) {
 }
 export class ChatProvider implements ModelProvider {
   async complete(input: ModelRequest): Promise<ModelResult> {
-    const response = await request(
-      input.profile,
-      endpoint(input.profile, '/chat/completions'),
-      chatPayload(input),
-      input.signal,
-      {},
-      input.retryTransientConnect,
-      input.managedRetries,
-    );
+    const started = performance.now();
+    const origin = await llamaOrigin(input);
+    const probeMs = Math.floor(performance.now() - started);
+    const stopMonitor = origin && monitorLoad(origin, input);
     let content = '',
       reasoning = '',
       finish = '',
@@ -69,7 +68,26 @@ export class ChatProvider implements ModelProvider {
       responseId = '';
     const calls = new Map<number, { id: string; name: string; args: string }>();
     try {
+      const response = await request(
+        probeMs
+          ? { ...input.profile, timeoutMs: Math.max(1, input.profile.timeoutMs - probeMs) }
+          : input.profile,
+        endpoint(input.profile, '/chat/completions'),
+        {
+          ...chatPayload(input),
+          ...(origin ? { return_progress: true, timings_per_token: true } : {}),
+        },
+        input.signal,
+        {},
+        input.retryTransientConnect,
+        input.managedRetries,
+      );
       for await (const event of sse(response)) {
+        if (stopMonitor) {
+          stopMonitor();
+          const progress = llamaProgress(event);
+          if (progress) input.onProgress?.(progress);
+        }
         assert(!event.error, 'MODEL_ERROR', 'The model reported a stream error.', 502);
         responseId = event.id || responseId;
         if (event.usage) usage = standardUsage(event.usage, usage);
@@ -149,6 +167,7 @@ export class ChatProvider implements ModelProvider {
         responseId,
       };
     } catch (error) {
+      if (origin) checkLlamaError(origin, error);
       if (error instanceof Error)
         Object.assign(error, {
           usage,
@@ -158,6 +177,8 @@ export class ChatProvider implements ModelProvider {
           pendingToolCalls: calls.size,
         });
       throw error;
+    } finally {
+      if (stopMonitor) stopMonitor();
     }
   }
 }

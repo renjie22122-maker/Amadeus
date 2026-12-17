@@ -8,6 +8,8 @@ import {
 } from './source-ledger.js';
 import { usageCost, compactionEconomics } from './context-economics.js';
 import { restoreDetachedReferences } from './context-reuse.js';
+import { workingBudget } from './context-policy.js';
+import { reduceHistory } from './portable-history.js';
 import { contextBudget, messageUnits, splitSummaryText } from './context-budget.js';
 import type { Run, Profile, ModelMessage } from '../../shared/types.js';
 import type { ModelRequest, ModelResult } from '../providers/protocol.js';
@@ -39,24 +41,99 @@ export class ContextManager {
     // Superseded host projections are not conversation history. Prune before
     // the threshold check, including ordinary turns that need no summarization.
     const currentSnapshots = new Set(latestContextSnapshots(run.checkpoints));
-    run.checkpoints = run.checkpoints.filter(
-      (m) => !isContextSnapshot(m) || currentSnapshots.has(m),
-    );
+    const boundary = run.historyBoundary;
+    const keep = (m: ModelMessage) => !isContextSnapshot(m) || currentSnapshots.has(m);
+    const count = boundary ? run.checkpoints.slice(0, boundary.count).filter(keep).length : 0;
+    run.checkpoints = run.checkpoints.filter(keep);
+    delete run.historyBoundary;
     const before = contextBudget(run.checkpoints, tools, profile, this.ratio(), run.contextSample);
     assert(
       before.threshold > 0,
       'CONTEXT_CONFIGURATION',
       'Output reservation leaves no usable input context. Reduce maximum output tokens.',
     );
-    this.store.put('context-check', {
-      id: run.id,
-      conversationId: run.conversationId,
-      checkedAt: Date.now(),
-      tokens: before.tokens,
-      threshold: before.threshold,
-      method: before.method,
-      required: before.tokens >= before.threshold,
-    });
+    const { softLimit, warm, estimatedColdMs } = workingBudget(
+      this.store,
+      run,
+      profile,
+      tools,
+      before.threshold,
+      before.tokens,
+      boundary?.switched,
+    );
+    const resolveSources = (key: string) => {
+      const spill = this.store.get<any>('spill', key);
+      assert(
+        spill.conversationId === run.conversationId,
+        'SOURCE_SCOPE',
+        'Historical sources belong to another conversation.',
+      );
+      return spill.text as string;
+    };
+    const checked = (budget: typeof before, required: boolean, beforeTokens?: number) =>
+      this.store.put('context-check', {
+        id: run.id,
+        conversationId: run.conversationId,
+        checkedAt: Date.now(),
+        profileId: profile.id,
+        capacity: profile.contextWindow,
+        softLimit,
+        warm,
+        tokens: budget.tokens,
+        threshold: budget.threshold,
+        method: budget.method,
+        required,
+        beforeTokens,
+      });
+    // Work on an immutable prefix only. A large fresh request may exceed the
+    // daily target; only the configured hard threshold requires a model summary.
+    if (count > 1 && !warm && (before.tokens >= softLimit || (boundary?.switched && count > 33))) {
+      const started = Date.now();
+      const fresh = contextBudget(
+        [run.checkpoints[0], ...run.checkpoints.slice(count)],
+        tools,
+        profile,
+        this.ratio(),
+      );
+      const next = reduceHistory(
+        this.store,
+        run,
+        count,
+        softLimit - fresh.tokens,
+        resolveSources,
+        boundary?.switched,
+      );
+      if (next) {
+        const after = contextBudget(next, tools, profile, this.ratio());
+        if (after.tokens < before.tokens && after.tokens < before.threshold) {
+          checked(before, true);
+          await this.lifecycle('beforeCompaction', run);
+          signal.throwIfAborted();
+          const beforeCharacters = JSON.stringify(run.checkpoints).length;
+          run.checkpoints = next;
+          delete run.contextSample;
+          this.store.put('run', run);
+          checked(after, false, before.tokens);
+          this.store.event(run.conversationId, run.id, 'context.compacted', {
+            beforeCharacters,
+            afterCharacters: JSON.stringify(next).length,
+            beforeTokens: before.tokens,
+            afterTokens: after.tokens,
+            thresholdTokens: before.threshold,
+            strategy: boundary?.switched ? 'model-handoff' : 'cold-history',
+            softLimit,
+            estimatedColdMs,
+            summaryRequests: 0,
+            degraded: false,
+            durationMs: Date.now() - started,
+            protectedSources: requestSources(next, resolveSources).length,
+          });
+          await this.lifecycle('afterCompaction', run);
+          return after;
+        }
+      }
+    }
+    checked(before, before.tokens >= before.threshold);
     if (before.tokens < before.threshold) return before;
     const lastUser = run.checkpoints.findLastIndex((m) => m.role === 'user' && !m.contextKind);
     const snapshots = latestContextSnapshots(run.checkpoints, this.taskSnapshot(run));
@@ -85,15 +162,6 @@ export class ContextManager {
           i + 1 !== lastUser &&
           (m.contextKind === 'source-ledger' || (m.role === 'user' && !m.contextKind)),
       );
-    const resolveSources = (key: string) => {
-      const spill = this.store.get<any>('spill', key);
-      assert(
-        spill.conversationId === run.conversationId,
-        'SOURCE_SCOPE',
-        'Historical sources belong to another conversation.',
-      );
-      return spill.text as string;
-    };
     let protectedLedger = sourceLedger(protectedMessages, resolveSources);
     // Historical requests must remain recoverable, not occupy an unbounded
     // verbatim prompt forever. The latest request is never archived here.
@@ -274,6 +342,7 @@ export class ContextManager {
     const beforeCharacters = JSON.stringify(run.checkpoints).length;
     run.checkpoints = next;
     this.store.put('run', run);
+    checked(after, false, before.tokens);
     this.store.event(run.conversationId, run.id, 'context.compacted', {
       beforeCharacters,
       afterCharacters: JSON.stringify(next).length,

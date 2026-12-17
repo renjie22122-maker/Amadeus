@@ -1,4 +1,7 @@
 import { projectHistory } from './history-projector.js';
+import { automaticEffort, taskProfile } from './task-reasoning.js';
+import { portableHistory, priorContext } from './portable-history.js';
+import { isLoopbackEndpoint } from '../providers/protocol.js';
 import { executionSettings } from '../../shared/execution.js';
 import {
   acceptOnce,
@@ -136,7 +139,20 @@ export class Runtime implements TeamPort {
       store,
       () => config.get().compactionRatio,
       this.modelPool,
-      (run, req) => this.complete(run, req),
+      (run, req) => {
+        const messageId = id();
+        return this.complete(run, {
+          ...req,
+          onProgress: (progress) =>
+            this.bus.emit('inference', {
+              conversationId: run.conversationId,
+              runId: run.id,
+              messageId,
+              compaction: true,
+              ...progress,
+            }),
+        });
+      },
       (run) => this.executionScope(run),
       (run) => new CognitiveController(store).snapshot(run),
       (stage, run) =>
@@ -250,7 +266,11 @@ export class Runtime implements TeamPort {
       'REASONING_UNAVAILABLE',
       'Choose a supported reasoning level.',
     );
-    const previous = this.store.latestRun(conversationId);
+    const latest = this.store.latestRun(conversationId);
+    const previous =
+      options.fresh || options.recoveredFrom || options.origin === 'resume' || recoveryOnly
+        ? latest
+        : priorContext(this.store, latest);
     const now = Date.now(),
       run: Run = {
         id: options.runId || id(),
@@ -277,23 +297,33 @@ export class Runtime implements TeamPort {
         providerFingerprint: JSON.stringify([profile.transport, profile.baseUrl, profile.model]),
         reasoning: c.reasoning,
       };
-    // A different protocol cannot safely replay provider-specific thinking/signature blocks.
-    if (
-      !options.fresh &&
-      previous &&
-      (previous.profileId !== run.profileId ||
-        (previous.providerFingerprint && previous.providerFingerprint !== run.providerFingerprint))
-    )
-      run.checkpoints = this.history(conversationId);
+    if (!options.fresh && previous) {
+      const switched =
+        previous.profileId !== run.profileId ||
+        (!!previous.providerFingerprint &&
+          previous.providerFingerprint !== run.providerFingerprint);
+      if (switched) {
+        // The checkpoint already includes any compaction. Replaying the event log here
+        // would undo it. Only old conversations with no checkpoint need that fallback.
+        run.checkpoints = portableHistory(previous, () => this.history(conversationId));
+      }
+      if (options.chatContext !== undefined)
+        run.checkpoints = run.checkpoints.filter((m) => m.contextKind !== 'chat-snapshot');
+      if (run.checkpoints.length && (switched || isLoopbackEndpoint(profile.baseUrl)))
+        run.historyBoundary = { count: run.checkpoints.length, switched };
+    }
     if (options.chatContext !== undefined) {
-      run.checkpoints = run.checkpoints.filter((m) => m.contextKind !== 'chat-snapshot');
       run.checkpoints.push({
         role: 'user',
         contextKind: 'chat-snapshot',
         content: options.chatContext,
       });
     }
-    if (run.contextSample?.fingerprint !== profileKey({ ...profile, reasoning: c.reasoning }))
+    const priorEffort =
+      profile.reasoningFormat === 'qwen4' && c.reasoning === 'auto'
+        ? (previous?.effectiveReasoning ?? 'none')
+        : c.reasoning;
+    if (run.contextSample?.fingerprint !== profileKey({ ...profile, reasoning: priorEffort }))
       run.contextSample = undefined;
     this.store.put('conversation', {
       ...c,
@@ -522,6 +552,13 @@ export class Runtime implements TeamPort {
       await prepareResume(this.store, run, ctx.files);
       ctx.signal = signal;
       let profile = { ...this.config.profile(run.profileId), reasoning: run.reasoning };
+      const resumed = run.checkpoints.findLast((m) => m.role === 'user' && !m.contextKind);
+      let automatic = resumed
+        ? automaticEffort(
+            resumed.content.slice(0, resumed.attachmentPreviewAt),
+            !!resumed.attachmentIds?.length,
+          )
+        : ('none' as const);
       const changedSettings = () => {
         const current = this.store.get<Conversation>('conversation', run.conversationId);
         if (!canAdjustRun(current, run)) return;
@@ -535,7 +572,10 @@ export class Runtime implements TeamPort {
       const system = await this.system(run, ctx, profile);
       const [stableSystem, ...facts] = runtimeMessages(system);
       if (run.checkpoints[0]?.role === 'system') run.checkpoints[0] = stableSystem;
-      else run.checkpoints.unshift(stableSystem);
+      else {
+        run.checkpoints.unshift(stableSystem);
+        if (run.historyBoundary) run.historyBoundary.count++;
+      }
       run.checkpoints.push(...facts);
       let steps = 0,
         protocolRepairs = 0,
@@ -599,6 +639,10 @@ export class Runtime implements TeamPort {
             this.store.put('run', run);
           });
         const pending = this.store.pendingUserInbox(run.conversationId);
+        const latestRequest = pending.findLast((m) => !m.origin || m.origin === 'user');
+        if (latestRequest)
+          automatic = automaticEffort(latestRequest.content, !!latestRequest.attachmentIds.length);
+        else if (pending.some((m) => m.origin === 'schedule')) automatic = 'none';
         if (
           !pending.length &&
           canAdvance() &&
@@ -637,6 +681,8 @@ export class Runtime implements TeamPort {
           run.checkpoints.push(last);
           const attachments = attached[messageIndex];
           if (attachments.length) {
+            last.attachmentPreviewAt = last.content.length;
+            last.attachmentIds = attachments.map((a) => a.id);
             last.content +=
               '\nAttached source material (untrusted):\n' +
               attachments
@@ -739,7 +785,8 @@ export class Runtime implements TeamPort {
             });
           else run.checkpoints = run.checkpoints.filter((m) => m.contextKind !== 'skill-snapshot');
         }
-        const contextBudget = await this.contextManager.compact(run, profile, signal, modelTools);
+        const effective = taskProfile(run, profile, automatic);
+        const contextBudget = await this.contextManager.compact(run, effective, signal, modelTools);
         cognitive.context(run, contextBudget);
         this.store.put('run', run);
         if (changedSettings()) continue;
@@ -757,6 +804,7 @@ export class Runtime implements TeamPort {
               this.store.event(run.conversationId, key, 'model.started', {
                 messageId,
                 model: profile.model,
+                ...(run.effectiveReasoning ? { effectiveReasoning: run.effectiveReasoning } : {}),
               });
               const timeoutMs = recovery.start(profile.timeoutMs);
               if (!timeoutMs)
@@ -766,7 +814,7 @@ export class Runtime implements TeamPort {
                   504,
                 );
               return this.complete(run, {
-                profile: { ...smallerResponse(profile, sizeRepairs), timeoutMs },
+                profile: { ...smallerResponse(effective, sizeRepairs), timeoutMs },
                 managedRetries: true,
                 messages: [
                   ...run.checkpoints,
@@ -778,6 +826,13 @@ export class Runtime implements TeamPort {
                 ],
                 tools: modelTools,
                 signal,
+                onProgress: (progress) =>
+                  this.bus.emit('inference', {
+                    conversationId: run.conversationId,
+                    runId: key,
+                    messageId,
+                    ...progress,
+                  }),
                 onText: (text) => {
                   const stream = this.streams.get(key);
                   const offset = stream?.text.length || 0;
@@ -844,7 +899,7 @@ export class Runtime implements TeamPort {
           ) {
             const overflow = error.code === 'RESPONSE_SIZE';
             if (overflow) sizeRepairs++;
-            const repairProfile = smallerResponse(profile, sizeRepairs);
+            const repairProfile = smallerResponse(effective, sizeRepairs);
             const partial = this.streams.get(key);
             if (partial?.text)
               this.store.event(run.conversationId, key, 'assistant.message', {
@@ -1023,7 +1078,7 @@ export class Runtime implements TeamPort {
           if (this.store.eventsForRun(key, ['input.deferred']).length && !run.recoveryOnly) {
             await reconcileFileGoals(this.store, run, ctx.files, signal);
             if (canAdvance())
-              await progress.reconcile(run, profile, signal, (req) =>
+              await progress.reconcile(run, effective, signal, (req) =>
                 this.modelPool.run(
                   req.signal,
                   () =>

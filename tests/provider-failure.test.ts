@@ -244,6 +244,69 @@ test('tool-free reviewer opt-in can recover a pre-response reset; ordinary calle
   assert.equal(calls, 2);
 });
 
+test('loopback prefill can outlast the idle interval, then normal stream protection resumes', async (t) => {
+  let send!: ReadableStreamDefaultController<Uint8Array>;
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      send = c;
+    },
+  });
+  t.mock.method(globalThis, 'fetch', async () => new Response(stream));
+  const url = 'http://127.0.0.1:18084/v1/chat/completions';
+  const response = await request(
+    { ...profile, baseUrl: url, timeoutMs: 2000 },
+    url,
+    {},
+    new AbortController().signal,
+  );
+  const events = sse(response, 40);
+  const timer = setTimeout(
+    () => send.enqueue(new TextEncoder().encode('data: {"ready":true}\n\n')),
+    110,
+  );
+  try {
+    assert.deepEqual((await events.next()).value, { ready: true });
+    await assert.rejects(
+      events.next(),
+      (e: any) => e.code === 'MODEL_STREAM_IDLE' && e.streamDiagnostic?.eventCount === 1,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test('loopback prefill has a fixed budget even with heartbeats, remote streams keep the original idle interval', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => {
+    let timer: ReturnType<typeof setInterval>;
+    return new Response(
+      new ReadableStream({
+        start(c) {
+          timer = setInterval(() => c.enqueue(new TextEncoder().encode(': ping\n\n')), 5);
+        },
+        cancel() {
+          clearInterval(timer);
+        },
+      }),
+    );
+  });
+  for (const url of ['http://[::1]:8080/v1', 'https://localhost.example.test/v1']) {
+    const local = url.startsWith('http:');
+    const response = await request(
+      { ...profile, baseUrl: url, timeoutMs: local ? 100 : 5000 },
+      url,
+      {},
+      new AbortController().signal,
+    );
+    const events = sse(response, local ? 5000 : 45);
+    await assert.rejects(events.next(), (e: any) => {
+      assert.equal(e.code, local ? 'MODEL_TIMEOUT' : 'MODEL_STREAM_IDLE');
+      assert.equal(e.streamDiagnostic?.eventCount, 0);
+      assert.ok(e.streamDiagnostic.idleMs < 3000);
+      return true;
+    });
+  }
+});
+
 test('SSE keepalive bytes cannot indefinitely renew the data-event idle deadline', async () => {
   let timer: ReturnType<typeof setInterval>;
   let cancelled = false;

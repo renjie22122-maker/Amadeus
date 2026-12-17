@@ -2,6 +2,7 @@ import { normalizeProviderFailure, retryableModelHttp, transportFailure } from '
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ModelMessage, Profile, ToolCall, ToolSpec, Usage } from '../../shared/types.js';
 import { AppError, assert } from '../foundation/errors.js';
+import { qwen4Efforts } from '../../shared/model-metadata.js';
 export interface ModelRequest {
   profile: Profile;
   messages: ModelMessage[];
@@ -9,6 +10,7 @@ export interface ModelRequest {
   signal: AbortSignal;
   onText: (text: string) => void;
   onThinking?: () => void;
+  onProgress?: (progress: import('../../shared/inference-progress.js').InferenceProgress) => void;
   /** Opt in only when the caller has no separate connection recovery loop. */
   retryTransientConnect?: boolean;
   /** The runtime owns backoff, request accounting and the remaining step deadline. */
@@ -79,6 +81,21 @@ export function validateCalls(calls: ToolCall[]) {
 }
 export function reasoningFields(profile: Profile): Record<string, any> {
   const effort = profile.reasoning;
+  if (profile.reasoningFormat === 'qwen4') {
+    assert(
+      profile.transport === 'openai-chat' &&
+        qwen4Efforts.includes(effort) &&
+        profile.efforts.includes(effort),
+      'UNSUPPORTED_REASONING',
+      'Unsupported Qwen4 reasoning level or transport.',
+    );
+    // Runtime resolves auto on task calls. Auxiliary calls have no task signal.
+    const enabled = effort !== 'auto' && effort !== 'none';
+    return {
+      reasoning_effort: !enabled ? 'none' : effort === 'max' ? 'xhigh' : effort,
+      chat_template_kwargs: { enable_thinking: enabled },
+    };
+  }
   if (effort === 'auto') return {};
   assert(
     profile.efforts.includes(effort),
@@ -110,7 +127,15 @@ export function endpoint(profile: Profile, suffix: string) {
   const base = profile.baseUrl.replace(/\/$/, '');
   return base.endsWith(suffix) ? base : base + suffix;
 }
-const responseTiming = new WeakMap<Response, { started: number; headersMs: number }>();
+const responseTiming = new WeakMap<
+  Response,
+  { started: number; headersMs: number; prefillDeadline?: number }
+>();
+
+export function isLoopbackEndpoint(url: string) {
+  const target = URL.parse(url);
+  return !!target && ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname);
+}
 function retryAfterMs(header: string | null) {
   if (!header) return;
   const value = header.trim();
@@ -177,7 +202,15 @@ export async function request(
       throw normalizeProviderFailure(error, 'connect');
     }
     if (response.ok) {
-      responseTiming.set(response, { started, headersMs: performance.now() - started });
+      // Local inference can send HTTP headers before loading the model and
+      // processing the prompt. Allow that work within the original request
+      // deadline, including connection time and retries. Never extend it on pings.
+      const local = isLoopbackEndpoint(url) && isLoopbackEndpoint(response.url || url);
+      responseTiming.set(response, {
+        started,
+        headersMs: performance.now() - started,
+        prefillDeadline: local ? started + profile.timeoutMs : undefined,
+      });
       return response;
     }
     const code = 'MODEL_HTTP_' + response.status;
@@ -236,18 +269,25 @@ export async function* sse(response: Response, idleTimeoutMs = 60000): AsyncGene
       const { value, done } = await Promise.race([
         reader.read(),
         new Promise<never>((_, reject) => {
+          const prefillDeadline = eventCount === 0 ? timing?.prefillDeadline : undefined;
           timer = setTimeout(
             () => {
               reject(
-                new AppError(
-                  'MODEL_STREAM_IDLE',
-                  'Model stream made no data-event progress within the idle deadline; keepalive bytes do not count. Partial tool calls were not executed.',
-                  504,
-                ),
+                prefillDeadline !== undefined
+                  ? new AppError(
+                      'MODEL_TIMEOUT',
+                      'Local model request deadline expired before the first data event.',
+                      504,
+                    )
+                  : new AppError(
+                      'MODEL_STREAM_IDLE',
+                      'Model stream made no data-event progress within the idle deadline; keepalive bytes do not count. Partial tool calls were not executed.',
+                      504,
+                    ),
               );
               void reader.cancel().catch(() => {});
             },
-            Math.max(1, idleTimeoutMs - (performance.now() - lastEvent)),
+            Math.max(1, (prefillDeadline ?? lastEvent + idleTimeoutMs) - performance.now()),
           );
         }),
       ]).finally(() => clearTimeout(timer));

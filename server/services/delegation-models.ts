@@ -1,4 +1,5 @@
 import type { Conversation, Profile } from '../../shared/types.js';
+import { defaultReasoning } from '../../shared/model-metadata.js';
 import { assert } from '../foundation/errors.js';
 
 export function delegationModels(conversation: Conversation, profiles: Profile[]) {
@@ -25,6 +26,9 @@ export function selectDelegationModel(
   );
   return {
     profileId: id,
-    reasoning: id === conversation.profileId ? conversation.reasoning : ('auto' as const),
+    reasoning:
+      id === conversation.profileId
+        ? conversation.reasoning
+        : defaultReasoning(profiles.find((p) => p.id === id)),
   };
 }

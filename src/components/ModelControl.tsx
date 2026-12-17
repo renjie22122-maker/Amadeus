@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Bot, Check, Search, Settings2 } from 'lucide-react';
 import type { PublicProfile, SubagentModels } from '../../shared/types';
+import { defaultReasoning } from '../../shared/model-metadata';
 import { ControlPopover } from './ControlPopover';
 
 export function ModelControl({
@@ -171,8 +172,9 @@ export function ModelControl({
                 disabled={locked || busy}
                 onClick={() => {
                   if (p.id === profileId) return;
-                  const reasoning = p.efforts?.includes('auto')
-                    ? 'auto'
+                  const initial = defaultReasoning(p);
+                  const reasoning = p.efforts?.includes(initial)
+                    ? initial
                     : p.efforts?.includes(p.reasoning)
                       ? p.reasoning
                       : p.efforts?.[0] || 'auto';

@@ -14,6 +14,7 @@ import { ArrowDown, ArrowUp, LoaderCircle, Plus, SlidersHorizontal, Square, X } 
 import type { PendingMessage } from '../message-submission';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import type { Conversation, Project, PublicProfile } from '../../shared/types';
+import { defaultReasoning } from '../../shared/model-metadata';
 import { api } from '../api';
 import type { Action, ConversationDetail, RunView, UiState } from '../types';
 
@@ -127,7 +128,7 @@ export function Composer({
     void action(async () => {
       setOptionSaving(true);
       try {
-        await saveOptions(patch);
+        await saveOptions(patch, conversation?.id ?? (await ensureConversation()));
       } finally {
         setOptionSaving(false);
       }
@@ -204,6 +205,28 @@ export function Composer({
   const sendReady = () => {
     if (canSend && !modelBusy.current) void send();
   };
+  const selectedProfile = conversation
+    ? profile
+    : state.settings.profiles.find((p) => p.id === state.settings.defaultProfileId);
+  const qwen4 = selectedProfile?.reasoningFormat === 'qwen4';
+  const reasoningControl = (
+    <ReasoningSlider
+      key={(conversation?.id || 'new') + ':' + selectedProfile?.id + ':' + optionSaving}
+      label={t('reasoning')}
+      zh={zh}
+      disabled={optionsLocked}
+      value={conversation?.reasoning ?? defaultReasoning(selectedProfile)}
+      efforts={selectedProfile?.efforts || ['auto']}
+      qwen4={qwen4}
+      running={!!running}
+      effective={
+        run && run.conversationId === conversation?.id && run.profileId === selectedProfile?.id
+          ? run.effectiveReasoning
+          : undefined
+      }
+      onChange={(reasoning) => changeOption({ reasoning })}
+    />
+  );
   return (
     <div className="composer-area">
       <div className="composer-width">
@@ -472,15 +495,7 @@ export function Composer({
 
               {conversation && (
                 <>
-                  <ReasoningSlider
-                    key={conversation.id + ':' + conversation.profileId + ':' + optionSaving}
-                    label={t('reasoning')}
-                    zh={zh}
-                    disabled={optionsLocked}
-                    value={conversation.reasoning}
-                    efforts={profile?.efforts || ['auto']}
-                    onChange={(reasoning) => changeOption({ reasoning })}
-                  />
+                  {!qwen4 && reasoningControl}
                   <DelegationControl
                     running={!!running}
                     mode={conversation.teamMode || 'auto'}
@@ -559,6 +574,7 @@ export function Composer({
                   await saveOptions(patch, id);
                 }}
               />
+              {qwen4 && reasoningControl}
               {conversation && (
                 <>
                   <SecurityControl
@@ -575,7 +591,15 @@ export function Composer({
                 type="button"
                 className="icon"
                 aria-label={zh ? '更多输入选项' : 'More message options'}
-                title={zh ? '输入建议、推理与协作' : 'Suggestions, reasoning and delegation'}
+                title={
+                  qwen4
+                    ? zh
+                      ? '输入建议与协作'
+                      : 'Suggestions and delegation'
+                    : zh
+                      ? '输入建议、推理与协作'
+                      : 'Suggestions, reasoning and delegation'
+                }
                 aria-expanded={more}
                 aria-controls="composer-options"
                 onClick={() => setMore((v) => !v)}

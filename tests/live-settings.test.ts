@@ -47,6 +47,16 @@ async function fixture(t: TestContext) {
         reasoningFormat: 'openai',
         efforts: ['auto', 'high'],
       },
+      {
+        id: 'qwen',
+        name: 'Local Qwen4',
+        model: 'qwen4-35b-a3b-128k',
+        baseUrl: 'http://127.0.0.1:1/v1',
+        transport: 'openai-chat',
+        reasoningFormat: 'qwen4',
+        efforts: ['auto', 'none', 'low', 'high', 'max'],
+        reasoning: 'none',
+      },
     ],
     defaultProfileId: 'first',
   });
@@ -88,9 +98,12 @@ async function fixture(t: TestContext) {
     app.inject({ method: 'PATCH', url: '/api/conversations/chat', headers, payload });
   const change = (patchFields: Record<string, unknown>) =>
     patch({ liveRunId: runtime.active('chat')!.id, ...patchFields });
-  const start = (provider: ModelProvider['complete']) => {
+  const start = (
+    provider: ModelProvider['complete'],
+    message = 'Read notes.txt and report your observation.',
+  ) => {
     complete = provider;
-    return runtime.start('chat', 'Read notes.txt and report your observation.', 5);
+    return runtime.start('chat', message, 5);
   };
   const wait = async (id: string) => {
     const deadline = Date.now() + 15000;
@@ -102,8 +115,157 @@ async function fixture(t: TestContext) {
     throw Error('Timed out waiting for the synthetic run.');
   };
   const conversation = () => store.get<Conversation>('conversation', 'chat');
-  return { runtime, store, workspace, start, wait, conversation, patch, change };
+  return { app, headers, runtime, store, workspace, start, wait, conversation, patch, change };
 }
+
+test('Qwen4 conversations respect the profile default and reject unsupported idle changes atomically', async (t) => {
+  const f = await fixture(t);
+  const created = await f.app.inject({
+    method: 'POST',
+    url: '/api/conversations',
+    headers: f.headers,
+    payload: { profileId: 'qwen' },
+  });
+  assert.equal(created.statusCode, 200);
+  assert.equal(created.json().reasoning, 'none');
+  const rejected = await f.patch({ profileId: 'qwen', reasoning: 'medium' });
+  assert.equal(rejected.statusCode, 409);
+  assert.equal(f.conversation().profileId, 'first');
+  assert.equal(f.conversation().reasoning, 'auto');
+  assert.equal((await f.patch({ profileId: 'qwen' })).statusCode, 200);
+  assert.equal(f.conversation().reasoning, 'none');
+  assert.equal((await f.patch({ reasoning: 'medium' })).statusCode, 409);
+  assert.equal(f.conversation().reasoning, 'none');
+  assert.equal((await f.patch({ reasoning: 'low' })).statusCode, 200);
+  assert.equal(f.conversation().reasoning, 'low');
+  assert.equal((await f.patch({ profileId: 'next' })).statusCode, 200);
+  assert.equal(f.conversation().reasoning, 'auto');
+});
+
+const complexTask = '请深入分析并发故障的根因，比较多种方案并给出回归测试和回滚方案';
+
+test('Qwen4 auto is stable across tools and recalculated for a new user turn', async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.patch({ profileId: 'qwen', reasoning: 'auto' })).statusCode, 200);
+  const seen: string[] = [];
+  const first = f.start(async ({ profile }) => {
+    seen.push(profile.reasoning);
+    return seen.length === 1 ? reply('', { calls: [read] }) : reply('Analysis complete.');
+  }, complexTask);
+  const analysis = await f.wait(first.id);
+  assert.equal(analysis.status, 'completed', analysis.error || 'Analysis failed');
+  assert.equal(analysis.reasoning, 'auto');
+  assert.equal(analysis.effectiveReasoning, 'high');
+  assert.deepEqual(seen, ['high', 'high']);
+  const next = f.start(async ({ profile }) => {
+    seen.push(profile.reasoning);
+    return reply('你好！');
+  }, '你好');
+  const greeting = await f.wait(next.id);
+  assert.equal(greeting.status, 'completed', greeting.error || 'Greeting failed');
+  assert.equal(greeting.reasoning, 'auto');
+  assert.equal(greeting.effectiveReasoning, 'none');
+  assert.deepEqual(seen, ['high', 'high', 'none']);
+  assert.equal(f.conversation().reasoning, 'auto');
+});
+
+test('Qwen4 live manual overrides take effect at the next model call without replaying tools', async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.patch({ profileId: 'qwen', reasoning: 'auto' })).statusCode, 200);
+  const seen: string[] = [];
+  const changes: number[] = [];
+  const run = f.start(async ({ profile }) => {
+    seen.push(profile.reasoning);
+    if (seen.length === 1) {
+      changes.push((await f.change({ reasoning: 'max' })).statusCode);
+      return reply('', { calls: [{ id: 'list', name: 'list_files', arguments: { path: '.' } }] });
+    }
+    if (seen.length === 2) {
+      changes.push((await f.change({ reasoning: 'none' })).statusCode);
+      return reply('', { calls: [read] });
+    }
+    return reply('Read complete.');
+  }, complexTask);
+  const done = await f.wait(run.id);
+  assert.equal(done.status, 'completed', done.error || 'Run did not finish');
+  assert.deepEqual(changes, [200, 200]);
+  assert.deepEqual(seen, ['high', 'max', 'none']);
+  assert.equal(done.reasoning, 'none');
+  assert.equal(done.effectiveReasoning, 'none');
+  assert.equal(f.conversation().reasoning, 'none');
+  assert.equal(f.store.eventsForRun(run.id, ['tool.started']).length, 2);
+});
+
+test('live Qwen4 auto follows user steering and does not carry its effort into another provider', async (t) => {
+  const f = await fixture(t);
+  const seen: string[][] = [];
+  const changes: number[] = [];
+  const run = f.start(async ({ profile }) => {
+    seen.push([profile.id, profile.reasoning]);
+    if (seen.length === 1) {
+      changes.push((await f.change({ profileId: 'qwen', reasoning: 'auto' })).statusCode);
+      return reply('', { calls: [read] });
+    }
+    if (seen.length === 2) {
+      f.runtime.steer('chat', '请解释文件内容');
+      return reply('Superseded by user input.');
+    }
+    if (seen.length === 3) {
+      changes.push((await f.change({ profileId: 'next' })).statusCode);
+      return reply('', { calls: [{ id: 'list', name: 'list_files', arguments: { path: '.' } }] });
+    }
+    return reply('Read complete.');
+  }, complexTask);
+  const done = await f.wait(run.id);
+  assert.equal(done.status, 'completed', done.error || 'Run did not finish');
+  assert.deepEqual(changes, [200, 200]);
+  assert.deepEqual(seen, [
+    ['first', 'auto'],
+    ['qwen', 'high'],
+    ['qwen', 'low'],
+    ['next', 'auto'],
+  ]);
+  assert.equal(done.reasoning, 'auto');
+  assert.equal(done.effectiveReasoning, undefined);
+});
+
+test('switching between turns uses the compacted checkpoint and never reopens the previous connection', async (t) => {
+  const f = await fixture(t);
+  const first = f.start(async () => reply('Initial answer.'));
+  assert.equal((await f.wait(first.id)).status, 'completed');
+  const previous = f.store.get<import('../shared/types.js').Run>('run', first.id);
+  previous.checkpoints = [
+    { role: 'system', content: 'Obsolete host instructions' },
+    {
+      role: 'user',
+      contextKind: 'history-handoff',
+      content: 'Keep phase 2, acceptance still pending',
+    },
+    { role: 'user', content: 'Already summarized request' },
+    {
+      role: 'assistant',
+      content: 'Previous answer',
+      reasoning: 'hide-my-thinking',
+      native: ['signature-secret'],
+    },
+  ];
+  f.store.put('run', previous);
+  f.store.event('chat', first.id, 'user.message', { text: 'DO NOT REEXPAND THIS OLD TRANSCRIPT' });
+  assert.equal((await f.patch({ profileId: 'next', reasoning: 'auto' })).statusCode, 200);
+  const inputs: ModelRequest[] = [];
+  const next = f.start(async (r) => {
+    inputs.push(r);
+    return reply('Ready.');
+  });
+  const done = await f.wait(next.id);
+  assert.equal(done.status, 'completed', done.error || 'Failed to run next turn');
+  assert.equal(inputs.length, 1);
+  assert.equal(inputs[0].profile.id, 'next');
+  const context = JSON.stringify(inputs[0].messages);
+  assert.match(context, /Keep phase 2/);
+  assert.match(context, /Previous answer/);
+  assert.doesNotMatch(context, /DO NOT REEXPAND|signature-secret|hide-my-thinking|Obsolete host/);
+});
 
 test('the next call uses live model and reasoning choices without leaking provider state or replaying a tool', async (t) => {
   const f = await fixture(t);

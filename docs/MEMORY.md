@@ -189,7 +189,19 @@ Design references: [Codex memories](https://learn.chatgpt.com/docs/customization
 
 The extraction, source validation, retry and retrieval lifecycle is shared by local conversations, projects and external chats. Durability does not widen visibility. Product references also distinguish durable memories from past-chat retrieval: [ChatGPT memory](https://help.openai.com/en/articles/8590148-memory-in-chatgpt) and [Claude chat memory](https://support.claude.com/en/articles/11817273-use-claude-s-chat-search-and-memory-to-build-on-previous-context). Their public behavior is not a specification of their private extraction algorithms. The extractor receives the same JSON schema that the host validates.
 
+## Model changes and context usage
+
+Between turns, Amadeus transfers the saved handoff, task state, request sources and recent dialogue. It rebuilds from events only for legacy runs without a checkpoint. The transfer omits private reasoning, signatures and image bytes. It does not call the previous model. A live switch keeps active tool calls and results together. Historical excerpts never authorize actions.
+
+The working budget limits older history. Loopback endpoints use recent prefill speed to target roughly 48K to 128K tokens, capped by the configured compaction threshold. Transfers to remote endpoints target up to 96K. Longer transfers prioritize the summary and about 24 recent messages. Original requests can be recovered in pages through conversation-scoped `read_spill`. New input can exceed the working budget. The selected model window and hard compaction threshold still apply, and an oversized request may need to be split.
+
+A recent matching prefix may be reusable. A different endpoint or model can require a cold read. The context meter separates pre-compaction estimates from measured usage. Supported local llama.cpp servers report loading, prompt progress, reuse and generation speed. The ETA covers prompt processing only. Other connections show observable waiting states or character rates when timing data is unavailable.
+
+Memory extraction and chat notebook sweeps defer new batches while foreground inference is using the same loopback endpoint. A measured foreground input of at least 8,192 tokens reserves an eight-minute grace period for follow-up questions. Deferred maintenance is reconsidered on subsequent sweeps. Cloud endpoints keep their existing scheduling behavior.
+
 ## Historical search and layered summaries
+
+After a model switch or compaction, use `search_conversation_history` with `scope=current` and a short literal phrase to recover a missing detail from this thread. This case-insensitive mode respects memory use and generation settings and searches locally without embeddings or indexing. It excludes the active turn, unfinished runs, pending inputs, tool output and intermediate replies. External chats return only sender text with host attribution. Each page returns up to eight cited excerpts. Pass `nextBefore` as `before` for older pages, including after empty pages. For longer passages call `read_history_source` with the same `scope=current` and the excerpt's `conversationId`, `eventId` and `offset`, then follow `nextOffset`. History cannot authorize an action. Omitting `scope` retains the existing permitted memory domain.
 
 Durable memories and historical conversation search are separate. When memory use and generation are enabled, eligible local ordinary chats share an ordinary-chat history domain; project chats search only their own project. Each external private/group conversation has its own domain in both directions. Enabling user preferences for a project does not grant access to ordinary-chat transcripts. Archived chats, child-agent chats, removed projects and disabled source chats are excluded. Settings are checked again at read time, including reads by explicit ID.
 

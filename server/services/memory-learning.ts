@@ -1,4 +1,5 @@
 import { humanInput } from './message-source.js';
+import { deferMaintenance } from './local-inference.js';
 import { reorganizeMemories } from './memory-reorganization.js';
 import { terms } from './memory-retrieval.js';
 import { experienceOutcome } from './memory-experience.js';
@@ -349,6 +350,7 @@ export class MemoryLearning {
       }
 
       const extractionProfile = { ...this.config.profile(c.profileId) };
+      if (deferMaintenance(this.store, extractionProfile, now)) continue;
       const policyKey = createHash('sha256')
         .update(
           JSON.stringify([

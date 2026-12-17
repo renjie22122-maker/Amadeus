@@ -3,9 +3,57 @@ import { readFile, lstat } from 'node:fs/promises';
 import { extname } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { Conversation, Run } from '../../shared/types.js';
+import type { Conversation, Profile, Run } from '../../shared/types.js';
+import type { ContextCheck, ContextReading } from '../../shared/context-meter.js';
 import type { Runtime } from '../core/runtime.js';
 import { assert } from '../foundation/errors.js';
+
+// The pre-compaction prompt may be larger than the context window. It is a
+// planning estimate, not a measurement of what the provider has consumed.
+function contextReading(
+  run: Run | undefined,
+  profile: Profile | undefined,
+  check: ContextCheck | undefined,
+  compactionCount: number,
+): ContextReading {
+  const empty = { budget: null, capacity: profile?.contextWindow, compactionCount };
+  if (!run) return { ...empty, phase: 'pending' };
+  if (
+    !profile ||
+    profile.id !== run.profileId ||
+    (run.providerFingerprint &&
+      run.providerFingerprint !==
+        JSON.stringify([profile.transport, profile.baseUrl, profile.model])) ||
+    (check?.profileId && check.profileId !== profile.id) ||
+    (check?.capacity && check.capacity !== profile.contextWindow)
+  )
+    return { ...empty, phase: 'changed' };
+  const measuredTokens = run.lastContextInputTokens;
+  const measured =
+    measuredTokens != null &&
+    (run.lastContextMeasuredAt ?? 0) >= (check?.checkedAt ?? 0) &&
+    (!check?.required || (run.lastContextMeasuredAt ?? 0) > check.checkedAt);
+  const budget = measured
+    ? { tokens: measuredTokens, method: 'measured' }
+    : check
+      ? { tokens: check.tokens, method: check.method }
+      : null;
+  const preCompaction = check?.required && !measured;
+  return {
+    ...empty,
+    budget,
+    phase: !budget
+      ? 'pending'
+      : preCompaction
+        ? run.status === 'running'
+          ? 'compacting'
+          : 'unresolved'
+        : 'ready',
+    compressionThresholdTokens: check?.threshold,
+    softLimit: check?.softLimit,
+    beforeTokens: check?.beforeTokens,
+  };
+}
 
 export function inspectionRoutes(app: FastifyInstance, runtime: Runtime) {
   const { store, config } = runtime;
@@ -17,31 +65,14 @@ export function inspectionRoutes(app: FastifyInstance, runtime: Runtime) {
       )
       .get(chat.id);
     const run = row ? store.runHeader(String(row.id)) : undefined;
-    const check = run
-      ? store.maybe<{ tokens: number; threshold: number; method: string; checkedAt: number }>(
-          'context-check',
-          run.id,
-        )
-      : undefined;
-    const measured =
-      run?.lastContextInputTokens != null &&
-      (run.lastContextMeasuredAt ?? 0) >= (check?.checkedAt ?? 0);
-    const profile = config.get().profiles.find((p) => p.id === (run?.profileId || chat.profileId));
+    const check = run ? store.maybe<ContextCheck>('context-check', run.id) : undefined;
+    const profile = config.get().profiles.find((p) => p.id === chat.profileId);
     const count = store.db
       .prepare(
         "SELECT count(*) AS n FROM events WHERE conversation_id=? AND type='context.compacted'",
       )
       .get(chat.id);
-    return {
-      budget: measured
-        ? { tokens: run.lastContextInputTokens, method: 'measured' }
-        : check
-          ? { tokens: check.tokens, method: check.method }
-          : null,
-      capacity: profile?.contextWindow,
-      compressionThresholdTokens: check?.threshold,
-      compactionCount: Number(count?.n ?? 0),
-    };
+    return contextReading(run, profile, check, Number(count?.n ?? 0));
   });
   const snapshots = new Map<string, Promise<any>>();
   let previousConfig = JSON.stringify(config.public());
@@ -65,7 +96,7 @@ export function inspectionRoutes(app: FastifyInstance, runtime: Runtime) {
     const configured = config.get().profiles.find((p) => p.id === (run?.profileId || c.profileId));
     // Match the effective per-run reasoning used by Runtime.execute and sampleContext.
     const profile = configured
-      ? { ...configured, reasoning: run?.reasoning ?? c.reasoning }
+      ? { ...configured, reasoning: run?.effectiveReasoning ?? run?.reasoning ?? c.reasoning }
       : undefined;
     const currentConfig = JSON.stringify(config.public());
     if (previousConfig !== currentConfig) {
@@ -97,10 +128,13 @@ export function inspectionRoutes(app: FastifyInstance, runtime: Runtime) {
     const { messages, budget, characters } = await pending;
     if (characters > 6_000_000) snapshots.delete(key);
     const compactionEvents = store.events(c.id, 0, 'context.compacted');
+    const check = run ? store.maybe<ContextCheck>('context-check', run.id) : undefined;
     return {
       compactionCount: compactionEvents.length,
       budget,
-      lastCompactionCheck: run ? store.maybe('context-check', run.id) : null,
+      meter: contextReading(run, profile, check, compactionEvents.length),
+      selectionChanged: !!run && run.profileId !== c.profileId,
+      lastCompactionCheck: check ?? null,
       runId: run?.id || null,
       runs: runs.map((r) => ({ id: r.id, createdAt: r.createdAt, status: r.status })),
       model: profile?.model || '',

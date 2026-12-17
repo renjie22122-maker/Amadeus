@@ -1,4 +1,5 @@
 import { randomBytes, createHash } from 'node:crypto';
+import { defaultReasoning } from '../../shared/model-metadata.js';
 import { z } from 'zod';
 import { Store, id } from '../storage/store.js';
 import { AppError, assert } from '../foundation/errors.js';
@@ -122,12 +123,13 @@ export class PersonalAgent {
         'Restore the project first.',
       );
     const now = Date.now();
+    const { profiles, defaultProfileId } = this.runtime.config.get();
     const c: Conversation = {
       id: id(),
       title: 'New chat',
       projectId,
-      profileId: this.runtime.config.get().defaultProfileId,
-      reasoning: 'auto',
+      profileId: defaultProfileId,
+      reasoning: defaultReasoning(profiles.find((p) => p.id === defaultProfileId)),
       permission: 'ask',
       createdAt: now,
       updatedAt: now,

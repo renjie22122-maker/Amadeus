@@ -1,4 +1,6 @@
 import { projectRoutes } from './project-routes.js';
+import { defaultReasoning } from '../../shared/model-metadata.js';
+import { updateInference, type InferenceFrame } from '../../shared/inference-progress.js';
 import { canAdjustRun, liveControls } from '../core/live-settings.js';
 import { messageRoutes } from './message-routes.js';
 import { decodePreview } from '../services/text-decoding.js';
@@ -387,12 +389,14 @@ export async function createApp(options: { directory: string; dist?: string; run
         'Restore this project before creating a conversation.',
       );
     const now = Date.now();
+    const { profiles, defaultProfileId } = config.get();
+    const profileId = data.profileId || defaultProfileId;
     const c: Conversation = {
       id: id(),
       title: data.title,
       projectId: data.projectId,
-      profileId: data.profileId || config.get().defaultProfileId,
-      reasoning: 'auto',
+      profileId,
+      reasoning: defaultReasoning(profiles.find((p) => p.id === profileId)),
       permission: 'ask',
       createdAt: now,
       updatedAt: now,
@@ -481,10 +485,11 @@ export async function createApp(options: { directory: string; dist?: string; run
       if (c.continuousReview) data.continuousReview = false;
     }
     if (data.profileId) {
-      config.profile(data.profileId);
-      if (data.profileId !== c.profileId && data.reasoning === undefined) data.reasoning = 'auto';
+      const selected = config.profile(data.profileId);
+      if (data.profileId !== c.profileId && data.reasoning === undefined)
+        data.reasoning = defaultReasoning(selected);
     }
-    if (liveRunId && (data.profileId || data.reasoning))
+    if (data.profileId || data.reasoning)
       assert(
         config
           .profile(data.profileId || c.profileId)
@@ -1271,6 +1276,10 @@ export async function createApp(options: { directory: string; dist?: string; run
     }
   });
   settingsRoutes(app, store, runtime, config, directory);
+  // Reconnect to the latest snapshot. Do not turn transient progress into durable chat events.
+  const inFlight = new Map<string, InferenceFrame>();
+  const remember = (e: InferenceFrame) => updateInference(inFlight, e);
+  runtime.bus.on('inference', remember);
   app.get('/api/events', async (req, reply) => {
     if (!serving) return reply.code(503).send();
     reply.hijack();
@@ -1299,10 +1308,12 @@ export async function createApp(options: { directory: string; dist?: string; run
           '\n\n',
       );
     };
-    const event = (e: any) => send('agent', e),
+    const inference = (e: InferenceFrame) => send('inference', e),
+      event = (e: any) => send('agent', e),
       delta = (e: any) => send('delta', e);
     runtime.bus.on('event', event);
     runtime.bus.on('delta', delta);
+    runtime.bus.on('inference', inference);
     const rawCursor = req.headers['last-event-id'] || (req.query as any)?.after;
     const cursor = Number(rawCursor);
     let resync = false;
@@ -1334,6 +1345,7 @@ export async function createApp(options: { directory: string; dist?: string; run
     }
     // The client reloads the authoritative snapshot on every ready (including replay gaps).
     send('ready', { resync, cursor: latestEvent, revisions: revisions() });
+    for (const progress of inFlight.values()) send('inference', progress);
     const timer = setInterval(
       () => send('heartbeat', { at: Date.now(), revisions: revisions() }),
       15000,
@@ -1342,6 +1354,7 @@ export async function createApp(options: { directory: string; dist?: string; run
       clearInterval(timer);
       runtime.bus.off('event', event);
       runtime.bus.off('delta', delta);
+      runtime.bus.off('inference', inference);
     });
   });
   if (options.dist && existsSync(options.dist)) {
@@ -1353,6 +1366,7 @@ export async function createApp(options: { directory: string; dist?: string; run
     );
   }
   app.addHook('onClose', async () => {
+    runtime.bus.off('inference', remember);
     scheduledWork.close();
     await chatTransports.close();
     closeLocalEmbedding();

@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { Brain } from 'lucide-react';
 import { ControlPopover } from './ControlPopover';
+import { qwen4Name } from '../reasoning';
 const order = ['auto', 'none', 'low', 'medium', 'high', 'max'];
 const names: Record<string, [string, string]> = {
   auto: ['Auto', '自动'],
@@ -34,6 +35,9 @@ export function ReasoningSlider({
   onChange,
   label,
   zh = false,
+  qwen4 = false,
+  effective,
+  running,
 }: {
   value: string;
   efforts: string[];
@@ -41,6 +45,9 @@ export function ReasoningSlider({
   onChange: (v: string) => void;
   label: string;
   zh?: boolean;
+  qwen4?: boolean;
+  effective?: string;
+  running?: boolean;
 }) {
   const choices = order.filter((x) => efforts.includes(x));
   if (!choices.length) choices.push('auto');
@@ -49,28 +56,40 @@ export function ReasoningSlider({
   const index = Math.max(0, choices.indexOf(draft)),
     selected = choices[index],
     lang = zh ? 1 : 0;
+  const name = (level: string) =>
+    qwen4 ? qwen4Name(level, zh) : (names[level] || names.auto)[lang];
+  const showEffective = qwen4 && value === 'auto' && effective && effective !== 'auto';
   const choose = (v: string) => {
     setDraft(v);
     if (v !== value) onChange(v);
   };
   return (
     <ControlPopover
-      label={(zh ? '思考' : 'Thinking') + ' · ' + names[value in names ? value : 'auto'][lang]}
+      label={
+        (zh ? '思考' : 'Thinking') +
+        ' · ' +
+        name(value) +
+        (showEffective ? ' · ' + name(effective) : '')
+      }
       icon={<Brain size={16} />}
       disabled={disabled}
     >
       <header className="control-heading">
         <strong>{zh ? '推理强度' : 'Reasoning effort'}</strong>
-        <span className="control-value">{names[selected][lang]}</span>
+        <span className="control-value">{name(selected)}</span>
       </header>
       <p className="control-description" aria-live="polite">
-        {descriptions[selected][lang]}
+        {qwen4 && selected === 'auto'
+          ? zh
+            ? 'Amadeus 按任务选择关闭、轻度或充分。极高需要手动选择。'
+            : 'Amadeus selects Off, Light or High for each task. Choose Extra high manually.'
+          : descriptions[selected][lang]}
       </p>
       <div className="effort-track">
         <input
           type="range"
           aria-label={label}
-          aria-valuetext={names[selected][lang]}
+          aria-valuetext={name(selected)}
           min={0}
           max={Math.max(0, choices.length - 1)}
           step={1}
@@ -92,12 +111,22 @@ export function ReasoningSlider({
           {choices.map((v, i) => (
             <button type="button" key={v} aria-pressed={selected === v} onClick={() => choose(v)}>
               <i className={i <= index ? 'filled' : ''} />
-              <span>{names[v][lang]}</span>
+              <span>{name(v)}</span>
             </button>
           ))}
         </div>
       </div>
       <footer className="control-note">
+        {qwen4 && effective && effective !== 'auto' && (
+          <div>
+            {zh ? '最近一次请求' : 'Last request'} · {name(effective)}
+          </div>
+        )}
+        {qwen4 && running && (
+          <div>
+            {zh ? '修改从下一次主模型请求生效。' : 'Changes apply to the next main request.'}
+          </div>
+        )}
         {choices.length === 1
           ? zh
             ? '此连接目前只声明了一个可用档位。'

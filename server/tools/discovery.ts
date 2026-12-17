@@ -103,6 +103,7 @@ export function findTools(specs: ToolSpec[], query: string, offset: number, limi
     Excel: 'office_open office_query office_edit office_create xlsx',
     技能: 'skill',
     记忆: 'memory',
+    历史: 'conversation history',
     知识库: 'knowledge',
     假说: 'research hypothesis',
     长程阅读: 'knowledge context',

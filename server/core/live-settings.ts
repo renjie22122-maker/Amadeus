@@ -33,6 +33,12 @@ export function liveKey(c: Conversation) {
 export function applyLiveProfile(run: Run, profile: Profile) {
   const fingerprint = JSON.stringify([profile.transport, profile.baseUrl, profile.model]);
   if (run.profileId !== profile.id || run.providerFingerprint !== fingerprint) {
+    // Keep the current exchange (including complete tool groups) outside the
+    // compactable historical prefix when switching in the middle of a turn.
+    const prior =
+      run.historyBoundary?.count ??
+      run.checkpoints.findLastIndex((m) => m.role === 'user' && !m.contextKind);
+    if (prior > 1) run.historyBoundary = { count: prior, switched: true };
     // Preserve the tool exchange and receipts. Signatures, internal reasoning
     // and native message blocks belong to the previous provider only.
     run.checkpoints = run.checkpoints.map(({ native, reasoning, ...message }) => {
@@ -51,6 +57,7 @@ export function applyLiveProfile(run: Run, profile: Profile) {
     run.providerFingerprint !== fingerprint
   ) {
     delete run.contextSample;
+    delete run.effectiveReasoning;
     delete run.lastContextInputTokens;
     delete run.lastContextMeasuredAt;
   }

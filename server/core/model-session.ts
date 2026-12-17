@@ -7,6 +7,9 @@ import { Store, id } from '../storage/store.js';
 import { AppError } from '../foundation/errors.js';
 import { COMPACT } from './prompts.js';
 import { sampleContext } from './context-budget.js';
+import { recordPrefill } from './context-policy.js';
+import { beginForeground } from '../services/local-inference.js';
+import { inferenceProgress } from './inference-progress.js';
 import {
   prefixObservation,
   comparePrefix,
@@ -23,6 +26,7 @@ export async function completeModel(
     requestedAt = Date.now(),
     started = performance.now();
   const elapsed = () => Math.max(0, Math.round(performance.now() - started));
+  const progress = input.onProgress && inferenceProgress(input.onProgress);
   let firstTextMs: number | null = null,
     firstThinkingMs: number | null = null;
   const timing = (outcome: 'returned' | 'failed') => ({
@@ -30,23 +34,30 @@ export async function completeModel(
     elapsedMs: elapsed(),
     firstTextMs,
     firstThinkingMs,
+    ...progress?.measurements,
   });
   // Numeric diagnostics only: never store streamed reasoning or request secrets.
   const loopDelay = monitorEventLoopDelay({ resolution: 20 });
   loopDelay.enable();
+  const release = beginForeground(store, input.profile);
   try {
+    progress?.report({ phase: 'waiting' });
     const result = await resolveProvider(input.profile).complete({
       ...input,
+      onProgress: progress?.report,
       onText: (text) => {
         if (text.length && firstTextMs === null) firstTextMs = elapsed();
+        progress?.text(text);
         input.onText(text);
       },
-      onThinking: input.onThinking
-        ? () => {
-            firstThinkingMs ??= elapsed();
-            input.onThinking!();
-          }
-        : undefined,
+      onThinking:
+        input.onThinking || progress
+          ? () => {
+              firstThinkingMs ??= elapsed();
+              if (!progress?.measurements.predictedTokens) progress?.report({ phase: 'thinking' });
+              input.onThinking?.();
+            }
+          : undefined,
     });
     // Validate delivery before treating an otherwise successful transport as a result.
     // Keep measured usage on rejection so a repair does not hide the first call's cost.
@@ -56,6 +67,7 @@ export async function completeModel(
         { usage: result.usage },
       );
     if (input.messages[0]?.content !== COMPACT && result.usage.measured) {
+      recordPrefill(store, run, input.profile, result.usage, timing('returned'));
       run.contextSample = sampleContext(
         input.messages,
         input.tools,
@@ -141,7 +153,9 @@ export async function completeModel(
     }
     throw error;
   } finally {
+    release?.();
     loopDelay.disable();
+    progress?.report({ phase: 'done' });
   }
 }
 export function accountModelUsage(

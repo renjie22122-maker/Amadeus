@@ -12,7 +12,8 @@ import { McpConnectionSettings } from '../components/McpConnectionSettings';
 import { McpExamples } from '../components/McpExamples';
 import { ApprovalSettings } from '../components/ApprovalSettings';
 import { MediaSettings } from '../components/MediaSettings';
-import { matchModel } from '../../shared/model-metadata';
+import { matchModel, qwen4Efforts } from '../../shared/model-metadata';
+import { qwen4Name } from '../reasoning';
 import { PlugZap, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useEffect, useState, useRef } from 'react';
 import { api } from '../api';
@@ -77,11 +78,12 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
       clearTimeout(timer);
     };
   }, [selected, profile?.baseUrl, profile?.transport, profile?.apiKey, profile?.hasKey]);
-  const change = (key: string, v: any) =>
+  const updateProfile = (patch: Record<string, unknown>) =>
     setValue({
       ...value,
-      profiles: value.profiles.map((p: any) => (p.id === selected ? { ...p, [key]: v } : p)),
+      profiles: value.profiles.map((p: any) => (p.id === selected ? { ...p, ...patch } : p)),
     });
+  const change = (key: string, v: any) => updateProfile({ [key]: v });
   async function run(fn: () => Promise<any>) {
     setBusy(true);
     try {
@@ -363,13 +365,45 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
                     {t('Reasoning protocol')}
                     <select
                       value={profile.reasoningFormat}
-                      onChange={(e) => change('reasoningFormat', e.target.value)}
+                      onChange={(e) => {
+                        const reasoningFormat = e.target.value;
+                        if (reasoningFormat === 'qwen4')
+                          updateProfile({
+                            reasoningFormat,
+                            efforts: qwen4Efforts,
+                            reasoning: 'none',
+                          });
+                        else if (profile.reasoningFormat === 'qwen4')
+                          updateProfile({ reasoningFormat, efforts: ['auto'], reasoning: 'auto' });
+                        else change('reasoningFormat', reasoningFormat);
+                      }}
                     >
                       {['none', 'openai', 'deepseek', 'anthropic', 'gemini'].map((k) => (
                         <option key={k}>{k}</option>
                       ))}
+                      {profile.transport === 'openai-chat' && <option value="qwen4">Qwen4</option>}
                     </select>
                   </label>
+                  {profile.reasoningFormat === 'qwen4' && (
+                    <label>
+                      {zh ? '默认推理强度' : 'Default reasoning effort'}
+                      <select
+                        value={profile.reasoning}
+                        onChange={(e) => change('reasoning', e.target.value)}
+                      >
+                        {qwen4Efforts.map((level) => (
+                          <option key={level} value={level}>
+                            {qwen4Name(level, zh)}
+                          </option>
+                        ))}
+                      </select>
+                      <small className="muted">
+                        {zh
+                          ? '新建对话或切换到此模型时生效。自动档会按任务选择关闭、轻度或充分。'
+                          : 'Applies when starting a chat or switching to this model. Auto chooses Off, Light or High for each task.'}
+                      </small>
+                    </label>
+                  )}
                   <label>
                     {t('Context window')}
                     <input
@@ -410,29 +444,31 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
                     {t('Vision input supported')}
                   </label>
                 </div>
-                <div className="field">
-                  <label>{t('Supported reasoning levels · confirm with the provider')}</label>
-                  <div className="choice-row">
-                    {['auto', 'none', 'low', 'medium', 'high', 'max'].map((level) => (
-                      <label className="checkbox" key={level}>
-                        <input
-                          type="checkbox"
-                          checked={profile.efforts.includes(level)}
-                          disabled={level === 'auto'}
-                          onChange={(e) =>
-                            change(
-                              'efforts',
-                              e.target.checked
-                                ? [...profile.efforts, level]
-                                : profile.efforts.filter((v: string) => v !== level),
-                            )
-                          }
-                        />
-                        {level}
-                      </label>
-                    ))}
+                {profile.reasoningFormat !== 'qwen4' && (
+                  <div className="field">
+                    <label>{t('Supported reasoning levels · confirm with the provider')}</label>
+                    <div className="choice-row">
+                      {['auto', 'none', 'low', 'medium', 'high', 'max'].map((level) => (
+                        <label className="checkbox" key={level}>
+                          <input
+                            type="checkbox"
+                            checked={profile.efforts.includes(level)}
+                            disabled={level === 'auto'}
+                            onChange={(e) =>
+                              change(
+                                'efforts',
+                                e.target.checked
+                                  ? [...profile.efforts, level]
+                                  : profile.efforts.filter((v: string) => v !== level),
+                              )
+                            }
+                          />
+                          {level}
+                        </label>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
                 <details>
                   <summary>{t('Optional pricing · USD per million tokens')}</summary>
                   <div className="form-grid">

@@ -61,7 +61,10 @@ export const socialChatTools = new Set([
   'list_voices',
   'ask_user',
 ]);
-export function chatSenderAllowed(c: ChatConnection, m: ChatIncoming) {
+export function chatSenderAllowed(
+  c: ChatConnection,
+  m: Pick<ChatIncoming, 'senderId' | 'peerId' | 'peerType'>,
+) {
   if ((m.peerType || 'private') !== (c.peerType || 'private') || m.peerId !== c.peerId)
     return false;
   if ((c.peerType || 'private') === 'private') return m.senderId === c.senderId;

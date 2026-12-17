@@ -1,4 +1,5 @@
 import { memorySelectionGuidance } from './memory-assessment.js';
+import { deferMaintenance } from './local-inference.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Conversation, Profile } from '../../shared/types.js';
@@ -153,6 +154,7 @@ export class ChatNotebookMaintenance {
         });
         continue;
       }
+      if (deferMaintenance(this.store, profile, now)) continue;
       const modelStamp = hash(profile);
       if (previous.status === 'needs_attention') {
         const usage = this.store.selectedEvents(c.conversationId, ['usage'], 1).at(-1);

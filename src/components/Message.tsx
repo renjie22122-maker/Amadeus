@@ -15,6 +15,7 @@ import {
 import { useState } from 'react';
 import type { AgentEvent } from '../../shared/types';
 import { api } from '../api';
+import { qwen4Name } from '../reasoning';
 import { Markdown } from './LazyMarkdown';
 export function Message({
   event,
@@ -308,7 +309,11 @@ export function Activity({
                               .map((x) => ' · ' + x)
                               .join('')
                           : e.type === 'model.started'
-                            ? 'Thinking · ' + e.data.model
+                            ? e.data.effectiveReasoning
+                              ? e.data.model +
+                                (zh ? ' · 推理 · ' : ' · Reasoning · ') +
+                                qwen4Name(e.data.effectiveReasoning, zh)
+                              : 'Thinking · ' + e.data.model
                             : e.type === 'tool.started'
                               ? e.data.name + ' · ' + JSON.stringify(e.data.arguments)
                               : e.type === 'tool.completed' &&

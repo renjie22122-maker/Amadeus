@@ -14,6 +14,7 @@ import { bootstrap } from '../api';
 import { appendDelta, type StreamDelta, type Stream } from '../stream-merge';
 import { workspaceView } from './useWorkspaceRefresh';
 import { connectLive } from '../live';
+import { InferenceFeed } from '../inference-feed';
 import type { ConversationDetail } from '../types';
 
 interface LiveOptions {
@@ -48,6 +49,7 @@ export function useLiveEvents({
     publish(next);
   }, []);
   const [connection, setConnection] = useState('Connecting');
+  const [inference] = useState(() => new InferenceFeed());
   const reconnect = useRef<() => void>(() => {});
   const finishedMessages = useRef(new Set<string>());
   const reconcileStreams = useCallback(
@@ -93,6 +95,7 @@ export function useLiveEvents({
     const live = connectLive(
       '/api/events',
       {
+        inference: inference.receive,
         agent: (event) => {
           const frame = decodeFrame('agent', event.data);
           if (frame?.kind !== 'agent') throw new Error('Invalid event');
@@ -203,11 +206,15 @@ export function useLiveEvents({
             void refresh().catch(() => {});
         },
         ready: () => {
+          inference.clear();
           void refresh().catch((e) => notify(e.message));
           if (selectedRef.current) void load(selectedRef.current).catch((e) => notify(e.message));
         },
       },
-      setConnection,
+      (status) => {
+        if (status !== 'Connected') inference.clear();
+        setConnection(status);
+      },
       async () => {
         await bootstrap();
         authenticated.current = true;
@@ -227,8 +234,9 @@ export function useLiveEvents({
     pageRef,
     authenticated,
     loadedRevisions,
+    inference,
     setDetail,
     setStreams,
   ]);
-  return { streams, setStreams, reconcileStreams, connection, reconnect };
+  return { streams, setStreams, reconcileStreams, connection, reconnect, inference };
 }

@@ -1,4 +1,5 @@
 import { migrateLegacyVoice } from '../../shared/media-capabilities.js';
+import { localQwen4, qwen4Efforts } from '../../shared/model-metadata.js';
 import { randomUUID } from 'node:crypto';
 import { validMcpUrl, validMcpHeader } from '../../shared/mcp.js';
 import {
@@ -16,24 +17,34 @@ import type { Profile, Settings } from '../../shared/types.js';
 import { assert } from '../foundation/errors.js';
 const reasoning = z.enum(['auto', 'none', 'low', 'medium', 'high', 'max']);
 const price = z.number().nonnegative().nullable();
-export const profileSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().min(1).max(80),
-  transport: z.enum(['openai-chat', 'anthropic', 'openai-responses', 'gemini']),
-  baseUrl: z.url(),
-  apiKey: z.string().default(''),
-  model: z.string().min(1),
-  reasoning: reasoning.default('auto'),
-  reasoningFormat: z.enum(['none', 'openai', 'deepseek', 'anthropic', 'gemini']).default('none'),
-  efforts: z.array(reasoning).default(['auto']),
-  contextWindow: z.number().int().min(4096).max(10_000_000).default(65536),
-  maxOutputTokens: z.number().int().min(256).max(1_000_000).default(8192),
-  timeoutMs: z.number().int().min(1000).max(1800000).default(120000),
-  vision: z.boolean().default(false),
-  prices: z
-    .object({ input: price, output: price, cached: price })
-    .default({ input: null, output: null, cached: null }),
-});
+export const profileSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1).max(80),
+    transport: z.enum(['openai-chat', 'anthropic', 'openai-responses', 'gemini']),
+    baseUrl: z.url(),
+    apiKey: z.string().default(''),
+    model: z.string().min(1),
+    reasoning: reasoning.default('auto'),
+    reasoningFormat: z
+      .enum(['none', 'openai', 'deepseek', 'anthropic', 'gemini', 'qwen4'])
+      .default('none'),
+    efforts: z.array(reasoning).default(['auto']),
+    contextWindow: z.number().int().min(4096).max(10_000_000).default(65536),
+    maxOutputTokens: z.number().int().min(256).max(1_000_000).default(8192),
+    timeoutMs: z.number().int().min(1000).max(1800000).default(120000),
+    vision: z.boolean().default(false),
+    prices: z
+      .object({ input: price, output: price, cached: price })
+      .default({ input: null, output: null, cached: null }),
+  })
+  .refine(
+    (p) =>
+      p.reasoningFormat !== 'qwen4' ||
+      (p.transport === 'openai-chat' && qwen4Efforts.includes(p.reasoning)),
+    'Qwen4 requires Chat Completions and a supported reasoning level.',
+  )
+  .transform((p) => (p.reasoningFormat === 'qwen4' ? { ...p, efforts: [...qwen4Efforts] } : p));
 const schema = z.object({
   specialists: z
     .array(
@@ -368,6 +379,22 @@ export class Configuration {
         })
       : schema.parse({ profiles: [], defaultProfileId: '' });
     for (const c of this.value.media?.connections || []) migrateLegacyVoice(c);
+    // The original local presets exposed no reasoning control. Preserve their
+    // inexpensive default and leave explicitly configured profiles alone.
+    for (const p of this.value.profiles) {
+      if (
+        p.reasoningFormat === 'none' &&
+        p.reasoning === 'auto' &&
+        p.efforts.length === 1 &&
+        p.efforts[0] === 'auto' &&
+        localQwen4(p) &&
+        p.id === 'local-' + p.model.toLowerCase()
+      ) {
+        p.reasoningFormat = 'qwen4';
+        p.efforts = [...qwen4Efforts];
+        p.reasoning = 'none';
+      }
+    }
     // Upgrade only the former default brand; retain user-selected identities.
     if (this.value.agentName === 'AgentDemo') this.value.agentName = 'Amadeus';
   }

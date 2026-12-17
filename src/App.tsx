@@ -1,5 +1,7 @@
 import { useConversationDetail } from './hooks/useConversationDetail';
 import { useLiveEvents } from './hooks/useLiveEvents';
+import { InferenceNotice } from './components/InferenceNotice';
+import './styles/inference.css';
 import { useToast } from './hooks/useToast';
 import { Modal } from './components/Modal';
 import { useCopyText } from './components/CopyButton';
@@ -153,18 +155,20 @@ export function App() {
     document.title = agentName;
   }, [agentName]);
   const authenticated = useRef(false);
-  const { streams, setStreams, reconcileStreams, connection, reconnect } = useLiveEvents({
-    selectedRef,
-    pageRef,
-    authenticated,
-    loadedRevisions,
-    setDetail,
-    refresh,
-    notify,
-    loadConversation: (id) => load(id, true),
-    conversationHasRun: (id, runId) =>
-      !!detailCache.current.get(id)?.teamMembers?.some((m) => m.runId === runId),
-  });
+  const { streams, setStreams, reconcileStreams, connection, reconnect, inference } = useLiveEvents(
+    {
+      selectedRef,
+      pageRef,
+      authenticated,
+      loadedRevisions,
+      setDetail,
+      refresh,
+      notify,
+      loadConversation: (id) => load(id, true),
+      conversationHasRun: (id, runId) =>
+        !!detailCache.current.get(id)?.teamMembers?.some((m) => m.runId === runId),
+    },
+  );
   const {
     detailCache,
     commitAttachments,
@@ -979,6 +983,11 @@ export function App() {
         {page === 'chat' && conversation && (
           <ConversationStatus
             id={conversation.id}
+            contextKey={JSON.stringify([
+              run?.id,
+              conversation.profileId,
+              state.settings.editVersion,
+            ])}
             live={!!running}
             status={run?.status || 'ready'}
             project={project}
@@ -1166,6 +1175,14 @@ export function App() {
                             </div>
                           </article>
                         ),
+                    )}
+                    {run?.status === 'running' && selected && (
+                      <InferenceNotice
+                        feed={inference}
+                        runId={run.id}
+                        conversationId={selected}
+                        zh={language === 'zh'}
+                      />
                     )}
                     {detail?.teamSpace && (
                       <details className="team-panel">
