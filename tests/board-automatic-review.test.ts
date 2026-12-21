@@ -342,6 +342,23 @@ async function laterReview(t: TestContext, peer = false) {
   return { ...f, run, receipt, decision, script, c };
 }
 
+test('a successful check without current version coverage explains the gap without granting proof', async (t) => {
+  const f = await laterReview(t);
+  const launch = f.store.eventsForRun(f.run.id, ['tool.started'])[0];
+  for (const [delta, reason] of [
+    [-500, /检查已成功/],
+    [5000, /较早的成功检查/],
+  ] as const) {
+    const time = new Date(launch.createdAt + delta);
+    await utimes(f.script, time, time);
+    const finding = await f.scan();
+    assert.notEqual(finding.state, 'verified');
+    assert.deepEqual(finding.recheck?.receipts, []);
+    assert.match(finding.recheck?.reason ?? '', reason);
+  }
+  assert.equal(f.requests.length, 0);
+});
+
 test('a later read keeps a previous count separate, then reuses only a freshly matched assessment', async (t) => {
   const f = await laterReview(t);
   const view = () => reviewedTasks(f.runtime, f.chat, f.source, f.original());

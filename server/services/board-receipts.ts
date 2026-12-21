@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Conversation, Project, Run } from '../../shared/types.js';
+import type { CommandJob } from '../contracts/ports.js';
 import { batchNotComplete } from '../foundation/job-receipt.js';
 import type { Store } from '../storage/store.js';
 import type { Board, BoardTask } from './task-board.js';
@@ -129,6 +130,124 @@ function isRoot(cwd: unknown, root: string) {
   return p.isAbsolute(root) && p.isAbsolute(cwd) && !p.relative(root, cwd);
 }
 
+// A dispatch snapshot may only mean "waiting for approval". Require the host's
+// terminal event, durable job and completed effect to agree on this invocation.
+function backgroundResult(
+  store: Store,
+  terminalId: number | undefined,
+  launch: CommandJob & { jobId: string },
+  context: {
+    runId: string;
+    chat: string;
+    command: string;
+    root: string;
+    startedAt: number;
+    dispatchId: number;
+    dispatchAt: number;
+  },
+) {
+  const { runId, chat, command, root, startedAt, dispatchId, dispatchAt } = context;
+  if (
+    !terminalId ||
+    terminalId <= dispatchId ||
+    launch.id !== launch.jobId ||
+    launch.runId !== runId ||
+    launch.conversationId !== chat ||
+    launch.command !== command ||
+    !isRoot(launch.cwd, root) ||
+    !['waiting_approval', 'running'].includes(launch.status) ||
+    launch.notStarted ||
+    launch.error ||
+    launch.result ||
+    !Number.isSafeInteger(launch.createdAt) ||
+    launch.createdAt < startedAt ||
+    launch.createdAt > dispatchAt
+  )
+    return;
+  const event = store.eventById(chat, terminalId);
+  if (event?.type !== 'command.background' || event.runId !== runId || event.createdAt < dispatchAt)
+    return;
+  const job = store.maybe<CommandJob>('command-job', launch.jobId);
+  if (
+    !job?.result ||
+    job.id !== launch.jobId ||
+    job.runId !== runId ||
+    job.conversationId !== chat ||
+    job.command !== command ||
+    job.cwd !== launch.cwd ||
+    job.approvalId !== launch.approvalId ||
+    job.explicitlyBackground !== launch.explicitlyBackground ||
+    job.timeoutSeconds !== launch.timeoutSeconds ||
+    job.createdAt !== launch.createdAt ||
+    !Number.isSafeInteger(job.updatedAt) ||
+    job.updatedAt < dispatchAt ||
+    job.updatedAt > event.createdAt ||
+    !['completed', 'failed'].includes(job.status) ||
+    job.notStarted ||
+    job.error ||
+    job.errorCode ||
+    !job.effectId ||
+    (launch.effectId && launch.effectId !== job.effectId)
+  )
+    return;
+  const final = event.data;
+  const { result } = job;
+  if (
+    final.id !== job.id ||
+    final.jobId !== job.id ||
+    final.runId !== runId ||
+    final.conversationId !== chat ||
+    final.effectId !== job.effectId ||
+    final.status !== job.status ||
+    final.command !== command ||
+    final.cwd !== job.cwd ||
+    final.approvalId !== job.approvalId ||
+    final.explicitlyBackground !== job.explicitlyBackground ||
+    final.timeoutSeconds !== job.timeoutSeconds ||
+    final.notStarted ||
+    final.error ||
+    final.errorCode ||
+    final.createdAt !== job.createdAt ||
+    final.updatedAt !== job.updatedAt ||
+    typeof result.stdout !== 'string' ||
+    typeof result.stderr !== 'string' ||
+    job.stdout !== result.stdout ||
+    job.stderr !== result.stderr ||
+    !isRoot(result.execution?.cwd, root)
+  )
+    return;
+  // The displayed tails and the effect ledger can truncate independently. Do
+  // not reconstruct clipped receipts from an assistant answer or a later poll.
+  const encoded = JSON.stringify(result);
+  if (encoded.length > 20000 || JSON.stringify(final.result) !== encoded) return;
+  const ref = store.maybe<{ id: string; runId: string; jobId: string; protocol: string }>(
+    'effect-reference',
+    job.effectId,
+  );
+  if (
+    ref?.id !== job.effectId ||
+    ref.runId !== runId ||
+    ref.protocol !== 'command-job' ||
+    ref.jobId !== job.id
+  )
+    return;
+  const effect = store.db
+    .prepare(
+      `SELECT 1 FROM effects WHERE id=? AND run_id=? AND tool='background_command'
+    AND state='completed' AND json_extract(args,'$.command')=? AND json_extract(args,'$.cwd')=?
+    AND json_extract(args,'$.timeoutSeconds')=? AND result=?`,
+    )
+    .get(job.effectId, runId, command, job.cwd, job.timeoutSeconds, encoded);
+  if (effect)
+    return {
+      eventId: terminalId,
+      at: event.createdAt,
+      result,
+      completed:
+        job.status === 'completed' && result.truncated === false && result.timedOut === false,
+    };
+}
+
 // The scoped query reads only command receipts and changed path names. The
 // matching start must belong to that very run, conversation and call ID.
 function history(store: Store, source: Run, board: Board, peers: string[]) {
@@ -163,11 +282,13 @@ function history(store: Store, source: Run, board: Board, peers: string[]) {
   const list = store.db.prepare(`
     SELECT e.id,e.run_id,e.created_at,e.type,
       CASE WHEN e.type='file.changed' THEN json_extract(e.data,'$.path')
+           WHEN e.type='command.background' THEN json_extract(e.data,'$.jobId')
            WHEN length(e.data)<=512000 THEN e.data END AS value
     FROM events e INDEXED BY events_conversation_type
     JOIN run_metadata r ON e.run_id=r.id AND r.conversation_id=e.conversation_id
     WHERE e.conversation_id=? AND e.type=? AND e.id>=? AND r.created_at>=?
-          AND (e.type='file.changed' OR json_extract(e.data,'$.name')='run_command')
+          AND (e.type='file.changed' OR (e.type='tool.completed' AND json_extract(e.data,'$.name')='run_command')
+               OR (e.type='command.background' AND json_extract(e.data,'$.status') NOT IN ('running','waiting_approval')))
     ORDER BY e.id DESC LIMIT 257`);
   const starts = store.db.prepare(`
     SELECT id,created_at,data FROM events WHERE run_id=? AND type='tool.started'
@@ -197,12 +318,18 @@ function history(store: Store, source: Run, board: Board, peers: string[]) {
         .get(id)
     )
       continue;
-    for (const type of ['file.changed', 'tool.completed']) {
+    const terminals = new Map<string, number>();
+    for (const type of ['file.changed', 'command.background', 'tool.completed']) {
       const events = list.all(id, type, floor, metadata.createdAt);
       if (events.length === 257) oldest = Math.max(oldest, Number(events.pop()!.id));
       for (const e of events) {
         if (typeof e.value !== 'string') continue;
         const eventId = Number(e.id);
+        if (type === 'command.background') {
+          // Multiple terminal events make this job ambiguous.
+          terminals.set(e.value, terminals.has(e.value) ? 0 : eventId);
+          continue;
+        }
         if (type === 'file.changed') {
           const p = canonical(e.value);
           changes.set(p, Math.max(eventId, changes.get(p) ?? 0));
@@ -245,17 +372,44 @@ function history(store: Store, source: Run, board: Board, peers: string[]) {
         } catch {
           continue;
         }
+        const startedAt = Number(start.created_at),
+          at = Number(e.created_at);
+        if (startedAt < metadata.createdAt || startedAt > at) continue;
+        const detached = s.arguments.background === true || d.outcome?.code === 'COMMAND_SCHEDULED';
+        let terminal;
+        if (detached) {
+          if (
+            typeof out?.jobId !== 'string' ||
+            !out.jobId ||
+            s.arguments.timeoutSeconds !== out.timeoutSeconds ||
+            d.outcome?.status !== 'succeeded' ||
+            (s.arguments.background === true
+              ? d.outcome.code !== 'OK' || out.explicitlyBackground !== true
+              : out.autoBackground !== true ||
+                out.explicitlyBackground !== false ||
+                d.outcome.executionStarted !== true)
+          )
+            continue;
+          terminal = backgroundResult(store, terminals.get(out.jobId), out, {
+            runId,
+            chat: id,
+            command: s.arguments.command,
+            root: roots[folder],
+            startedAt,
+            dispatchId: eventId,
+            dispatchAt: at,
+          });
+          if (!terminal) continue;
+          out = terminal.result;
+        } else if (out?.jobId) continue;
         if (
           !['approval-host', 'native-windows'].includes(out?.execution?.backend) ||
           !isRoot(out.execution.cwd, roots[folder])
         )
           continue;
-        const startedAt = Number(start.created_at),
-          at = Number(e.created_at);
-        if (startedAt < metadata.createdAt || startedAt > at) continue;
-        const versions: TaskObservation[] = Array.isArray(d.verification?.tasks)
-          ? d.verification.tasks
-          : [];
+        // A before/after stamp on dispatch does not bracket a background check.
+        const versions: TaskObservation[] =
+          !detached && Array.isArray(d.verification?.tasks) ? d.verification.tasks : [];
         if (versions.some((v) => v?.before?.scope !== scope || v?.after?.scope !== scope)) continue;
 
         const output = String(out.stdout ?? '') + '\n' + String(out.stderr ?? '');
@@ -265,9 +419,11 @@ function history(store: Store, source: Run, board: Board, peers: string[]) {
             output,
           );
         const ok =
-          d.outcome?.status === 'succeeded' &&
-          d.outcome.code === 'OK' &&
-          d.outcome.executionStarted === true &&
+          (terminal
+            ? terminal.completed
+            : d.outcome?.status === 'succeeded' &&
+              d.outcome.code === 'OK' &&
+              d.outcome.executionStarted === true) &&
           out.code === 0 &&
           !out.timedOut &&
           !out.aborted &&
@@ -278,8 +434,8 @@ function history(store: Store, source: Run, board: Board, peers: string[]) {
           !batchNotComplete(out.stdout) &&
           d.verification?.passed !== false;
         rows.push({
-          eventId,
-          at,
+          eventId: terminal?.eventId ?? eventId,
+          at: terminal?.at ?? at,
           runId,
           start: Number(start.id),
           startedAt,
@@ -347,6 +503,14 @@ export function collectBoardReceipts(
   const result = new Map<string, BoardReceipt[]>();
   const { rows, changes, scope } = history(store, source, board, peers);
   const times = new Map(Array.from(fileTimes ?? [], ([p, time]) => [canonical(p), time]));
+  // A slow background check can finish after a newer failed check. Only a
+  // fresh start after that failure can restore corroboration for this label.
+  const latestFailure = new Map<string, number>();
+  for (const row of rows) {
+    if (row.status === 'passed') continue;
+    for (const { name } of row.checks)
+      if (!latestFailure.has(name)) latestFailure.set(name, row.eventId);
+  }
   for (const t of board.tasks) {
     const v = versions.get(t.id);
     if (
@@ -369,7 +533,6 @@ export function collectBoardReceipts(
         .flatMap((r) => r.checks.map((c) => c.name)),
     );
     const found: BoardReceipt[] = [];
-    const failed = new Set<string>();
     const requested = new Set(
       t.acceptance
         .replaceAll('\\', '/')
@@ -400,7 +563,11 @@ export function collectBoardReceipts(
         Number.isFinite(times.get(p)) && times.get(p)! > 0 && times.get(p)! + 2000 < row.startedAt;
       const files = [...required, ...relevant.map((c) => c.file)];
       const obsolete =
-        files.some(changed) || evidence.mismatch || labels.some((c) => failed.has(c));
+        files.some(changed) ||
+        evidence.mismatch ||
+        labels.some(
+          (c) => (latestFailure.get(c) ?? 0) > row.start && latestFailure.get(c) !== row.eventId,
+        );
       const stats = [...counters, row.counts].filter(Boolean).join('; ').slice(0, 420);
       const corroborated =
         files.every(precedes) &&
@@ -417,7 +584,6 @@ export function collectBoardReceipts(
             : corroborated
               ? 'corroborated'
               : 'partial';
-      if (row.status !== 'passed') for (const label of labels) failed.add(label);
       found.push({
         eventId: row.eventId,
         runId: row.runId,

@@ -4,6 +4,7 @@ import { assert } from '../foundation/errors.js';
 import { terminal } from '../foundation/lifecycle.js';
 import { outstanding } from '../services/deferred-work.js';
 import { taskGap } from '../services/delivery-evidence.js';
+import { matchesBoardWorkspace, previousPlans } from '../services/board-history.js';
 import { TaskBoard, type Board } from '../services/task-board.js';
 import { TaskChallenges } from '../services/task-challenges.js';
 import type { Store } from '../storage/store.js';
@@ -16,6 +17,7 @@ export function canContinueBoard(store: Store, conversation: Conversation, prior
   if (
     prior.conversationId !== conversation.id ||
     !canAdjustRun(conversation, prior) ||
+    !matchesBoardWorkspace(store, conversation, prior.id) ||
     !['interrupted', 'failed'].includes(prior.status) ||
     store.maybe('board-successor', prior.id) ||
     store.maybe('team-space', prior.id) ||
@@ -35,6 +37,82 @@ export function canContinueBoard(store: Store, conversation: Conversation, prior
       .some((r) => !terminal(r.status) || store.unknownEffects(r.conversationId).length) &&
     !new TaskChallenges(store).list(prior).some((item) => item.status === 'open')
   );
+}
+
+// A direct request about a task board can cross intervening boardless turns.
+// Keep this separate from a bare "continue", questions and qualified requests.
+function boardRequest(text: string): { turn?: number } | undefined {
+  if (text.length > 240) return;
+  const request = text
+    .normalize('NFKC')
+    .trim()
+    .replace(/[。.!]+$/u, '')
+    .trim();
+  const cn = request
+    .replace(/[ \t]/g, '')
+    .replace(/^(?:请帮我|麻烦你|帮我|请)/u, '')
+    .replace(/吧$/u, '');
+  const action =
+    /^(?:继续|接着|接续|恢复|完成|推进|执行|处理|做完|补齐)(?:完成|推进|执行|处理|做完|补齐)?/u.exec(
+      cn,
+    );
+  const object = cn.slice(action?.[0].length ?? 0);
+  const finish = /(?:都|全部|全都)?(?:做完|完成|补齐|处理完|执行完|完成掉)$/u.exec(object);
+  if (action || finish) {
+    const subject = object.slice(0, finish?.index ?? object.length);
+    const match =
+      /^(?:把|将)?(?:第([1-9]\d{0,5})轮的?)?(?:此前|之前|当前)?(?:未完成的?)?(?:任务板|任务看板|任务清单)(?:上|里|中|内)?的?(?:(?:所有|全部|剩余|余下|还没完成|未完成|尚未完成|没完成|待办|待处理)的?){0,3}(?:任务|事项|工作|条目|项)?$/u.exec(
+        subject,
+      );
+    if (match) return { turn: match[1] ? Number(match[1]) : undefined };
+  }
+  const en =
+    /^(?:please )?(?:continue|resume|finish|complete|work through) (?:all )?(?:the )?(?:(?:remaining|unfinished|open|pending) )?(?:(?:tasks|items|work) (?:on|in|from) (?:the )?)?(?:task ?board|board|task list)(?: (?:from |for )?turn ([1-9]\d{0,5}))?$/i.exec(
+      request,
+    );
+  if (en) return { turn: en[1] ? Number(en[1]) : undefined };
+}
+
+function resolveBoardRequest(store: Store, c: Conversation, run: Run, turn?: number) {
+  const target =
+    turn === undefined
+      ? undefined
+      : store.db
+          .prepare(
+            "SELECT id FROM run_metadata WHERE conversation_id=? AND json_extract(data,'$.parentRunId') IS NULL ORDER BY created_at,rowid LIMIT 1 OFFSET ?",
+          )
+          .get(c.id, turn - 1)?.id;
+  let selected: Run | undefined;
+  let ambiguous = false;
+  if (turn === undefined || target) {
+    for (const board of previousPlans(store, c.id, run.id)) {
+      if (turn !== undefined && board.id !== target) continue;
+      if (selected) {
+        ambiguous = true;
+        break;
+      }
+      selected = store.runHeader(board.id);
+      if (turn !== undefined) break;
+    }
+  }
+  if (!ambiguous && selected && canContinueBoard(store, c, selected)) return selected;
+  // Do not silently substitute a different plan, create a replacement, or
+  // interpret failure to select a plan as proof that the work was finished.
+  const reason = ambiguous
+    ? 'Multiple previous plans exist. Ask which turn the user means or invite selection via Continue this plan.'
+    : selected
+      ? 'The requested plan is not available for automatic continuation. Explain the pending review or scope restriction if known.'
+      : 'No matching unfinished board was found. Ask for the relevant turn if needed.';
+  store.put('runtime-inbox', {
+    id: 'plan-selection:' + run.id,
+    runId: run.id,
+    conversationId: c.id,
+    state: 'pending',
+    content:
+      '[Plan selection, no permission granted] ' +
+      reason +
+      ' Use inspect_plan for read-only history. An empty current board does not mean the previous tasks were completed. Do not start another plan or change files on this basis.',
+  });
 }
 
 // Only the existing resume control or a standalone, unambiguous continuation
@@ -99,18 +177,30 @@ export function inheritBoard(
   options: StartOptions,
 ) {
   const requested = options.boardSource;
+  const byName =
+    !requested &&
+    !options.attachmentIds?.length &&
+    (options.origin === undefined || options.origin === 'user')
+      ? boardRequest(message)
+      : undefined;
   if (
     !requested &&
     (!latest ||
-      !resumeIntent(message, options) ||
+      (!byName && !resumeIntent(message, options)) ||
       options.fresh ||
-      options.chatContext ||
+      options.chatContext !== undefined ||
+      options.scheduledTrigger ||
+      c.id !== run.conversationId ||
+      latest.conversationId !== c.id ||
+      store.maybe('task-board', run.id) ||
       !canAdjustRun(c, run))
   )
     return;
   const prior = requested
     ? store.maybeRunHeader(requested.runId)
-    : sourceOfResume(store, c, latest);
+    : byName
+      ? resolveBoardRequest(store, c, run, byName.turn)
+      : sourceOfResume(store, c, latest);
   if (
     !prior ||
     c.id !== run.conversationId ||

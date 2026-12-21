@@ -386,7 +386,11 @@ export async function scanBoard(
         ? '仍有独立复核、专门验收或未解除的阻塞条件。'
         : usable.length
           ? '已核对文件版本和执行记录，尚缺逐项验收依据。'
-          : '未找到能覆盖当前版本的成功检查记录。',
+          : events.some((r) => r.status === 'passed' && r.binding === 'partial')
+            ? '检查已成功，但缺少能关联当前文件版本和验收范围的证据。'
+            : events.some((r) => r.status === 'passed' && r.binding === 'historical')
+              ? '找到较早的成功检查，但后续改动或检查结果已使该记录失效。'
+              : '未找到能覆盖当前版本的成功检查记录。',
     };
   }
   signal.throwIfAborted();

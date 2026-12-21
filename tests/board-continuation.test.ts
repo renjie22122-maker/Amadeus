@@ -162,6 +162,111 @@ test('implicit resume only considers an unambiguous request about the immediatel
   assert.equal(store.list('board-continuation').length, 1);
 });
 
+test('only an explicit board request can find a unique unfinished board across later work', (t) => {
+  for (const text of [
+    '继续完成任务板上未完成的所有任务',
+    '请继续处理任务看板中剩余的事项。',
+    '请帮我完成任务板里全部的任务吧',
+    '把任务板上所有未完成的任务都做完！',
+    '请接续第 1 轮的任务板',
+    'Finish all remaining tasks on the task board.',
+    'Continue the board from turn 1',
+  ]) {
+    const { store, prior, next, inherit, board } = fixture(t);
+    for (let i = 1; i < 9; i++) {
+      const intermediate = {
+        ...prior,
+        id: 'other' + i,
+        createdAt: 2,
+        status: 'completed' as const,
+      };
+      store.put('run', intermediate);
+      store.event('chat', intermediate.id, 'tool.started', { name: 'read_file' });
+    }
+    const latest = store.runHeader('other8');
+    store.put('run', next);
+    inherit('继续', {}, latest);
+    assert.equal(store.maybe('task-board', next.id), undefined);
+    inherit(text, {}, latest);
+    const continued = store.get<Board>('task-board', next.id);
+    assert.equal(continued.revision, board.revision + 1, text);
+    assert.deepEqual(continued.tasks[0].evidence, []);
+    assert.equal(continued.tasks[0].owner, null);
+    assert.equal(continued.tasks[0].id, board.tasks[0].id);
+    assert.equal(
+      store.get<{ sourceRunId: string }>('board-continuation', next.id).sourceRunId,
+      prior.id,
+    );
+    assert.equal(store.list('board-successor').length, 1);
+  }
+});
+
+test('multiple boards need selection and never fall through to another turn', (t) => {
+  for (const [text, expected] of [
+    ['继续完成任务板上的剩余任务', undefined],
+    ['继续第 1 轮任务板', 'old'],
+    ['继续第 2 轮任务板', 'second'],
+    ['继续第 3 轮任务板', undefined],
+    ['Continue the board for turn 2', 'second'],
+  ] as const) {
+    const { store, prior, board, next, inherit } = fixture(t);
+    const second = { ...prior, id: 'second' };
+    store.put('run', second);
+    store.put('task-board', { ...board, id: second.id });
+    store.put('run', next);
+    inherit(text, {}, second);
+    assert.equal(
+      store.maybe<{ sourceRunId: string }>('board-continuation', next.id)?.sourceRunId,
+      expected,
+      text,
+    );
+    if (!expected) {
+      assert.equal(store.list('board-successor').length, 0);
+      assert.equal(store.maybe('task-board', next.id), undefined);
+      assert.match(
+        store.get<{ content: string }>('runtime-inbox', 'plan-selection:' + next.id).content,
+        /empty current board/,
+      );
+    }
+  }
+});
+
+test('board selection respects scope, user constraints, reviews and workspace drift', (t) => {
+  const { store, prior, next, inherit } = fixture(t);
+  store.put('run', next);
+  const text = '继续任务板上未完成的任务';
+  for (const other of [
+    '不要' + text,
+    text + '，先别动文件',
+    text + '吗？',
+    '看看任务板上未完成的任务',
+    '请告诉我任务板还剩什么',
+    'Continue the task board but skip review',
+  ])
+    inherit(other);
+  for (const opts of [
+    { origin: 'resume' as const },
+    { attachmentIds: ['file'] },
+    { chatContext: '' },
+    { fresh: true },
+    { scheduledTrigger: { id: 'timer', name: 'Scheduled check' } },
+  ])
+    inherit(text, opts);
+  assert.equal(store.list('runtime-inbox').length, 0);
+  store.put('task-challenge', { id: 'open', root: prior.id, status: 'open' });
+  inherit(text);
+  assert.equal(store.list('board-successor').length, 0);
+  store.remove('task-challenge', 'open');
+  store.put('board-workspace', {
+    id: prior.id,
+    conversationId: prior.conversationId,
+    key: 'old-workspace',
+  });
+  inherit(text);
+  assert.equal(store.list('board-successor').length, 0);
+  assert.equal(store.maybe('task-board', next.id), undefined);
+});
+
 test('selection rejects stale revisions and conversation drift without creating a successor', (t) => {
   const { store, source, inherit, next } = fixture(t);
   for (const boardSource of [

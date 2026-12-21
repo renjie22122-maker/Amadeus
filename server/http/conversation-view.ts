@@ -9,7 +9,7 @@ import { canContinueBoard } from '../core/board-continuation.js';
 import { assert } from '../foundation/errors.js';
 import { Teams } from '../services/team-space.js';
 import { rootRun, TaskBoard, type Board } from '../services/task-board.js';
-import { taskGap } from '../services/delivery-evidence.js';
+import { previousPlans } from '../services/board-history.js';
 import { recheckBoard, reviewedTasks } from '../core/board-review.js';
 
 function withTaskGaps(runtime: Runtime, c: Conversation, run: Run, board: Board) {
@@ -77,28 +77,9 @@ const boardPageSize = 3;
 // turn or a completed successor must not shift older entries between pages.
 function previousBoards(runtime: Runtime, conversation: Conversation, beforeRunId: string) {
   const store = runtime.store;
-  const rows = store.db
-    .prepare(
-      `SELECT b.id FROM run_metadata AS prior CROSS JOIN records AS b
-       WHERE prior.conversation_id=? AND (prior.created_at,prior.rowid)<(
-         SELECT created_at,rowid FROM run_metadata WHERE id=? AND conversation_id=?
-       ) AND b.kind='task-board' AND b.id=prior.id
-       AND json_extract(prior.data,'$.parentRunId') IS NULL
-       AND json_extract(prior.data,'$.status') IN ('completed','interrupted','failed')
-       AND NOT EXISTS (
-         SELECT 1 FROM records AS link CROSS JOIN run_metadata AS successor
-         WHERE link.kind='board-successor' AND link.id=b.id
-           AND successor.id=json_extract(link.data,'$.runId')
-           AND successor.conversation_id=prior.conversation_id
-       ) ORDER BY prior.created_at DESC,prior.rowid DESC`,
-    )
-    .iterate(conversation.id, beforeRunId, conversation.id);
   const snapshots = [];
   let nextTaskBoardCursor: string | null = null;
-  for (const row of rows) {
-    const board = store.get<Board>('task-board', String(row.id));
-    if (board.id !== row.id) continue;
-    if (!board.tasks.some((t) => taskGap(store, board.id, t))) continue;
+  for (const board of previousPlans(store, conversation.id, beforeRunId)) {
     // Look ahead by one *unfinished* board, including when the page is full.
     if (snapshots.length === boardPageSize) {
       nextTaskBoardCursor = snapshots[boardPageSize - 1].id;

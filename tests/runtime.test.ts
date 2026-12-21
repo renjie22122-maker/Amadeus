@@ -4481,6 +4481,65 @@ test('resume keeps reported work, verifies the existing file and finishes its de
   }
 });
 
+test('a named board request crosses boardless turns, exposes the plan to tools and gates premature completion', async () => {
+  let inspecting = false;
+  let seen: any;
+  const f = await setup({
+    complete: async (req) => {
+      if (!inspecting) return result('Acknowledged.');
+      const observed = req.messages.find((m) => m.callId === 'inspect-history');
+      if (!observed)
+        return result('', [{ id: 'inspect-history', name: 'inspect_plan', arguments: {} }]);
+      seen = JSON.parse(observed.content);
+      return result('The board is empty. All work is finished.');
+    },
+  });
+  try {
+    const first = f.runtime.start('chat', 'Prepare and verify the deliverables', 3);
+    f.store.put('task-board', {
+      id: first.id,
+      revision: 4,
+      tasks: Array.from({ length: 7 }, (_, i) => ({
+        id: 'part-' + i,
+        title: 'Part ' + i,
+        acceptance: 'Check original output',
+        dependsOn: i ? ['part-0'] : [],
+        owner: null,
+        status: 'pending',
+        note: '',
+        evidence: [],
+      })),
+    });
+    await until(() => !f.runtime.active('chat'));
+    assert.equal(f.store.runHeader(first.id).status, 'interrupted');
+    for (let i = 0; i < 2; i++) {
+      const other = f.runtime.start('chat', 'What happened in the last batch?');
+      await until(() => !f.runtime.active('chat'));
+      assert.equal(f.store.maybe('task-board', other.id), undefined);
+    }
+    inspecting = true;
+    const receipt = f.runtime.submitMessage('chat', '继续完成任务板上未完成的所有任务', {
+      origin: 'user',
+      maxSteps: 7,
+    });
+    await until(() => !f.runtime.active('chat'));
+    const run = f.store.runHeader(receipt.runId);
+    assert.equal(seen?.board?.id, run.id);
+    assert.equal(seen.board.revision, 5);
+    assert.equal(seen.board.tasks.length, 7);
+    assert.equal(seen.history, undefined);
+    assert.equal(seen.ready[0].id, 'part-0');
+    assert.equal(f.store.get<any>('board-continuation', run.id).sourceRunId, first.id);
+    assert.equal(f.store.get<any>('task-board', first.id).revision, 4);
+    assert.equal(run.status, 'interrupted');
+    assert.equal(run.termination?.code, 'PLAN_INCOMPLETE');
+    assert.equal(f.store.unknownEffects('chat').length, 0);
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
 test('execution request that only receives repeated proposals pauses without false success', async () => {
   const f = await setup({
     complete: async () => result('不能在本轮完成所有接口。建议下一步先选一个批次。'),
