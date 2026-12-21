@@ -382,6 +382,75 @@ test('a model cannot silently skip a criterion, cite a foreign event or approve 
     assert.notEqual(v.tasks[0].autoReview?.recheck?.state, 'passed');
   }
 });
+test('manual evidence supplements rebind the scope once without consuming automatic budget', async (t) => {
+  const f = await laterReview(t);
+  f.decision.events = [123456];
+  const initial = await f.review(true);
+  assert.ok(initial.tasks[0].gap);
+  assert.equal(initial.canSupplement, true);
+  const opts = { runId: f.source.id, revision: f.original().revision, supplement: true };
+  const before = f.store.get('board-review-window', f.chat.id);
+  await assert.rejects(recheckBoard(f.runtime, f.chat.id, { ...opts, automatic: true }), {
+    code: 'SUPPLEMENT_UNAVAILABLE',
+  });
+  const call = f.runtime.reviewBoard;
+  f.runtime.reviewBoard = async (...args) => {
+    const response = await call(...args);
+    const {
+      tasks: [item],
+    } = JSON.parse(args[1].messages[1].content);
+    assert.equal(item.scope, 'T0-R' + f.receipt.id + '-F1');
+    response.message.content = JSON.stringify({
+      items: [
+        {
+          index: 0,
+          scope: item.scope,
+          proof: [1, 2],
+          verdict: 'pass',
+          reason: 'Report total matches the scoped check.',
+        },
+      ],
+    });
+    return response;
+  };
+  await recheckBoard(f.runtime, f.chat.id, opts);
+  const view = await f.review();
+  assert.equal(view.tasks[0].gap, undefined);
+  assert.equal(view.canSupplement, false);
+  assert.deepEqual(view.tasks[0].autoReview?.recheck?.receipts, [f.receipt.id]);
+  assert.deepEqual(f.store.get('board-review-window', f.chat.id), before);
+  await assert.rejects(recheckBoard(f.runtime, f.chat.id, opts), {
+    code: 'SUPPLEMENT_UNAVAILABLE',
+  });
+  assert.equal(f.requests.length, 2);
+});
+test('an unrelated scope or wrong source id never establishes acceptance', async (t) => {
+  for (const problem of ['foreign', 'file', 'criteria']) {
+    const f = await laterReview(t);
+    const call = f.runtime.reviewBoard;
+    f.runtime.reviewBoard = async (...args) => {
+      const response = await call(...args);
+      const {
+        tasks: [item],
+      } = JSON.parse(args[1].messages[1].content);
+      response.message.content = JSON.stringify({
+        items: [
+          {
+            index: 0,
+            scope: problem === 'foreign' ? 'T1-R6-F3' : item.scope,
+            proof: problem === 'file' ? [1, 5] : problem === 'criteria' ? [1] : [1, 2],
+            verdict: 'pass',
+            reason: 'Claimed.',
+          },
+        ],
+      });
+      return response;
+    };
+    const view = await f.review(true);
+    assert.ok(view.tasks[0].gap);
+    assert.equal(view.tasks[0].autoReview?.recheck?.state, 'incomplete');
+  }
+});
 test('receipt sharing is bilateral, scoped, redacted and revocable', async (t) => {
   const f = await laterReview(t, true);
   const config = {

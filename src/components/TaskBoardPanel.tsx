@@ -17,7 +17,12 @@ interface Props {
   detail: ConversationDetail;
   language: string;
   onContinue?: (runId: string, revision: number) => Promise<unknown>;
-  onRecheck?: (runId: string, automatic: boolean, revision: number) => Promise<unknown>;
+  onRecheck?: (
+    runId: string,
+    automatic: boolean,
+    revision: number,
+    supplement?: boolean,
+  ) => Promise<unknown>;
   onModelReviewChange?: (
     runId: string,
     enabled: boolean,
@@ -137,6 +142,7 @@ function BoardViewer({
   const index = roots.findIndex((r) => r.id === board.id);
   const source = roots[index];
   const canRecheck = !!(source && ended(source) && board.canRecheck && onRecheck);
+  const canSupplement = !!(source && ended(source) && board.canSupplement === true && onRecheck);
   const review = useCallback(async (id: string, submit: () => Promise<unknown>) => {
     if (locked.current) return;
     locked.current = true;
@@ -375,6 +381,7 @@ function BoardViewer({
           : 'Reported counts exclude outstanding checks. Counts do not measure effort or human acceptance.'}
       </small>
       {(canRecheck ||
+        canSupplement ||
         board.modelReviewEnabled !== undefined ||
         tasks.some((task) => task.autoReview)) && (
         <div className="task-board-review">
@@ -419,8 +426,8 @@ function BoardViewer({
               </label>
               <small id="task-board-model-notice">
                 {zh
-                  ? '开启后，会将验收条件、相关后续记录和产物片段发给当前会话模型。24 小时最多 6 次，可能产生费用。单凭模型建议不会标记完成。'
-                  : 'Sends acceptance criteria, relevant later records and output excerpts to this conversation’s model up to 6 times per 24 hours. Charges may apply. Model advice alone cannot mark work complete.'}
+                  ? '开启后，会将验收条件、相关后续记录和产物片段发给当前会话模型。24 小时内最多自动复核 6 次，可能产生费用。单凭模型建议不会标记完成。'
+                  : 'Sends acceptance criteria, relevant later records and output excerpts to this conversation’s model for up to 6 automatic checks per 24 hours. Charges may apply. Model advice alone cannot mark work complete.'}
               </small>
               {board.modelReviewEnabled && board.shareProjectChecks !== undefined && (
                 <div className="task-board-sharing">
@@ -444,6 +451,26 @@ function BoardViewer({
                 </div>
               )}
               {modelState && <small role="status">{modelState}</small>}
+            </div>
+          )}
+          {canSupplement && onRecheck && (
+            <div className="task-board-supplement">
+              <button
+                type="button"
+                className="team-secondary"
+                disabled={!!disabled || !idle || !!submitting || !!checking}
+                aria-describedby="task-board-supplement-notice"
+                onClick={() =>
+                  void review(board.id, () => onRecheck(board.id, false, board.revision, true))
+                }
+              >
+                {zh ? '补充核验一次 · 可能计费' : 'Run one extra check · Charges may apply'}
+              </button>
+              <small id="task-board-supplement-notice">
+                {zh
+                  ? '仅在点击后额外调用当前会话模型，单独计费。每块任务板 24 小时内限 1 次，不占用自动复核额度。'
+                  : 'Only a click calls the current model for an extra, separately billed check. Each board allows one per 24 hours, separate from the automatic review quota.'}
+              </small>
             </div>
           )}
           {reviewError?.id === board.id && (

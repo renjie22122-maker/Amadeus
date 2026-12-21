@@ -1301,7 +1301,7 @@ export function App() {
                         detail={detail}
                         language={language}
                         disabled={!!running || !run || heldInputs.length > 0}
-                        onRecheck={async (runId, automatic, revision) => {
+                        onRecheck={async (runId, automatic, revision, supplement) => {
                           if (
                             selectedRef.current !== selected ||
                             detail.conversation.id !== selected
@@ -1309,7 +1309,12 @@ export function App() {
                             return;
                           const result = await api(
                             '/conversations/' + encodeURIComponent(selected) + '/recheck-board',
-                            { runId, automatic, revision },
+                            {
+                              runId,
+                              automatic,
+                              revision,
+                              ...(!automatic && supplement === true ? { supplement: true } : {}),
+                            },
                           );
                           if (result.changed && selectedRef.current === selected)
                             await load(selected, true);

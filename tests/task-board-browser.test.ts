@@ -7,7 +7,7 @@ import { uiStyles } from './ui-styles.js';
 
 async function openBoard(
   t: TestContext,
-  scenario: 'history' | 'multiple' | 'paged' | 'review' = 'history',
+  scenario: 'history' | 'multiple' | 'paged' | 'review' | 'supplement' = 'history',
 ) {
   const edge = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
   let browser;
@@ -53,13 +53,16 @@ async function openBoard(
           runs:[oldest,prior,{...recent,status:'running'}],
           previousTaskBoards:[board,archive].map(p=>({...p,canRecheck:true,modelReviewEnabled:false,tasks:[
             {...p.tasks[0],status:'done',gap:'artifact-check'}]}))};
+        if (${scenario === 'supplement'}) detail={...detail,previousTaskBoards:[{...board,canRecheck:true,
+          canSupplement:true,modelReviewEnabled:true,modelReviewState:'limited',
+          tasks:[{...task,status:'done',gap:'artifact-check'}]}]};
         window.reviews=[];
-        async function review(id, automatic,revision) {
-          window.reviews.push([id,automatic,revision]);
+        async function review(id, automatic,revision,supplement) {
+          window.reviews.push([...arguments]);
           const previous = detail.previousTaskBoards.find(p=>p.id===id);
           if(!previous) throw new Error('No such board');
-          const pending = automatic && id==='old';
-          const result = {...previous,tasks:previous.tasks.map(task=>({...task,
+          const pending = (automatic || previous.canSupplement && !supplement) && id==='old';
+          const result = {...previous,canSupplement:supplement ? false : previous.canSupplement,tasks:previous.tasks.map(task=>({...task,
             gap:pending?'artifact-check':undefined,
             autoReview:{state:pending?'candidate':'verified',checkedAt:1700000000000,
               laterRunId:'new',evidence:pending?[]:[411],references:[301],matched:id==='old'?0:1,total:1,
@@ -190,6 +193,7 @@ test('idle evidence checks stay read-only and preserve the selected plan after v
   const model = panel.getByRole('checkbox', { name: '自动用会话模型复核存疑项' });
   const sharing = panel.getByRole('checkbox', { name: '与同项目对话共享检查回执' });
   await expect(sharing).toHaveCount(0);
+  await expect(panel.locator('.task-board-supplement')).toHaveCount(0);
   await expect(model).not.toBeChecked();
   await expect(panel.locator('#task-board-model-notice')).toContainText('产物片段');
   await expect(panel.locator('#task-board-model-notice')).toContainText('验收条件');
@@ -257,6 +261,39 @@ test('idle evidence checks stay read-only and preserve the selected plan after v
   await expect(summary).toContainText('全部 1 项待复核');
   assert.equal((await reviews()).length, 4);
   assert.deepEqual((await reviews()).at(-1), ['old', true, 11]);
+  assert.deepEqual(await page.evaluate(() => (window as any).sent), []);
+});
+
+test('only a deliberate extra-check click sets the paid supplement flag, even on a double click', async (t) => {
+  const page = await openBoard(t, 'supplement');
+  if (!page) return;
+  const panel = page.locator('details.task-board');
+  const reviews = () => page.evaluate(() => (window as any).reviews);
+  await panel.locator(':scope > summary').click();
+  const extra = panel.getByRole('button', { name: '补充核验一次 · 可能计费' });
+  await expect(panel.locator('.task-board-evidence')).toHaveCount(1);
+  await expect(extra).toBeEnabled();
+  await expect(panel.locator('#task-board-supplement-notice')).toContainText('单独计费');
+  await expect(panel.locator('#task-board-supplement-notice')).toContainText('24 小时内限 1 次');
+  await page.evaluate(() => (window as any).mount());
+  assert.deepEqual(await reviews(), [['old', true, 11]]);
+  await panel.getByRole('button', { name: '只读复查' }).click();
+  await expect(extra).toBeEnabled();
+  assert.deepEqual(await reviews(), [
+    ['old', true, 11],
+    ['old', false, 11],
+  ]);
+  await extra.evaluate((el) => {
+    (el as HTMLButtonElement).click();
+    (el as HTMLButtonElement).click();
+  });
+  await expect(extra).toHaveCount(0);
+  await page.evaluate(() => (window as any).mount());
+  assert.deepEqual(await reviews(), [
+    ['old', true, 11],
+    ['old', false, 11],
+    ['old', false, 11, true],
+  ]);
   assert.deepEqual(await page.evaluate(() => (window as any).sent), []);
 });
 

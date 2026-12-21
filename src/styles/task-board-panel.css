@@ -85,8 +85,18 @@
   flex: 1 1 220px;
 }
 .task-board-review .danger,
+.task-board-supplement,
 .task-board-model {
   flex-basis: 100%;
+}
+.task-board-supplement {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.task-board-supplement small {
+  flex: 1 1 220px;
 }
 .task-board-model label {
   display: flex;

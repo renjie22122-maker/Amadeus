@@ -1,6 +1,7 @@
 import {
   acceptAssessment,
   assessmentRules,
+  scopedAssessment,
   prepareAssessment,
   type ReviewItem,
 } from './board-assessment.js';
@@ -174,11 +175,14 @@ export async function reviewUncertain(
   key: string,
   check: () => void,
   signal: AbortSignal,
+  supplement = false,
 ) {
   const { report, versions } = scan;
   const items: ReviewItem[] = [];
   for (const { taskId, review } of report.findings) {
     const task = board.tasks.find((t) => t.id === taskId)!;
+    if (supplement && (review.recheck?.state !== 'incomplete' || !review.recheck.receipts.length))
+      continue;
     if (
       !['candidate', 'changed', 'review-required'].includes(review.state) ||
       !versions.get(taskId)?.complete
@@ -207,7 +211,7 @@ export async function reviewUncertain(
     (i) => i.review.recheck?.state === 'incomplete' && i.review.recheck.receipts.length,
   );
   const packet = assess
-    ? await prepareAssessment(runtime.store, c.id, board, files, scan, items, signal)
+    ? await prepareAssessment(runtime.store, c.id, board, files, scan, items, signal, supplement)
     : undefined;
   if (!packet) {
     let room = 20000;
@@ -246,7 +250,7 @@ export async function reviewUncertain(
   const store = runtime.store;
   const now = Date.now();
   check();
-  const prompt = packet ? assessmentRules : items.length === 1 ? singleInstructions : instructions;
+  const prompt = packet ? scopedAssessment : items.length === 1 ? singleInstructions : instructions;
   const content =
     packet?.content ??
     JSON.stringify(items.length === 1 ? items[0].data : items.map((v) => v.data));
@@ -256,18 +260,29 @@ export async function reviewUncertain(
     c.id,
   );
   const attempts = (usage?.attempts ?? []).filter((entry) => now - entry.at < 86400000);
-  if (
+  if (supplement) {
+    if (
+      !packet ||
+      !packet.packets.some((p) => p.ready) ||
+      now - (store.maybe<{ at: number }>('board-supplement', board.id)?.at ?? 0) < 86400000
+    ) {
+      report.modelReviewState = 'limited';
+      return;
+    }
+    store.put('board-supplement', { id: board.id, conversationId: c.id, stamp, at: now });
+  } else if (
     attempts.length >= 6 ||
     attempts.some((entry) => entry.stamp === stamp && now - entry.at < 900000)
   ) {
     report.modelReviewState = 'limited';
     return;
   }
-  store.put('board-review-window', {
-    id: c.id,
-    conversationId: c.id,
-    attempts: [...attempts, { stamp, at: now }],
-  });
+  if (!supplement)
+    store.put('board-review-window', {
+      id: c.id,
+      conversationId: c.id,
+      attempts: [...attempts, { stamp, at: now }],
+    });
   report.modelKey = key;
   const p = runtime.config.profile(c.profileId);
   const result = await runtime.reviewBoard(
@@ -297,6 +312,7 @@ export async function reviewUncertain(
     profileId: p.id,
     usage: result.usage,
     itemCount: items.length,
+    supplement,
   };
   try {
     if (result.message.calls?.length) throw Error('Unexpected review actions');

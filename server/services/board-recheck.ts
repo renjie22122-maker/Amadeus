@@ -39,6 +39,7 @@ export type BoardFinding = {
     segmented: number;
     receipts: number[];
     checkedPaths: string[];
+    references?: string[][];
   };
   model?: { verdict: 'supported' | 'gap' | 'uncertain'; reason: string };
 };

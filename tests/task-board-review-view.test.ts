@@ -122,6 +122,23 @@ test('the panel separates later references, evidence and model advice in both la
   assert.doesNotMatch(panel('zh'), /task-board-sharing-notice/);
   board.modelReviewEnabled = undefined;
   assert.doesNotMatch(panel('zh'), /type="checkbox"/);
+  board.canRecheck = true;
+  board.modelReviewEnabled = true;
+  const manual = (language: string) =>
+    renderToStaticMarkup(
+      createElement(TaskBoardPanel, {
+        detail,
+        language,
+        onRecheck: async () => assert.fail('Rendering must not invoke the reviewer'),
+      }),
+    );
+  assert.doesNotMatch(manual('zh'), /补充核验一次/);
+  board.canSupplement = true;
+  assert.match(manual('zh'), /补充核验一次 · 可能计费/);
+  assert.match(manual('zh'), /不占用自动复核额度/);
+  assert.match(manual('en'), /separately billed check/);
+  board.canSupplement = false;
+  assert.doesNotMatch(manual('zh'), /补充核验一次/);
 });
 
 test('a new version counts only after the host rechecks it and all acceptance gates clear', () => {

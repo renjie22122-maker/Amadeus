@@ -26,6 +26,7 @@ const request = z
     runId: z.string().min(1).max(128),
     revision: z.number().int().nonnegative(),
     automatic: z.boolean().default(false),
+    supplement: z.boolean().optional(),
   })
   .strict();
 const setting = request
@@ -37,6 +38,18 @@ const setting = request
   })
   .strict();
 const locks = new WeakMap<Store, Set<string>>();
+function maySupplement(store: Store, report: BoardReport | undefined, key: string | undefined) {
+  return !!(
+    key &&
+    report &&
+    report.modelKey === key &&
+    report.modelRecipe === reviewRecipe &&
+    report.findings.some(
+      (f) => f.review.recheck?.state === 'incomplete' && f.review.recheck.receipts.length,
+    ) &&
+    Date.now() - (store.maybe<{ at: number }>('board-supplement', report.id)?.at ?? 0) >= 86400000
+  );
+}
 
 interface ReviewPreference {
   id: string;
@@ -155,6 +168,14 @@ export async function recheckBoard(
   const peers = reviewPeers(runtime, c);
   const peersAtStart = receiptScope(store, peers);
   const previous = currentReport(store, c, board, peers);
+  const supplement = 'supplement' in parsed && parsed.supplement === true;
+  if (supplement)
+    assert(
+      !parsed.automatic && maySupplement(store, previous, model),
+      'SUPPLEMENT_UNAVAILABLE',
+      '仅支持对仍有执行证据缺口的计划手动补核，每个计划 24 小时一次。',
+      409,
+    );
   if (
     'automatic' in parsed &&
     parsed.automatic &&
@@ -185,10 +206,13 @@ export async function recheckBoard(
     const scan = await scanBoard(store, c, source, board, files, signal, peers);
     const report = scan.report;
     validate();
+    if (supplement) assert(previous?.digest === report.digest, 'BOARD_CHANGED', invalid, 409);
     if (model) {
       report.modelRecipe = reviewRecipe;
       const cached = previous ?? store.maybe<BoardReport>('board-recheck', board.id);
+      if (supplement) reuseAssessment(report, previous!);
       if (
+        !supplement &&
         cached?.modelKey === model &&
         cached.conversationId === chat &&
         cached.modelRecipe === reviewRecipe &&
@@ -209,6 +233,7 @@ export async function recheckBoard(
             model,
             validate,
             AbortSignal.any([signal, AbortSignal.timeout(55000)]),
+            supplement,
           );
         } catch {
           validate();
@@ -237,6 +262,7 @@ export function reviewedTasks(runtime: Runtime, c: Conversation, run: Run, board
     return {
       tasks: [],
       canRecheck: false,
+      canSupplement: false,
       shareProjectChecks: undefined,
       modelReviewEnabled: undefined,
       modelReviewState: undefined,
@@ -273,6 +299,7 @@ export function reviewedTasks(runtime: Runtime, c: Conversation, run: Run, board
   return {
     tasks,
     canRecheck: !!available,
+    canSupplement: available && maySupplement(store, report, modelKey),
     shareProjectChecks: available && modelKey ? sharing(store, c.id) : undefined,
     modelReviewEnabled: available && reviewKey(runtime, c) ? !!modelKey : undefined,
     modelReviewState: displayModel ? report?.modelReviewState : undefined,
