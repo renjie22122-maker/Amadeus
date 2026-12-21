@@ -11,6 +11,9 @@ import { chatPlainText } from '../server/services/chat-format.js';
 test('old dispatch notes and private control markers stay out of recipient text', () => {
   for (const text of [
     '回复已排好，等发送结果',
+    '关于《示例》“章节名称”的回复已经排好，等发送结果',
+    '已把说明排好，共 7 条，等发送结果',
+    '两句话已经排好，等发送结果',
     '回复已经排好了，就等发送结果了。',
     '**回复已排好**，正在等待平台发送回执！',
     '回复已加入发送队列。',
@@ -27,6 +30,7 @@ test('old dispatch notes and private control markers stay out of recipient text'
     '回复已排好，等发送结果？',
     '我要怎么删除排队的消息？',
     '等待发送结果时需要检查网络连接。',
+    '关于这个话题的回复已经排好，等发送结果时出了什么问题？',
     '还在等快递。',
     'Waiting for delivery.',
     'Reply queued? Is that a bug?',
