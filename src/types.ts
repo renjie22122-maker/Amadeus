@@ -43,6 +43,7 @@ export interface TaskBoardView {
   canContinue?: boolean;
   canRecheck?: boolean;
   modelReviewEnabled?: boolean;
+  shareProjectChecks?: boolean;
   modelReviewState?: 'pending' | 'complete' | 'failed' | 'limited';
   continuation?: { sourceRunId: string; reportedDone?: number };
   tasks: {
@@ -75,6 +76,15 @@ export interface TaskBoardView {
       total?: number;
       reason?: string;
       model?: { verdict: 'supported' | 'gap' | 'uncertain'; reason: string };
+      recheck?: {
+        state: 'passed' | 'incomplete' | 'blocked';
+        reason: string;
+        files: number;
+        bytes: number;
+        receipts: number[];
+        segmented: number;
+        checkedPaths?: string[];
+      };
     };
   }[];
 }

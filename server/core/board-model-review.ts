@@ -1,15 +1,15 @@
-import { createHash } from 'node:crypto';
+import {
+  acceptAssessment,
+  assessmentRules,
+  prepareAssessment,
+  type ReviewItem,
+} from './board-assessment.js';
+import { inspectSource, safe } from './board-sources.js';
 import { z } from 'zod';
 import type { Conversation, Profile } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
 import type { Runtime } from './runtime.js';
-import {
-  boardScope,
-  digest,
-  type BoardScan,
-  type BoardFinding,
-  type ReviewFiles,
-} from '../services/board-recheck.js';
+import { boardScope, digest, type BoardScan, type ReviewFiles } from '../services/board-recheck.js';
 import type { Board } from '../services/task-board.js';
 import { taskGap } from '../services/delivery-evidence.js';
 
@@ -58,7 +58,7 @@ const instructions = [
   'Use the task language. Never quote secrets or files verbatim. Use at most 180 characters per reason. No commentary outside JSON.',
   'Return an object with one result per supplied zero-based index. Example for one uncertain task: {"items":[{"index":0,"verdict":"uncertain","reason":"The output contains the table. Verify the unmatched rows."}]}',
 ].join(' ');
-export const reviewRecipe = digest(instructions);
+export const reviewRecipe = digest([instructions, assessmentRules]);
 const singleInstructions = [
   ...reviewRules,
   'There is just one task. Reply on one line starting with exactly supported, gap, or uncertain, then a space and a short reason in the task language. Never quote secrets or file contents verbatim. Use at most 180 characters. No JSON, numbering, or Markdown.',
@@ -153,16 +153,6 @@ function excerpt(text: string, hints: string, limit: number) {
     .map((pos) => safe(text.slice(pos, pos + width), width))
     .join('\n[…]\n');
 }
-function safe(value: string, limit: number) {
-  const text = value.slice(0, limit);
-  if (
-    /[\x00-\x08]|(?:pass(?:word|wd)|secret|token|api[-_ ]?key|authorization|cookie)\s*["']?\s*[:=]|-----BEGIN |(?:Bearer\s+|sk-|gh[pousr]_|github_pat_)[\w.-]{10,}|:\/\/[^/\s]+:[^/\s]+@/i.test(
-      text,
-    )
-  )
-    return '[omitted]';
-  return text.replace(/[A-Za-z0-9_+/=-]{48,}/g, '[redacted]');
-}
 function citedText(store: Store, c: Conversation, ids: number[], hints: string) {
   if (!ids.length) return [];
   return store.db
@@ -173,8 +163,8 @@ function citedText(store: Store, c: Conversation, ids: number[], hints: string) 
     .map((row) => ({ id: row.id, excerpt: excerpt(String(row.excerpt), hints, 400) }));
 }
 
-// A model can recommend reuse, never clear a task gap. Only a bounded sample
-// from an explicitly enabled local project is sent, without tools or history replay.
+// Only structured assessments grounded in fresh receipts may update the
+// projection. A regular model reply is still advisory and never runs tools.
 export async function reviewUncertain(
   runtime: Runtime,
   c: Conversation,
@@ -186,66 +176,80 @@ export async function reviewUncertain(
   signal: AbortSignal,
 ) {
   const { report, versions } = scan;
-  const items: Array<{ review: BoardFinding; data: Record<string, unknown> }> = [];
-  const samples = new Map<string, string>();
-  let room = 20000;
+  const items: ReviewItem[] = [];
   for (const { taskId, review } of report.findings) {
-    if (!['candidate', 'changed', 'review-required', 'oversize'].includes(review.state)) continue;
     const task = board.tasks.find((t) => t.id === taskId)!;
-    const version = versions.get(taskId);
-    if (!version || (!version.complete && review.state !== 'oversize')) continue;
+    if (
+      !['candidate', 'changed', 'review-required'].includes(review.state) ||
+      !versions.get(taskId)?.complete
+    )
+      continue;
     if (!taskGap(runtime.store, board.id, task) && review.state !== 'changed') continue;
-    const paths = [];
-    for (const path of task.artifacts?.slice(0, 7) ?? []) {
-      const hash = version.files[path];
-      if (
-        !hash ||
-        !/\.(?:txt|md|json|csv|tsv|toml|ya?ml|py|lean|[cm]?[jt]sx?|rs|go|java|html|css|cs|c|cpp|h|sql)$/i.test(
-          path,
-        )
-      )
-        continue;
-      if (!samples.has(hash)) {
-        signal.throwIfAborted();
-        const bytes = await files.readBytes(path, 4_000_000);
-        if (createHash('sha256').update(bytes).digest('hex') !== hash)
-          throw Error('Changed artifact');
-        const text = bytes.toString('utf8');
-        const hints = board.tasks
-          .filter((t) => t.artifacts?.includes(path))
-          .map((t) => [t.title, t.acceptance, t.note].join(' '))
-          .join(' ');
-        samples.set(hash, excerpt(text, hints.slice(0, 6000), 800));
-        paths.push({ name: safe(path, 160), sample: samples.size - 1, excerpt: samples.get(hash) });
-      } else paths.push({ name: safe(path, 160), sample: [...samples.keys()].indexOf(hash) });
-    }
-    if (!paths.length) continue;
-    const data = {
-      index: items.length,
-      title: safe(task.title, 180),
-      acceptance: safe(task.acceptance, 550),
-      state: review.state,
-      declaredOutputs: review.total,
-      previousClaim: safe(task.note || '', 280),
-      paths,
-      later: citedText(
-        runtime.store,
-        c,
-        review.references,
-        [task.id, ...(task.artifacts ?? []), task.title].join(' '),
-      ),
-    };
-    room -= JSON.stringify(data).length;
-    if (room < 0) break;
-    items.push({ review, data });
+    items.push({
+      task,
+      review,
+      data: {
+        index: items.length,
+        title: safe(task.title, 240),
+        state: review.state,
+        previousClaim: safe(task.note || '', 260),
+        later: citedText(
+          runtime.store,
+          c,
+          review.references,
+          [task.id, ...(task.artifacts ?? []), task.title].join(' '),
+        ),
+      },
+    });
     if (items.length === 8) break;
+  }
+  const assess = items.some(
+    (i) => i.review.recheck?.state === 'incomplete' && i.review.recheck.receipts.length,
+  );
+  const packet = assess
+    ? await prepareAssessment(runtime.store, c.id, board, files, scan, items, signal)
+    : undefined;
+  if (!packet) {
+    let room = 20000;
+    for (const item of [...items]) {
+      const { task, data } = item;
+      const paths = [];
+      for (const path of task.artifacts?.slice(0, 7) ?? []) {
+        const hash = versions.get(task.id)!.files[path];
+        if (!hash || room <= 0) continue;
+        const source = await inspectSource(
+          runtime.store,
+          c.id,
+          files,
+          path,
+          hash,
+          undefined,
+          [task],
+          paths.length + 1,
+          2,
+          signal,
+        );
+        if (!source?.segments.length) continue;
+        room -= JSON.stringify(source).length;
+        if (room >= 0) paths.push(source);
+      }
+      if (!paths.length) items.splice(items.indexOf(item), 1);
+      else
+        Object.assign(data, {
+          index: items.indexOf(item),
+          paths,
+          acceptance: safe(task.acceptance, 550),
+        });
+    }
   }
   if (!items.length) return;
   const store = runtime.store;
   const now = Date.now();
   check();
-  const prompt = items.length === 1 ? singleInstructions : instructions;
-  const content = JSON.stringify(items.length === 1 ? items[0].data : items.map((v) => v.data));
+  const prompt = packet ? assessmentRules : items.length === 1 ? singleInstructions : instructions;
+  const content =
+    packet?.content ??
+    JSON.stringify(items.length === 1 ? items[0].data : items.map((v) => v.data));
   const stamp = digest([key, board.id, prompt, content]);
   const usage = store.maybe<{ attempts: { stamp: string; at: number }[] }>(
     'board-review-window',
@@ -271,7 +275,7 @@ export async function reviewUncertain(
     {
       profile: {
         ...p,
-        maxOutputTokens: Math.min(1800, p.maxOutputTokens || 1800),
+        maxOutputTokens: Math.min(packet ? 3600 : 1800, p.maxOutputTokens || 1800),
         reasoning: p.efforts.includes('none') ? 'none' : p.reasoning,
       },
       tools: [],
@@ -296,8 +300,10 @@ export async function reviewUncertain(
   };
   try {
     if (result.message.calls?.length) throw Error('Unexpected review actions');
-    for (const { index, verdict, reason } of parseReview(result.message.content, items.length))
-      items[index].review.model = { verdict, reason: safe(reason, 360) };
+    if (packet) acceptAssessment(result.message.content, items, packet.packets);
+    else
+      for (const { index, verdict, reason } of parseReview(result.message.content, items.length))
+        items[index].review.model = { verdict, reason: safe(reason, 360) };
   } catch (error) {
     // Record the failure class only. Provider text and schema errors can contain project data.
     store.put('board-model-usage', {

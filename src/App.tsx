@@ -1315,7 +1315,12 @@ export function App() {
                             await load(selected, true);
                           return result;
                         }}
-                        onModelReviewChange={async (runId, enabled, revision) => {
+                        onModelReviewChange={async (
+                          runId,
+                          enabled,
+                          revision,
+                          shareProjectChecks,
+                        ) => {
                           if (
                             selectedRef.current !== selected ||
                             detail.conversation.id !== selected
@@ -1325,7 +1330,12 @@ export function App() {
                             '/conversations/' +
                               encodeURIComponent(selected) +
                               '/board-review-preference',
-                            { runId, enabled, revision },
+                            {
+                              runId,
+                              enabled,
+                              revision,
+                              ...(shareProjectChecks !== undefined ? { shareProjectChecks } : {}),
+                            },
                           );
                           if (selectedRef.current === selected) await load(selected, true);
                           return result;

@@ -11,8 +11,10 @@ import type { Board, BoardTask } from './task-board.js';
 import { acceptanceStatus } from './task-acceptance.js';
 import { TaskChallenges } from './task-challenges.js';
 import { outstanding } from './deferred-work.js';
-import { verificationPaths } from './verification-inputs.js';
-import { sameStamp, stamp, type ArtifactStamp } from './verification.js';
+import { dependencyStamp, verificationPaths } from './verification-inputs.js';
+import { scanVerificationFile, verificationFileLimit } from './verification-stream.js';
+import { collectBoardReceipts, receiptPaths, type BoardReceipt } from './board-receipts.js';
+import { sameStamp, type ArtifactStamp } from './verification.js';
 
 export type BoardFinding = {
   state:
@@ -29,6 +31,15 @@ export type BoardFinding = {
   references: number[];
   matched: number;
   total: number;
+  recheck?: {
+    state: 'passed' | 'blocked' | 'incomplete';
+    reason: string;
+    files: number;
+    bytes: number;
+    segmented: number;
+    receipts: number[];
+    checkedPaths: string[];
+  };
   model?: { verdict: 'supported' | 'gap' | 'uncertain'; reason: string };
 };
 export interface BoardReport {
@@ -43,6 +54,7 @@ export interface BoardReport {
   modelReviewState?: 'complete' | 'failed' | 'limited';
   modelKey?: string;
   modelRecipe?: string;
+  peerDigest?: string;
 }
 export const digest = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -98,13 +110,17 @@ export function eligibleBoard(store: Store, c: Conversation, run: Run) {
       .some((r) => !terminal(r.status) || store.unknownEffects(r.conversationId).length)
   );
 }
-export function currentReport(store: Store, c: Conversation, board: Board) {
+export function receiptScope(store: Store, peers: string[]) {
+  return peers.length ? digest(peers.map((id) => [id, latestId(store, id)])) : undefined;
+}
+export function currentReport(store: Store, c: Conversation, board: Board, peers: string[] = []) {
   const report = store.maybe<BoardReport>('board-recheck', board.id);
   if (
     report &&
     report.conversationId === c.id &&
     report.revision === board.revision &&
     report.workspace === boardScope(store, c)?.key &&
+    report.peerDigest === receiptScope(store, peers) &&
     report.latest === latestId(store, c.id) &&
     !store.maybe('board-successor', board.id)
   )
@@ -161,7 +177,13 @@ export function strongRequirements(store: Store, board: Board, t: BoardTask) {
     acceptanceStatus(store, board.id, t).semanticAssessment !== 'not-recorded'
   );
 }
-export type BoardScan = { report: BoardReport; versions: Map<string, ArtifactStamp> };
+export type BoardScan = {
+  report: BoardReport;
+  versions: Map<string, ArtifactStamp>;
+  originals: Map<string, ArtifactStamp>;
+  receipts: Map<string, BoardReceipt[]>;
+  scripts: Map<string, string>;
+};
 
 // Every passing item has a real, successful receipt covering this contract and
 // a fresh, complete host observation. Neither chat text nor a matching filename
@@ -173,6 +195,7 @@ export async function scanBoard(
   board: Board,
   files: ReviewFiles,
   signal: AbortSignal,
+  peers: string[] = [],
 ): Promise<BoardScan> {
   const scope = boardScope(store, c);
   assert(
@@ -190,6 +213,7 @@ export async function scanBoard(
       .map((v) => v.taskId),
   );
   const versions = new Map<string, ArtifactStamp>();
+  const originals = new Map<string, ArtifactStamp>();
   const findings: BoardReport['findings'] = [];
   const registered = store.maybe<{ key: string }>('board-workspace', board.id)?.key;
   const limit = Date.now() + 15000;
@@ -224,8 +248,9 @@ export async function scanBoard(
       Date.now() > limit
     )
       continue;
-    const current = await stamp(files, verificationPaths(task));
+    const current = await dependencyStamp(files, verificationPaths(task), signal);
     versions.set(task.id, current);
+    if (info.original) originals.set(task.id, info.original.stamp);
     const proof = [info.later, info.original].find((p) => p && exact(p.stamp, current));
     if (info.original) review.evidence.push(...info.original.eventIds);
     if (info.later) review.evidence.push(...info.later.eventIds);
@@ -238,7 +263,7 @@ export async function scanBoard(
       for (const path of task.artifacts)
         try {
           const resolved = await files.resolve(path);
-          if (!current.files[path] && (await lstat(resolved)).size > 4_000_000)
+          if (!current.files[path] && (await lstat(resolved)).size > verificationFileLimit)
             review.state = 'oversize';
         } catch (err: any) {
           if (err?.code === 'ENOENT') {
@@ -248,16 +273,20 @@ export async function scanBoard(
         }
       continue;
     }
-    if (task.verification?.status === 'checked' && !exact(task.verification.stamp, current)) {
-      review.state = 'changed';
-      continue;
-    }
     if (
       strongRequirements(store, board, task) ||
       challenges.has(task.id) ||
-      task.status === 'blocked'
+      task.status === 'blocked' ||
+      task.externalInputs?.length ||
+      /独立(?:复核|审查|审核|评审)(?:者|人员|员|必须|不得|签)|冷启动检查|人工(?:验收|签字|确认|审核)|independent (?:reviewer|sign.off)|human (?:approval|acceptance|sign.off)/i.test(
+        task.acceptance,
+      )
     ) {
       review.state = 'review-required';
+      continue;
+    }
+    if (task.verification?.status === 'checked' && !exact(task.verification.stamp, current)) {
+      review.state = 'changed';
       continue;
     }
     if (!proof) {
@@ -269,8 +298,68 @@ export async function scanBoard(
       continue;
     }
     // Recheck after reading the entire set to detect in-flight edits.
-    const confirmed = await stamp(files, verificationPaths(task));
+    const confirmed = await dependencyStamp(files, verificationPaths(task), signal);
     review.state = exact(confirmed, current) ? 'verified' : 'changed';
+  }
+  const candidates = findings.filter(({ review }) =>
+    ['changed', 'candidate', 'review-required'].includes(review.state),
+  );
+  const times = new Map<string, number>();
+  const sizes = new Map<string, number>();
+  const scripts = new Map<string, string>();
+  for (const { taskId } of candidates) {
+    const version = versions.get(taskId)!;
+    for (const p of Object.keys(version.files)) {
+      if (times.has(p)) continue;
+      signal.throwIfAborted();
+      try {
+        const stat = await lstat(await files.resolve(p));
+        times.set(p, stat.mtimeMs);
+        sizes.set(p, stat.size);
+      } catch {
+        signal.throwIfAborted();
+        version.complete = false;
+      }
+    }
+  }
+  // The actual check program is also an input. Never execute it or accept
+  // names from a model response. Excluded or missing programs cannot qualify.
+  if (candidates.length) {
+    for (const name of receiptPaths(store, source, board, peers).slice(0, 16)) {
+      try {
+        const stat = await lstat(await files.resolve(name));
+        const scan = await scanVerificationFile(files, name, { signal, maxBytes: 2_000_000 });
+        times.set(name, stat.mtimeMs);
+        scripts.set(name, scan.hash);
+      } catch {
+        signal.throwIfAborted();
+      }
+    }
+  }
+  const receipts = candidates.length
+    ? collectBoardReceipts(store, source, board, versions, peers, times)
+    : new Map<string, BoardReceipt[]>();
+  for (const { taskId, review } of candidates) {
+    const task = board.tasks.find((t) => t.id === taskId)!;
+    const checkedPaths = (task.artifacts ?? []).filter((p) => sizes.has(p));
+    const events = receipts.get(taskId) ?? [];
+    const blocked = review.state === 'review-required';
+    const usable = events.filter(
+      (r) => r.status === 'passed' && ['current', 'corroborated'].includes(r.binding),
+    );
+    review.recheck = {
+      state: blocked ? 'blocked' : 'incomplete',
+      files: checkedPaths.length,
+      checkedPaths,
+      bytes: checkedPaths.reduce((n, p) => n + sizes.get(p)!, 0),
+      segmented: checkedPaths.filter((p) => sizes.get(p)! > 256 * 1024).length,
+      receipts: usable.map((r) => r.eventId).slice(0, 6),
+      reason: blocked
+        ? '仍有独立复核、专门验收或未解除的阻塞条件。'
+        : usable.length
+          ? '已核对文件版本和执行记录，尚缺逐项验收依据。'
+          : '未找到能覆盖当前版本的成功检查记录。',
+    };
   }
   signal.throwIfAborted();
   const checkedAt = Date.now();
@@ -282,14 +371,22 @@ export async function scanBoard(
       latest,
       revision: board.revision,
       workspace: scope.key,
+      peerDigest: receiptScope(store, peers),
       checkedAt,
       findings,
       digest: digest([
         board.revision,
+        scope.key,
+        peers,
+        [...scripts],
+        [...receipts],
         [...versions],
         findings.map(({ taskId, review: { checkedAt, ...f } }) => [taskId, f]),
       ]),
     },
     versions,
+    originals,
+    receipts,
+    scripts,
   };
 }

@@ -113,6 +113,88 @@ test('the panel separates later references, evidence and model advice in both la
   );
   assert.match(progress, /待复核 1/);
   assert.match(progress, /已完成 0/);
+  board.modelReviewEnabled = true;
+  assert.doesNotMatch(panel('zh'), /task-board-sharing-notice/);
+  board.shareProjectChecks = false;
+  assert.match(panel('zh'), /同一项目、使用相同模型且双方都开启共享/);
+  assert.match(panel('en'), /Only redacted check receipts are shared/);
+  board.modelReviewEnabled = false;
+  assert.doesNotMatch(panel('zh'), /task-board-sharing-notice/);
   board.modelReviewEnabled = undefined;
   assert.doesNotMatch(panel('zh'), /type="checkbox"/);
+});
+
+test('a new version counts only after the host rechecks it and all acceptance gates clear', () => {
+  const verified: NonNullable<Task['autoReview']> = {
+    state: 'verified',
+    checkedAt: 123,
+    matched: 0,
+    total: 2,
+    model: { verdict: 'supported', reason: 'Potentially reusable' },
+    recheck: {
+      state: 'passed',
+      reason: 'The current inputs match the later receipt.',
+      files: 2,
+      bytes: 7_999_857,
+      segmented: 1,
+      receipts: [912],
+      checkedPaths: ['@0/input.txt', '@0/<script>.html'],
+    },
+  };
+  const board: TaskBoardView = {
+    id: 'turn',
+    revision: 2,
+    tasks: [{ ...task, autoReview: verified }],
+  };
+  const detail = {
+    taskBoard: board,
+    conversation: { id: 'chat' },
+    events: [],
+    inputs: [],
+    unknownEffects: [],
+    runs: [{ id: 'turn', conversationId: 'chat', status: 'interrupted' }],
+  } as unknown as ConversationDetail;
+  const panel = (language: string) =>
+    renderToStaticMarkup(createElement(TaskBoardPanel, { detail, language }));
+  const zh = panel('zh'),
+    en = panel('en');
+  assert.match(zh, /新版核验通过/);
+  assert.match(zh, /自动计入完成进度/);
+  assert.match(zh, /其中自动核验 1/);
+  assert.match(zh, /核验回执 · 912/);
+  assert.match(zh, /分段读取 1 个/);
+  assert.match(zh, /&lt;script&gt;\.html/);
+  assert.match(en, /Current version verified/);
+  assert.match(en, /Read in chunks · 1/);
+  assert.match(en, /Verification receipts · 912/);
+  assert.doesNotMatch(zh, /匹配 0\/2|<script>/);
+  assert.doesNotMatch(en, /Matched 0\/2/);
+  for (const gap of [
+    'dependency',
+    'independent-required',
+    'semantic-required',
+    'semantic-rejected',
+  ]) {
+    board.tasks[0] = { ...task, gap, autoReview: verified };
+    const waiting = panel('zh');
+    assert.doesNotMatch(waiting, /新版核验通过|自动计入完成进度|其中自动核验/);
+    assert.match(waiting, /尚未计入完成进度/);
+    assert.match(waiting, /全部 1 项待复核/);
+    assert.match(waiting, new RegExp(verification(board.tasks[0], true)));
+    assert.equal(automaticallyVerified(board.tasks[0]), false);
+  }
+  for (const state of ['blocked', 'incomplete'] as const) {
+    const autoReview = {
+      ...verified,
+      recheck: { ...verified.recheck!, state, reason: 'Missing check <report>' },
+    };
+    board.tasks[0] = { ...task, autoReview };
+    assert.equal(complete(board.tasks[0]), false);
+    assert.match(panel('zh'), /Missing check &lt;report&gt;/);
+    assert.match(panel('zh'), state === 'blocked' ? /核验受阻/ : /证据不足/);
+    assert.doesNotMatch(panel('zh'), /自动计入完成进度|新版核验通过/);
+  }
+  const large = { ...task, autoReview: { state: 'oversize' as const, checkedAt: 123 } };
+  assert.match(reviewLabel(large, true), /读取上限/);
+  assert.doesNotMatch(reviewLabel(large, false), /4 MB/);
 });

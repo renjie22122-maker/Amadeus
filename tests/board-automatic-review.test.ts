@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { observePlan, recheckBoard, reviewedTasks } from '../server/core/board-review.js';
+import {
+  observePlan,
+  recheckBoard,
+  reviewedTasks,
+  reviewPeers,
+} from '../server/core/board-review.js';
 import { inheritBoard } from '../server/core/board-continuation.js';
 import type { Runtime } from '../server/core/runtime.js';
 import type { ModelRequest } from '../server/providers/protocol.js';
@@ -251,11 +256,13 @@ test('continuous mode can bind a genuine successful observation without a tool r
   assert.deepEqual(again.evidence, [f.original().tasks[0].verification!.eventId]);
 });
 
-test('a large file stays unverified and only the small readable output reaches the reviewer', async (t) => {
+test('a large file is fully scanned but a sample alone cannot close a gap', async (t) => {
   const f = await fixture(t, { artifacts: ['@0/report.txt', '@0/large.txt'] });
   await writeFile(join(f.output, '..', 'large.txt'), 'PRIVATE_LARGE'.repeat(320000));
   const [row] = (await f.review(true)).tasks;
-  assert.equal(row.autoReview?.state, 'oversize');
+  assert.equal(row.autoReview?.state, 'candidate');
+  assert.equal(row.autoReview?.recheck?.segmented, 1);
+  assert.equal(row.autoReview?.recheck?.files, 2);
   assert.ok(row.gap);
   assert.equal(f.requests.length, 1);
   assert.doesNotMatch(JSON.stringify(f.requests[0].messages), /PRIVATE_LARGE/);
@@ -284,6 +291,121 @@ test('independent or semantic requirements survive a matching source check', asy
   }
 });
 
+async function laterReview(t: TestContext, peer = false) {
+  const f = await fixture(t, { acceptance: 'Report contains total；python check.py --check' });
+  await f.complete(f.source, 'run_command');
+  await writeFile(f.output, 'total 6\n' + 'rows\n'.repeat(920000) + 'completed final section');
+  const root = join(f.output, '..');
+  const script = join(root, 'check.py');
+  await writeFile(script, 'assert "total" in open("report.txt").read()');
+  for (const path of [script, f.output, f.input]) await utimes(path, 123, 123);
+  const c = peer ? { ...f.chat, id: 'linked' } : f.chat;
+  if (peer) f.store.put('conversation', c);
+  const run = {
+    ...f.source,
+    id: 'later',
+    createdAt: 2,
+    conversationId: c.id,
+    status: 'completed' as const,
+  };
+  f.store.put('run', run);
+  f.store.event(c.id, run.id, 'user.message', { text: 'report.txt PRIVATE_PEER_TEXT' });
+  f.store.event(c.id, run.id, 'tool.started', {
+    name: 'run_command',
+    callId: 'check',
+    arguments: { folder: 0, command: 'python check.py --check' },
+  });
+  const receipt = f.store.event(c.id, run.id, 'tool.completed', {
+    name: 'run_command',
+    callId: 'check',
+    outcome: { status: 'succeeded', code: 'OK', executionStarted: true },
+    output: JSON.stringify({
+      code: 0,
+      execution: { cwd: root, backend: 'approval-host' },
+      stdout: 'report.txt | 6 rows\nPRIVATE_RAW_OUTPUT',
+      stderr: 'Ran 3 tests in 2s\nOK',
+    }),
+  });
+  const model = f.runtime.reviewBoard;
+  const decision = {
+    index: 0,
+    verdict: 'pass',
+    reason: 'Total and checks agree',
+    events: [receipt.id],
+    coverage: [[1], [2]],
+  };
+  f.runtime.reviewBoard = async (...args) => {
+    const result = await model(...args);
+    result.message.content = JSON.stringify({ items: [decision] });
+    return result;
+  };
+  return { ...f, run, receipt, decision, script, c };
+}
+
+test('a checked replacement is reflected immediately, reused on resume and invalidated after edits', async (t) => {
+  const f = await laterReview(t);
+  const old = f.original();
+  const view = await f.review(true);
+  const row = view.tasks[0];
+  assert.equal(row.autoReview?.recheck?.state, 'passed', JSON.stringify(row.autoReview));
+  assert.equal(row.autoReview?.recheck?.segmented, 1);
+  assert.equal(row.gap, undefined);
+  assert.deepEqual(row.autoReview?.recheck?.receipts, [f.receipt.id]);
+  assert.equal((await f.review()).tasks[0].gap, undefined);
+  assert.equal(f.requests.length, 1);
+  f.unchanged(old);
+  const run = { ...f.source, id: 'next', createdAt: 3, status: 'running' as const };
+  f.store.put('run', run);
+  inheritBoard(f.store, f.chat, run, f.run, '继续', {
+    boardSource: { runId: f.source.id, latestRunId: f.run.id, revision: old.revision },
+  });
+  await observePlan(f.runtime, run, new AbortController().signal, true);
+  const board = new TaskBoard(f.store).get(run);
+  assert.equal(board.tasks[0].verification?.status, 'checked');
+  assert.equal(board.tasks[0].verification?.independent, false);
+  assert.equal(f.store.eventsForRun(run.id, ['tool.started', 'tool.completed']).length, 0);
+  await writeFile(f.output, 'changed again');
+  assert.equal(
+    (await new Verification(f.store).refresh(run, new FileScope([join(f.output, '..')]))).tasks[0]
+      .verification?.status,
+    'stale',
+  );
+});
+test('a model cannot silently skip a criterion, cite a foreign event or approve a changed script', async (t) => {
+  for (const mode of ['criterion', 'citation', 'script']) {
+    const f = await laterReview(t);
+    if (mode === 'criterion') f.decision.coverage = [[1]];
+    if (mode === 'citation') f.decision.events = [999];
+    if (mode === 'script') await writeFile(f.script, 'print("new")');
+    const v = await f.review(true);
+    assert.ok(v.tasks[0].gap, mode + ' ' + JSON.stringify(v.tasks[0].autoReview));
+    assert.notEqual(v.tasks[0].autoReview?.recheck?.state, 'passed');
+  }
+});
+test('receipt sharing is bilateral, scoped, redacted and revocable', async (t) => {
+  const f = await laterReview(t, true);
+  const config = {
+    runId: f.source.id,
+    revision: f.original().revision,
+    enabled: true,
+    shareProjectChecks: true,
+    settingsOnly: true,
+  };
+  await recheckBoard(f.runtime, f.chat.id, config, true);
+  assert.deepEqual(reviewPeers(f.runtime, f.chat), []);
+  const own = f.store.get<{ id: string; key: string }>('board-review-preference', f.chat.id);
+  f.store.put('board-review-preference', { ...own, id: f.c.id, conversationId: f.c.id });
+  assert.deepEqual(reviewPeers(f.runtime, f.chat), [f.c.id]);
+  const v = await f.review();
+  assert.equal(v.tasks[0].autoReview?.recheck?.state, 'passed');
+  assert.doesNotMatch(
+    JSON.stringify(f.requests[0].messages),
+    /PRIVATE_PEER_TEXT|PRIVATE_RAW_OUTPUT/,
+  );
+  f.store.remove('board-review-preference', f.c.id);
+  assert.ok(reviewedTasks(f.runtime, f.chat, f.source, f.original()).tasks[0].gap);
+  assert.deepEqual(reviewPeers(f.runtime, f.chat), []);
+});
 test('review parsing tolerates single-item envelopes but refuses ambiguous mappings or actions', () => {
   const one = { verdict: 'uncertain', reason: 'Needs validation' };
   assert.equal(parseReview(JSON.stringify(one), 1)[0].index, 0);

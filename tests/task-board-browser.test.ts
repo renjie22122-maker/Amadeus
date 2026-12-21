@@ -62,17 +62,21 @@ async function openBoard(
           const result = {...previous,tasks:previous.tasks.map(task=>({...task,
             gap:pending?'artifact-check':undefined,
             autoReview:{state:pending?'candidate':'verified',checkedAt:1700000000000,
-              laterRunId:'new',evidence:pending?[]:[411],references:[301],matched:pending?0:1,total:1}
+              laterRunId:'new',evidence:pending?[]:[411],references:[301],matched:id==='old'?0:1,total:1,
+              recheck:id==='old' && !pending ? {state:'passed',reason:'Current report passed',
+                files:2,bytes:8100000,segmented:1,receipts:[489,501],
+                checkedPaths:['@0/long/'+ 'folder'.repeat(42) + '/report.html','@0/input.txt']} : undefined}
           }))};
           detail={...detail,previousTaskBoards:detail.previousTaskBoards.map(p=>p.id===id?result:p)};
           mount();
           return {board:result};
         }
         window.settings=[];
-        async function changeModel(id,enabled,revision) {
-          window.settings.push([id,enabled,revision]);
+        async function changeModel(id,enabled,revision,shareProjectChecks) {
+          window.settings.push(shareProjectChecks===undefined?[id,enabled,revision]:[id,enabled,revision,shareProjectChecks]);
           detail={...detail,previousTaskBoards:detail.previousTaskBoards.map(p=>({
             ...p,modelReviewEnabled:enabled,
+            shareProjectChecks:enabled && (shareProjectChecks??p.shareProjectChecks??false),
             modelReviewState:p.id===id?'complete':undefined,
             tasks:p.id===id?p.tasks.map(task=>({...task,autoReview:{
               ...task.autoReview,model:{verdict:'supported',reason:'Check independent evidence'}
@@ -184,28 +188,57 @@ test('idle evidence checks stay read-only and preserve the selected plan after v
   await page.evaluate(() => (window as any).mount());
   assert.deepEqual(await reviews(), [['old', true, 11]]);
   const model = panel.getByRole('checkbox', { name: '自动用会话模型复核存疑项' });
+  const sharing = panel.getByRole('checkbox', { name: '与同项目对话共享检查回执' });
+  await expect(sharing).toHaveCount(0);
   await expect(model).not.toBeChecked();
   await expect(panel.locator('#task-board-model-notice')).toContainText('产物片段');
+  await expect(panel.locator('#task-board-model-notice')).toContainText('验收条件');
+  await expect(panel.locator('#task-board-model-notice')).toContainText('相关后续记录');
   await expect(panel.locator('#task-board-model-notice')).toContainText('可能产生费用');
   assert.deepEqual(await page.evaluate(() => (window as any).settings), []);
   await model.check();
+  await expect(sharing).not.toBeChecked();
+  await expect(panel.locator('#task-board-sharing-notice')).toContainText('不会共享聊天内容');
+  await sharing.check();
+  await expect(sharing).toBeChecked();
+  await sharing.uncheck();
+  await expect(model).toBeChecked();
+  await sharing.check();
   await expect(row).toContainText('模型建议复用');
   await expect(row).toContainText('Check independent evidence');
   await expect(summary).toContainText('全部 1 项待复核');
   await model.uncheck();
+  await expect(sharing).toHaveCount(0);
   assert.deepEqual(await page.evaluate(() => (window as any).settings), [
     ['old', true, 11],
-    ['old', false, 11],
+    ['old', true, 11, true],
+    ['old', true, 11, false],
+    ['old', true, 11, true],
+    ['old', false, 11, false],
   ]);
   await panel.getByRole('button', { name: '只读复查' }).click();
   await expect(row).toContainText('核对证据事件 · 411');
-  await expect(row).toContainText('匹配 1/1');
-  await expect(row.locator('summary')).toContainText('自动核验通过');
+  await expect(row).toHaveJSProperty('open', true);
+  await expect(row).not.toContainText('匹配 0/1');
+  await expect(row.locator(':scope > summary')).toContainText('新版核验通过');
+  await expect(row).toContainText('核验回执 · 489, 501');
+  await expect(row).toContainText('分段读取 1 个');
+  await expect(row).toContainText('8.1 MB');
+  await expect(row).toContainText('自动计入完成进度');
+  const paths = row.locator('.task-board-checked-paths');
+  await expect(paths).toHaveJSProperty('open', false);
+  await paths.locator('summary').click();
+  await expect(paths.locator('code')).toHaveCount(2);
+  await page.evaluate(() => (window as any).mount());
+  await expect(paths).toHaveJSProperty('open', true);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await expect(summary).not.toContainText('未完成');
+  await expect(summary).toContainText('其中自动核验 1');
   await expect(panel.locator('.task-board-action')).toHaveCount(0);
   await expect(page.locator('.task-progress-toggle')).not.toContainText('未完成');
   await picker.selectOption('first');
   await expect(row.locator('summary')).toContainText('自动核验通过');
+  await expect(row).toContainText('匹配 1/1');
   await expect(picker).toHaveValue('first');
   await expect(picker.locator('option')).toHaveCount(2);
   await expect(picker.locator('option[value="old"]')).toContainText('已核对');
@@ -214,6 +247,16 @@ test('idle evidence checks stay read-only and preserve the selected plan after v
     ['old', false, 11],
     ['first', true, 7],
   ]);
+  // Changing a conversation-wide permission refreshes a previously viewed
+  // board only when the user returns to it. A normal rerender stays idempotent.
+  await model.check();
+  await sharing.check();
+  await page.evaluate(() => (window as any).mount());
+  assert.equal((await reviews()).length, 3);
+  await picker.selectOption('old');
+  await expect(summary).toContainText('全部 1 项待复核');
+  assert.equal((await reviews()).length, 4);
+  assert.deepEqual((await reviews()).at(-1), ['old', true, 11]);
   assert.deepEqual(await page.evaluate(() => (window as any).sent), []);
 });
 

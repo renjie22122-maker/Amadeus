@@ -152,6 +152,7 @@ export function TaskProgress({
                 (id) => !tasks.some((t) => t.id === id && complete(t)),
               );
               const needsReview = task.status === 'done' && !complete(task);
+              const recheck = task.autoReview?.recheck;
               return (
                 <li key={task.id}>
                   <button
@@ -173,7 +174,16 @@ export function TaskProgress({
                     <span className="task-progress-copy">
                       <strong>{task.title}</strong>
                       <small>
-                        {needsReview ? (zh ? '待复核' : 'Needs review') : status(task.status)} ·{' '}
+                        {automaticallyVerified(task)
+                          ? zh
+                            ? '已完成'
+                            : 'Done'
+                          : needsReview
+                            ? zh
+                              ? '待复核'
+                              : 'Needs review'
+                            : status(task.status)}{' '}
+                        ·{' '}
                         {task.owner
                           ? member?.role === 'lead'
                             ? zh
@@ -201,6 +211,9 @@ export function TaskProgress({
                       )}
                       {(task.status === 'done' || task.autoReview) && (
                         <small>{verification(task, zh)}</small>
+                      )}
+                      {recheck && recheck.state !== 'passed' && recheck.reason && (
+                        <small>{recheck.reason}</small>
                       )}
                       {task.status === 'blocked' && task.note && <small>{task.note}</small>}
                     </span>

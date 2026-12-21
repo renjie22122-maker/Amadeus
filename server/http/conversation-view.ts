@@ -25,14 +25,23 @@ function withTaskGaps(runtime: Runtime, c: Conversation, run: Run, board: Board)
 }
 
 function boardSummary(runtime: Runtime, conversation: Conversation, source: Run, board: Board) {
-  const { id, revision, tasks, continuation, canRecheck, modelReviewEnabled, modelReviewState } =
-    withTaskGaps(runtime, conversation, source, board);
+  const {
+    id,
+    revision,
+    tasks,
+    continuation,
+    canRecheck,
+    modelReviewEnabled,
+    modelReviewState,
+    shareProjectChecks,
+  } = withTaskGaps(runtime, conversation, source, board);
   return {
     id,
     revision,
     continuation,
     canRecheck,
     modelReviewEnabled,
+    shareProjectChecks,
     modelReviewState,
     canContinue: tasks.some((t) => t.gap) && canContinueBoard(runtime.store, conversation, source),
     tasks: tasks.map((t) => ({

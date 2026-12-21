@@ -11,6 +11,7 @@ import type { BoardReport } from '../services/board-recheck.js';
 import {
   boardScope,
   currentReport,
+  receiptScope,
   digest,
   eligibleBoard,
   latestId,
@@ -29,9 +30,79 @@ const request = z
   .strict();
 const setting = request
   .pick({ runId: true, revision: true })
-  .extend({ enabled: z.boolean() })
+  .extend({
+    enabled: z.boolean(),
+    shareProjectChecks: z.boolean().optional(),
+    settingsOnly: z.boolean().optional(),
+  })
   .strict();
 const locks = new WeakMap<Store, Set<string>>();
+
+interface ReviewPreference {
+  id: string;
+  conversationId: string;
+  key: string;
+  shareProjectChecks?: boolean;
+}
+function sharing(store: Store, id: string) {
+  return store.maybe<ReviewPreference>('board-review-preference', id)?.shareProjectChecks === true;
+}
+
+// Model selection, active project roots and bilateral opt-in are all part of
+// the boundary. Peers contribute scoped check receipts, never their dialogue.
+export function reviewPeers(runtime: Runtime, c: Conversation) {
+  const { store } = runtime;
+  if (!sharing(store, c.id)) return [];
+  const key = enabledReview(runtime, c);
+  if (!key) return [];
+  const peers: string[] = [];
+  for (const link of store.list<ReviewPreference>('board-review-preference')) {
+    if (
+      link.id === c.id ||
+      link.id !== link.conversationId ||
+      link.key !== key ||
+      link.shareProjectChecks !== true
+    )
+      continue;
+    const peer = store.maybe<Conversation>('conversation', link.id);
+    if (
+      !peer ||
+      peer.projectId !== c.projectId ||
+      enabledReview(runtime, peer) !== key ||
+      store.unknownEffects(peer.id).length ||
+      store.pendingUserInbox(peer.id).length ||
+      store.db
+        .prepare(
+          "SELECT 1 FROM run_metadata WHERE conversation_id=? AND json_extract(data,'$.status') NOT IN ('completed','failed','interrupted') LIMIT 1",
+        )
+        .get(peer.id)
+    )
+      continue;
+    peers.push(peer.id);
+    if (peers.length === 8) break;
+  }
+  return peers.sort();
+}
+
+function reuseAssessment(report: BoardReport, old: BoardReport) {
+  for (const row of report.findings) {
+    const prior = old.findings.find((item) => item.taskId === row.taskId)?.review;
+    if (!prior) continue;
+    row.review.model = prior.model;
+    if (!row.review.recheck || !prior.recheck) continue;
+    if (
+      prior.state === 'verified' &&
+      prior.recheck.state === 'passed' &&
+      row.review.recheck.state !== 'blocked' &&
+      prior.recheck.receipts.length &&
+      prior.recheck.receipts.every((id) => row.review.recheck!.receipts.includes(id))
+    ) {
+      row.review.state = 'verified';
+      row.review.evidence = prior.evidence;
+    }
+    row.review.recheck = prior.recheck;
+  }
+}
 
 export async function recheckBoard(
   runtime: Runtime,
@@ -69,10 +140,21 @@ export async function recheckBoard(
   const jobs = locks.get(store) ?? new Set<string>();
   locks.set(store, jobs);
   assert(!jobs.has(chat), 'RECHECK_ACTIVE', '当前会话已有核对任务，请稍后再试。', 409);
-  if ('enabled' in parsed && parsed.enabled)
-    store.put('board-review-preference', { id: chat, conversationId: chat, key });
+  if ('enabled' in parsed && parsed.enabled) {
+    const shareProjectChecks =
+      parsed.shareProjectChecks ?? (enabledReview(runtime, c) === key && sharing(store, chat));
+    store.put('board-review-preference', {
+      id: chat,
+      conversationId: chat,
+      key,
+      shareProjectChecks,
+    });
+    if (parsed.settingsOnly) return { source, c, board, changed: true };
+  }
   const model = enabledReview(runtime, c);
-  const previous = currentReport(store, c, board);
+  const peers = reviewPeers(runtime, c);
+  const peersAtStart = receiptScope(store, peers);
+  const previous = currentReport(store, c, board, peers);
   if (
     'automatic' in parsed &&
     parsed.automatic &&
@@ -89,6 +171,7 @@ export async function recheckBoard(
       latestId(store, chat) === latest &&
         boardScope(store, chatState)?.key === scope.key &&
         enabledReview(runtime, chatState) === model &&
+        receiptScope(store, reviewPeers(runtime, chatState)) === peersAtStart &&
         eligibleBoard(store, chatState, store.runHeader(runId)) &&
         store.get<Board>('task-board', runId).revision === revision,
       'BOARD_CHANGED',
@@ -99,7 +182,7 @@ export async function recheckBoard(
   jobs.add(chat);
   try {
     const files = new ReviewFiles(scope.roots, runtime.directory);
-    const scan = await scanBoard(store, c, source, board, files, signal);
+    const scan = await scanBoard(store, c, source, board, files, signal, peers);
     const report = scan.report;
     validate();
     if (model) {
@@ -112,8 +195,7 @@ export async function recheckBoard(
         cached.digest === report.digest &&
         cached.modelReviewState === 'complete'
       ) {
-        for (const item of report.findings)
-          item.review.model = cached.findings.find((f) => f.taskId === item.taskId)?.review.model;
+        reuseAssessment(report, cached);
         report.modelKey = model;
         report.modelReviewState = 'complete';
       } else {
@@ -134,7 +216,7 @@ export async function recheckBoard(
         }
         report.modelKey = model;
         if (report.modelReviewState) {
-          const fresh = await scanBoard(store, c, source, board, files, signal);
+          const fresh = await scanBoard(store, c, source, board, files, signal, peers);
           assert(fresh.report.digest === report.digest, 'BOARD_CHANGED', invalid, 409);
         }
       }
@@ -155,10 +237,11 @@ export function reviewedTasks(runtime: Runtime, c: Conversation, run: Run, board
     return {
       tasks: [],
       canRecheck: false,
+      shareProjectChecks: undefined,
       modelReviewEnabled: undefined,
       modelReviewState: undefined,
     };
-  const report = currentReport(store, c, board);
+  const report = currentReport(store, c, board, reviewPeers(runtime, c));
   const available = board.tasks.some((t) => t.artifacts?.length) && eligibleBoard(store, c, run);
   const modelKey = enabledReview(runtime, c);
   const displayModel = modelKey && report?.modelKey === modelKey;
@@ -167,7 +250,9 @@ export function reviewedTasks(runtime: Runtime, c: Conversation, run: Run, board
     const gap = taskGap(store, board.id, task);
     const check = results.get(task.id);
     const autoReview =
-      check && (gap || ['missing', 'changed'].includes(check.state))
+      check &&
+      (gap || ['missing', 'changed'].includes(check.state) || check.recheck?.state === 'passed') &&
+      (check.recheck?.state !== 'passed' || (displayModel && report?.modelRecipe === reviewRecipe))
         ? { ...check, model: displayModel ? check.model : undefined }
         : undefined;
     if (autoReview?.state === 'verified')
@@ -188,6 +273,7 @@ export function reviewedTasks(runtime: Runtime, c: Conversation, run: Run, board
   return {
     tasks,
     canRecheck: !!available,
+    shareProjectChecks: available && modelKey ? sharing(store, c.id) : undefined,
     modelReviewEnabled: available && reviewKey(runtime, c) ? !!modelKey : undefined,
     modelReviewState: displayModel ? report?.modelReviewState : undefined,
   };
@@ -267,6 +353,8 @@ export async function observePlan(
     );
   };
   if (!allowed()) return;
+  const peers = link ? reviewPeers(runtime, chat) : [];
+  const peerState = receiptScope(store, peers);
   const { report, versions } = await scanBoard(
     store,
     chat,
@@ -274,9 +362,21 @@ export async function observePlan(
     original,
     new ReviewFiles(scope.roots, runtime.directory),
     signal,
+    peers,
   );
   store.transaction(() => {
     if (!allowed()) return;
+    if (link && receiptScope(store, reviewPeers(runtime, chat)) !== peerState) return;
+    const old = link ? store.maybe<BoardReport>('board-recheck', source.id) : undefined;
+    const advice =
+      old?.modelKey &&
+      old.modelRecipe === reviewRecipe &&
+      old.conversationId === chat.id &&
+      old.modelKey === enabledReview(runtime, chat) &&
+      old.digest === report.digest
+        ? old
+        : undefined;
+    if (advice?.modelReviewState === 'complete') reuseAssessment(report, advice);
     const verified = new Set<string>();
     const ready = planFrontier(store, board, run.id).satisfied;
     let count: number;
@@ -329,20 +429,17 @@ export async function observePlan(
     }
     if (!link || !versions.size) return;
     store.put('board-workspace', { id: run.id, conversationId: chat.id, key: scope.key });
-    const old = store.maybe<BoardReport>('board-recheck', source.id);
-    const advice =
-      old?.modelKey &&
-      old.modelRecipe === reviewRecipe &&
-      old.modelKey === enabledReview(runtime, chat) &&
-      old.digest === report.digest
-        ? old
-        : undefined;
     const notes = report.findings.slice(0, 16).map(({ taskId, review: r }) => ({
       taskId,
       state: r.state === 'verified' && !verified.has(taskId) ? 'check-dependencies' : r.state,
       matched: r.matched,
       total: r.total,
       later: r.references.slice(0, 4),
+      recheck: r.recheck && {
+        state: r.recheck.state,
+        reason: r.recheck.reason,
+        receipts: r.recheck.receipts,
+      },
       suggestion: advice?.findings.find((f) => f.taskId === taskId)?.review.model,
     }));
     store.put('runtime-inbox', {

@@ -102,10 +102,34 @@
 .task-board-model small {
   margin-top: 4px;
 }
+.task-board-sharing {
+  margin-block-start: 8px;
+  padding-inline-start: 14px;
+  border-inline-start: 2px solid var(--border);
+}
 .task-board-evidence {
   margin: 6px 0;
   padding-inline-start: 10px;
   border-inline-start: 2px solid var(--border);
+}
+.task-board .task-board-verified {
+  color: var(--green);
+}
+.task-board-pass {
+  border-inline-start-color: var(--green);
+}
+.task-board-checked-paths {
+  margin: 4px 0;
+  font-size: 0.9em;
+}
+.task-board-checked-paths summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+.task-board-checked-paths code {
+  display: block;
+  margin-top: 3px;
+  white-space: pre-wrap;
 }
 .task-board-row {
   margin-top: 5px;
@@ -128,6 +152,10 @@
 }
 .task-board-row > summary strong {
   font-weight: 500;
+}
+.task-board-row > summary .pill {
+  white-space: normal;
+  max-width: 10em;
 }
 .task-board-row:not([open]) > summary strong {
   overflow: hidden;
