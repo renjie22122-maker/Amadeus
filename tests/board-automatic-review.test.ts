@@ -301,6 +301,31 @@ test('review parsing tolerates single-item envelopes but refuses ambiguous mappi
   );
   assert.throws(() => parseReview(JSON.stringify({ ...one, execute: 'never' }), 1));
   assert.throws(() => parseReview('not a verdict', 1));
+  assert.equal(parseReview('uncertain 还需检查总数', 1)[0].reason, '还需检查总数');
+  assert.equal(parseReview('GAP：缺少一列', 1)[0].verdict, 'gap');
+  assert.throws(() => parseReview('supported item one\nuncertain item two', 1));
+  assert.throws(() => parseReview('supported verified locally', 2));
+});
+test('single prose verdict is advisory and malformed output stores no raw text', async (t) => {
+  const f = await fixture(t);
+  const model = f.runtime.reviewBoard;
+  let response = 'uncertain Check the remaining columns';
+  f.runtime.reviewBoard = async (...args) => {
+    const result = await model(...args);
+    result.message.content = response;
+    return result;
+  };
+  const check = await f.review(true);
+  assert.equal(check.tasks[0].autoReview?.model?.verdict, 'uncertain');
+  assert.ok(check.tasks[0].gap);
+  assert.match(f.requests[0].messages[0].content, /just one task/);
+  await writeFile(f.output, 'next');
+  response = 'Unparseable PRIVATE_DRAFT';
+  const failed = await f.review();
+  assert.equal(failed.modelReviewState, 'failed');
+  const usage = f.store.get<{ issue: string }>('board-model-usage', f.source.id);
+  assert.equal(usage.issue, 'format');
+  assert.doesNotMatch(JSON.stringify(usage), /PRIVATE_DRAFT/);
 });
 test('review selection finds implementation in the middle of a longer output', async (t) => {
   const f = await fixture(t, { acceptance: 'Confirm validate_references handles duplicates' });
