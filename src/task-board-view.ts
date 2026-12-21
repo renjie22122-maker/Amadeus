@@ -1,7 +1,15 @@
-import type { TaskBoardView, RunView } from './types';
+import type { ConversationDetail, TaskBoardView, RunView } from './types';
 
 type Task = TaskBoardView['tasks'][number];
 export const ended = (run: RunView) => ['completed', 'interrupted', 'failed'].includes(run.status);
+export type PlanTarget = { boardId: string; taskId?: string };
+
+// The composer and transcript must agree on which plan an explicit shortcut targets.
+export function primaryPlan(detail: ConversationDetail) {
+  if (detail.taskBoard?.tasks.length) return detail.taskBoard;
+  return detail.previousTaskBoards?.[0];
+}
+
 export const complete = (task: Task) =>
   task.status === 'done' &&
   !task.gap &&

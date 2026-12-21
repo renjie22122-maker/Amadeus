@@ -7,7 +7,7 @@ import { uiStyles } from './ui-styles.js';
 
 async function openBoard(
   t: TestContext,
-  scenario: 'history' | 'multiple' | 'paged' | 'review' | 'supplement' = 'history',
+  scenario: 'history' | 'multiple' | 'paged' | 'review' | 'supplement' | 'live' = 'history',
 ) {
   const edge = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
   let browser;
@@ -45,6 +45,9 @@ async function openBoard(
             acceptance:'Check verification',dependsOn:['pending']}]};
         if (${scenario === 'multiple'}) detail = {...detail, runs:[oldest,prior,{...recent,status:'running'}],
           taskBoard:current,previousTaskBoards:[board,archive]};
+        if (${scenario === 'live'}) detail = {...detail,
+          runs:[oldest,prior,{...recent,status:'running'}],
+          inputs:[{status:'pending'}], previousTaskBoards:[{...board,previousVerified:1},archive]};
         if (${scenario === 'paged'}) detail = {...detail,
           runs:[{...prior,id:'past'},{...prior,id:'cursor'},oldest,prior,recent],
           taskBoard:current,previousTaskBoards:[board,archive,{...archive,id:'cursor'}],
@@ -98,6 +101,8 @@ async function openBoard(
           onRecheck={(...args)=>review(...args)} onModelReviewChange={changeModel}/>
           <TaskProgress detail={detail} run={detail.runs.at(-1)} zh onInspect={inspectTaskBoard}/></>);
         window.mount=mount;
+        window.startPlan=()=>{detail={...detail, taskBoard:current};mount()};
+        window.inspect=inspectTaskBoard;
         window.idle=()=>{detail={...detail,runs:[oldest,prior,recent]};mount()};
         window.refresh=()=>{
           detail={...detail,runs:[oldest,prior,{...recent,status:'interrupted'}],
@@ -123,7 +128,8 @@ async function openBoard(
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  const body = '<!doctype html><main id="root" style="padding:12px"></main>';
+  const body =
+    '<!doctype html><main id="root" style="padding:12px"></main><style>#root .task-progress {margin-top:360px}</style>';
   if (scenario === 'paged') {
     await page.route('https://board.test/', (route) =>
       route.fulfill({ contentType: 'text/html', body }),
@@ -135,7 +141,7 @@ async function openBoard(
   return page;
 }
 
-test('historical task progress opens the right panel and continuation requires a deliberate click', async (t) => {
+test('historical progress previews in place and continuation requires a deliberate click', async (t) => {
   const page = await openBoard(t);
   if (!page) return;
   const link = page.locator('.task-progress-toggle');
@@ -144,12 +150,21 @@ test('historical task progress opens the right panel and continuation requires a
   await expect(link).toContainText('第 1 轮');
   await expect(button).toBeHidden();
   await link.click();
+  await expect(link).toHaveAttribute('aria-expanded', 'true');
+  await expect(button).toBeHidden();
+  await expect(page.locator('.task-progress-item')).toContainText('已暂停');
+  await link.press('Escape');
+  await expect(link).toBeFocused();
+  await expect(link).toHaveAttribute('aria-expanded', 'false');
+  await link.click();
+  await page.getByRole('button', { name: '查看完整计划' }).click();
   await expect(summary).toBeFocused();
   await expect(button).toBeVisible();
   await summary.click();
   await page.evaluate(() => (window as any).mount());
   await expect(button).toBeHidden();
   await link.click();
+  await page.locator('.task-progress-details').click();
   assert.deepEqual(await page.evaluate(() => (window as any).sent), []);
   await button.click();
   await expect(page.getByRole('alert')).toContainText('Plan changed');
@@ -168,6 +183,56 @@ test('historical task progress opens the right panel and continuation requires a
   await expect(button).toHaveText('已接续');
   await expect(button).toBeDisabled();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test('a live turn without a board previews history without switching the transcript or mixing task IDs', async (t) => {
+  const page = await openBoard(t, 'live');
+  if (!page) return;
+  const panel = page.locator('details.task-board');
+  const summary = panel.locator(':scope > summary');
+  const picker = panel.locator('select.task-board-picker');
+  const link = page.locator('.task-progress-toggle');
+  const preview = page.locator('.task-progress-panel');
+  await expect(link).toContainText('本轮暂无任务板');
+  await expect(link).toContainText('预览第 2 轮');
+  await summary.click();
+  await picker.selectOption('first');
+  await summary.click();
+  await link.click();
+  await expect(panel).toHaveJSProperty('open', false);
+  await expect(picker).toHaveValue('first');
+  await expect(preview).toContainText('第 2 轮');
+  await expect(preview).toContainText('上次产物核验通过 1/1');
+  await expect(preview).not.toContainText('等待你的处理');
+  await expect(preview).toContainText('已暂停');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.evaluate(() => (window as any).mount());
+  await expect(preview).toBeVisible();
+  await link.click();
+  await expect(preview).toBeHidden();
+  await link.click();
+  await page.locator('.task-progress-item').click();
+  await expect(picker).toHaveValue('old');
+  await expect(panel).toHaveJSProperty('open', true);
+  await expect(panel.locator('.task-board-row')).toHaveJSProperty('open', true);
+  await expect(panel.locator('.task-board-row > summary')).toBeFocused();
+  await expect(preview).toBeHidden();
+  await link.click();
+  await page.evaluate(() => (window as any).startPlan());
+  await expect(link).toHaveAttribute('aria-expanded', 'false');
+  await expect(link).not.toContainText('预览第');
+  await page.evaluate(() => (window as any).inspect({ boardId: 'old', taskId: 'pending' }));
+  await expect(panel).toHaveJSProperty('open', false);
+  await expect(picker).toHaveValue('new');
+  await link.click();
+  await expect(preview).toContainText('Current draft');
+  await expect(preview).not.toContainText('Long title');
+  await page.mouse.click(3, 3);
+  await expect(preview).toBeHidden();
+  assert.deepEqual(await page.evaluate(() => [(window as any).sent, (window as any).reviews]), [
+    [],
+    [],
+  ]);
 });
 
 test('idle evidence checks stay read-only and preserve the selected plan after verification', async (t) => {

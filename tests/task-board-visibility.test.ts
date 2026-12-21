@@ -119,7 +119,8 @@ test('a board survives a later boardless turn and event pagination without becom
   assert.match(html, /接续此计划/);
   assert.doesNotMatch(html, /id="plan-task-review"|secret/);
   assert.match(progress(detail), /第 1 轮 · 此前未完成计划/);
-  assert.match(html, /id="plan-task-history-first"/);
+  assert.match(html, /data-primary-board="first"/);
+  assert.match(html, /data-task-id="review"/);
   const selected = await view('?runId=first');
   assert.equal(selected.taskBoard?.id, 'first');
   assert.deepEqual(selected.previousTaskBoards, []);

@@ -1,122 +1,111 @@
-import { useState, useId } from 'react';
+import { useEffect, useRef, useState, useId } from 'react';
 import { ChevronUp, ChevronDown, ListChecks, ArrowUpRight } from 'lucide-react';
-import type { ConversationDetail, RunView } from '../types';
+import type { ConversationDetail, RunView, TaskBoardView } from '../types';
 import {
   automaticallyVerified,
   complete,
   ended,
   historicalTitle,
+  type PlanTarget,
   previousCheck,
+  primaryPlan,
   verification,
 } from '../task-board-view';
-export function TaskProgress({
-  detail,
-  run,
-  zh,
-  onInspect,
-}: {
+
+interface Props {
   detail: ConversationDetail;
   run?: RunView;
   zh: boolean;
-  onInspect: (id: string) => void;
-}) {
-  const [open, setOpen] = useState(false),
-    panelId = useId();
-  const board = detail.taskBoard;
-  if (!board?.tasks.length) {
-    const previous = detail.previousTaskBoards?.[0];
-    if (!previous) return null;
+  onInspect: (target: PlanTarget) => void;
+}
+
+function queuedMessages(detail: ConversationDetail, run?: RunView) {
+  const delivered = new Set(
+    detail.events.filter((e) => e.type === 'user.delivered').flatMap((e) => e.data.eventIds || []),
+  );
+  return detail.events.filter(
+    (e) =>
+      e.runId === run?.id && e.type === 'user.message' && e.data.steering && !delivered.has(e.id),
+  ).length;
+}
+
+export function TaskProgress(props: Props) {
+  const { detail } = props;
+  const board = primaryPlan(detail);
+  if (!board?.tasks.length) return null;
+  let historyTurn: number | undefined;
+  if (board !== detail.taskBoard) {
     const roots = (detail.runs || []).filter(
       (r) => !r.parentRunId && r.conversationId === detail.conversation.id,
     );
-    const index = roots.findIndex((r) => r.id === previous.id);
+    const index = roots.findIndex((r) => r.id === board.id);
     if (index < 0 || !ended(roots[index])) return null;
-    const reviewCount = previous.tasks.filter((t) => t.status === 'done' && !complete(t)).length;
-    return (
-      <div className="task-progress">
-        <button
-          type="button"
-          className="task-progress-toggle"
-          onClick={() => onInspect('history-' + previous.id)}
-        >
-          <ListChecks size={16} />
-          <span className="task-progress-current">
-            {zh ? `第 ${index + 1} 轮` : `Turn ${index + 1}`} · {historicalTitle(previous, zh)}
-          </span>
-          <small>
-            {previousCheck(previous, zh) ??
-              (reviewCount === previous.tasks.length ? (
-                zh ? (
-                  `全部 ${reviewCount} 项待复核`
-                ) : (
-                  `All ${reviewCount} need review`
-                )
-              ) : (
-                <>
-                  {previous.tasks.filter(complete).length}/{previous.tasks.length}{' '}
-                  {zh ? '项已完成' : 'done'}
-                </>
-              ))}
-          </small>
-          <ArrowUpRight size={15} />
-        </button>
-      </div>
-    );
+    historyTurn = index + 1;
+  }
+  return <PlanPreview key={board.id} {...props} board={board} historyTurn={historyTurn} />;
+}
+
+function PlanPreview({
+  detail,
+  run,
+  board,
+  historyTurn,
+  zh,
+  onInspect,
+}: Props & { board: TaskBoardView; historyTurn?: number }) {
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  const preview = useRef<HTMLElement>(null);
+  const historical = historyTurn !== undefined;
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: Event) => {
+      if (event.target instanceof Node && !preview.current?.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+    };
+  }, [open]);
+
+  function inspect(taskId?: string) {
+    onInspect({ boardId: board.id, taskId });
+    setOpen(false);
   }
   const tasks = board.tasks,
     done = tasks.filter(complete).length;
   const review = tasks.filter((t) => t.status === 'done' && !complete(t)).length;
   const verified = tasks.filter(automaticallyVerified).length;
   const priorCheck = previousCheck(board, zh);
-  const paused = !!run && ended(run);
+  const paused = historical || (!!run && ended(run));
   const active = tasks.find((t) => t.status === 'running'),
     blocked = tasks.filter((t) => t.status === 'blocked');
   const running = tasks.filter((t) => t.status === 'running').length;
   const pending = tasks.filter((t) => t.status === 'pending').length;
-  const delivered = new Set(
-    detail.events.filter((e) => e.type === 'user.delivered').flatMap((e) => e.data.eventIds || []),
-  );
-  const queued = detail.events.filter(
-    (e) =>
-      e.runId === run?.id && e.type === 'user.message' && e.data.steering && !delivered.has(e.id),
-  ).length;
-  const waiting = detail.inputs.some((i) => i.status === 'pending');
-  const label = waiting
-    ? zh
-      ? '等待你的处理'
-      : 'Needs your input'
-    : verified > 0 && done === tasks.length
-      ? zh
-        ? '任务计划已核对'
-        : 'Plan checked'
-      : run?.termination?.code === 'PLAN_INCOMPLETE'
-        ? zh
-          ? board.canContinue
-            ? '计划未完成 · 可接续'
-            : '计划未完成'
-          : board.canContinue
-            ? 'Plan unfinished · can continue'
-            : 'Plan unfinished'
-        : run?.status === 'interrupted'
-          ? zh
-            ? '任务已中断'
-            : 'Interrupted'
-          : run?.status === 'failed'
-            ? zh
-              ? '运行失败'
-              : 'Run failed'
-            : blocked.length
-              ? zh
-                ? '有任务受阻'
-                : 'Tasks blocked'
-              : active?.title ||
-                (done === tasks.length
-                  ? zh
-                    ? '任务均已提交'
-                    : 'All tasks reported done'
-                  : zh
-                    ? '任务计划'
-                    : 'Task plan');
+  const historyLabel = historical
+    ? (zh ? `第 ${historyTurn} 轮` : `Turn ${historyTurn}`) + ' · ' + historicalTitle(board, zh)
+    : undefined;
+  const liveWithoutPlan = historical && !!run && !ended(run);
+  function previewLabel() {
+    if (liveWithoutPlan) return zh ? '本轮暂无任务板' : 'No plan this turn';
+    if (historyLabel) return historyLabel;
+    if (detail.inputs.some((i) => i.status === 'pending'))
+      return zh ? '等待你的处理' : 'Needs your input';
+    if (verified > 0 && done === tasks.length) return zh ? '任务计划已核对' : 'Plan checked';
+    if (run?.termination?.code === 'PLAN_INCOMPLETE') {
+      if (board.canContinue) return zh ? '计划未完成 · 可接续' : 'Plan unfinished · can continue';
+      return zh ? '计划未完成' : 'Plan unfinished';
+    }
+    if (run?.status === 'interrupted') return zh ? '任务已中断' : 'Interrupted';
+    if (run?.status === 'failed') return zh ? '运行失败' : 'Run failed';
+    if (blocked.length) return zh ? '有任务受阻' : 'Tasks blocked';
+    if (active?.title) return active.title;
+    if (done === tasks.length) return zh ? '任务均已提交' : 'All tasks reported done';
+    return zh ? '任务计划' : 'Task plan';
+  }
+  const queued = historical ? 0 : queuedMessages(detail, run);
   const status = (s: string) =>
     ({
       pending: zh ? '待开始' : 'Pending',
@@ -124,25 +113,92 @@ export function TaskProgress({
       done: zh ? '已提交' : 'Reported done',
       blocked: zh ? '受阻' : 'Blocked',
     })[s] || s;
+  const summary =
+    priorCheck ??
+    (historical && review === tasks.length
+      ? zh
+        ? `全部 ${review} 项待复核`
+        : `All ${review} need review`
+      : `${done}/${tasks.length} ${zh ? '项已完成' : 'done'}`);
   return (
     <section
+      ref={preview}
       className="task-progress"
       aria-label={zh ? '任务进度' : 'Task progress'}
       onKeyDown={(e) => {
-        if (e.key === 'Escape') {
+        if (open && e.key === 'Escape') {
+          e.stopPropagation();
           setOpen(false);
           document.getElementById(panelId + '-toggle')?.focus();
         }
       }}
     >
+      {!historical && (
+        <div className="task-progress-counts" role="status" aria-live="polite">
+          {(!priorCheck || !!done) && (
+            <span>
+              {zh ? '已完成' : 'Done'} {done}
+            </span>
+          )}
+          {verified > 0 && (
+            <span>
+              {zh ? '其中自动核验' : 'Auto-verified'} {verified}
+            </span>
+          )}
+          <span>
+            {status('running')} {running}
+          </span>
+          <span>
+            {zh ? '待开始' : 'Pending'} {pending}
+          </span>
+          {blocked.length > 0 && (
+            <span>
+              {zh ? '受阻' : 'Blocked'} {blocked.length}
+            </span>
+          )}
+          {review > 0 && (
+            <span>
+              {zh ? '待复核' : 'Needs review'} {review}
+            </span>
+          )}
+          {queued > 0 && (
+            <span>
+              {zh ? '新消息待接收' : 'New messages queued'} {queued}
+            </span>
+          )}
+        </div>
+      )}
+      <button
+        type="button"
+        className="task-progress-toggle"
+        id={panelId + '-toggle'}
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
+        onClick={() => setOpen(!open)}
+      >
+        <ListChecks size={16} />
+        <span className="task-progress-current">{previewLabel()}</span>
+        <small title={summary}>
+          {liveWithoutPlan
+            ? zh
+              ? `预览第 ${historyTurn} 轮 · ${tasks.length} 项`
+              : `Preview turn ${historyTurn} · ${tasks.length} tasks`
+            : summary}
+        </small>
+        {open ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+      </button>
       {open && (
         <div className="task-progress-panel" id={panelId}>
           <header>
-            <strong>{zh ? '任务计划' : 'Task plan'}</strong>
+            <strong>{historical ? historyLabel : zh ? '任务计划' : 'Task plan'}</strong>
             <small>
               {zh ? '版本' : 'Revision'} {board.revision}
             </small>
+            <button type="button" className="task-progress-details" onClick={() => inspect()}>
+              {zh ? '查看完整计划' : 'View full plan'} <ArrowUpRight size={14} />
+            </button>
           </header>
+          {historical && <p className="muted">{summary}</p>}
           <p className="muted">
             {zh
               ? '数量按执行记录统计，待核验项计入剩余。数量不代表实际工作量或人工验收。'
@@ -150,7 +206,9 @@ export function TaskProgress({
           </p>
           <ol>
             {tasks.map((task) => {
-              const member = detail.teamMembers?.find((m) => m.runId === task.owner);
+              const member = historical
+                ? undefined
+                : detail.teamMembers?.find((m) => m.runId === task.owner);
               const deps = task.dependsOn.filter(
                 (id) => !tasks.some((t) => t.id === id && complete(t)),
               );
@@ -161,10 +219,7 @@ export function TaskProgress({
                   <button
                     type="button"
                     className="task-progress-item"
-                    onClick={() => {
-                      onInspect(task.id);
-                      setOpen(false);
-                    }}
+                    onClick={() => inspect(task.id)}
                   >
                     <span
                       className={
@@ -188,7 +243,7 @@ export function TaskProgress({
                             : status(task.status)}{' '}
                         ·{' '}
                         {task.owner
-                          ? member?.role === 'lead'
+                          ? task.owner === board.id || member?.role === 'lead'
                             ? zh
                               ? '主 Agent'
                               : 'Lead'
@@ -228,52 +283,6 @@ export function TaskProgress({
           </ol>
         </div>
       )}
-      <div className="task-progress-counts" role="status" aria-live="polite">
-        {(!priorCheck || !!done) && (
-          <span>
-            {zh ? '已完成' : 'Done'} {done}
-          </span>
-        )}
-        {verified > 0 && (
-          <span>
-            {zh ? '其中自动核验' : 'Auto-verified'} {verified}
-          </span>
-        )}
-        <span>
-          {status('running')} {running}
-        </span>
-        <span>
-          {zh ? '待开始' : 'Pending'} {pending}
-        </span>
-        {blocked.length > 0 && (
-          <span>
-            {zh ? '受阻' : 'Blocked'} {blocked.length}
-          </span>
-        )}
-        {review > 0 && (
-          <span>
-            {zh ? '待复核' : 'Needs review'} {review}
-          </span>
-        )}
-        {queued > 0 && (
-          <span>
-            {zh ? '新消息待接收' : 'New messages queued'} {queued}
-          </span>
-        )}
-      </div>
-      <button
-        type="button"
-        className="task-progress-toggle"
-        id={panelId + '-toggle'}
-        aria-expanded={open}
-        aria-controls={open ? panelId : undefined}
-        onClick={() => setOpen(!open)}
-      >
-        <ListChecks size={16} />
-        <span className="task-progress-current">{label}</span>
-        <small>{priorCheck ?? `${done}/${tasks.length} ${zh ? '项已完成' : 'done'}`}</small>
-        {open ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
-      </button>
     </section>
   );
 }

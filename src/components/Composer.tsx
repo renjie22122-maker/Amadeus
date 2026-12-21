@@ -218,9 +218,9 @@ export function Composer({
             detail={detail}
             run={run}
             zh={zh}
-            onInspect={(id) => {
+            onInspect={(target) => {
               stick.current = false;
-              inspectTaskBoard(id);
+              inspectTaskBoard(target);
             }}
           />
         )}

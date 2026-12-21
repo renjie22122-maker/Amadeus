@@ -9,7 +9,9 @@ import {
   ended,
   historicalTitle,
   nextTask,
+  type PlanTarget,
   previousCheck,
+  primaryPlan,
   reviewLabel,
   verification,
 } from '../task-board-view';
@@ -33,16 +35,21 @@ interface Props {
   disabled?: boolean;
 }
 
-// Progress shortcuts always refer to the primary plan even if the user was
-// looking at history. Select it before finding its (possibly reused) task ID.
-export function inspectTaskBoard(id: string) {
+// Only explicit detail links navigate. Ignore a stale preview if a new plan arrived.
+export function inspectTaskBoard({ boardId, taskId }: PlanTarget) {
   const panel = document.getElementById('conversation-task-board');
-  if (!(panel instanceof HTMLDetailsElement)) return;
+  if (!(panel instanceof HTMLDetailsElement) || panel.dataset.primaryBoard !== boardId) return;
   flushSync(() => panel.dispatchEvent(new Event('show-primary-plan')));
+  if (panel.dataset.boardId !== boardId) return;
+  const row =
+    taskId === undefined
+      ? panel
+      : Array.from(panel.querySelectorAll<HTMLDetailsElement>(':scope > .task-board-row')).find(
+          (item) => item.dataset.taskId === taskId,
+        );
+  if (!row) return;
   panel.open = true;
-  const row = document.getElementById('plan-task-' + id);
-  if (!row || !panel.contains(row)) return;
-  if (row instanceof HTMLDetailsElement) row.open = true;
+  row.open = true;
   const target = row.querySelector('summary') ?? row;
   target.scrollIntoView({ behavior: 'smooth', block: 'center' });
   target.focus({ preventScroll: true });
@@ -54,9 +61,7 @@ interface BoardPage {
 }
 export function TaskBoardPanel(props: Props) {
   const { detail } = props;
-  const primary = detail.taskBoard?.tasks.length
-    ? detail.taskBoard
-    : detail.previousTaskBoards?.[0];
+  const primary = primaryPlan(detail);
   if (!primary) return null;
   const latest = detail.runs?.findLast(
     (r) => r.conversationId === detail.conversation.id && !r.parentRunId,
@@ -247,10 +252,12 @@ function BoardViewer({
     <details
       className="team-panel task-board"
       id="conversation-task-board"
+      data-primary-board={primary.id}
+      data-board-id={board.id}
       ref={panel}
       aria-busy={checking === board.id}
     >
-      <summary id={!taskBoard?.tasks.length ? 'plan-task-history-' + primary.id : undefined}>
+      <summary>
         <span className="task-board-label">
           <strong>{title}</strong>
           {checking === board.id && <span role="status">{zh ? '核对中…' : 'Checking…'}</span>}
@@ -550,6 +557,7 @@ function BoardViewer({
       {tasks.map((task) => (
         <details
           className="task-board-row"
+          data-task-id={task.id}
           key={JSON.stringify([board.id, task.id])}
           id={historical ? undefined : 'plan-task-' + task.id}
           tabIndex={-1}
