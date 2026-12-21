@@ -32,7 +32,7 @@ import { planningPolicy } from '../services/planning-policy.js';
 import { workerExpertise } from '../services/task-routing.js';
 import { Teams } from '../services/team-space.js';
 import { TeamScheduler } from '../services/team-scheduler.js';
-import { Verification } from '../services/verification.js';
+import { readHints, Verification } from '../services/verification.js';
 import { z } from 'zod';
 import type { ToolRegistry } from './registry.js';
 import { TaskBoard, taskInput, rootRun } from '../services/task-board.js';
@@ -468,7 +468,7 @@ export function installPlanning(registry: ToolRegistry) {
     coordination: 'atomic',
     effect: 'coordinate',
     description:
-      'Bind a done task to a successful command/read event and unchanged declared artifacts. This confirms observation and version, not semantic correctness or independent review.',
+      'Bind a done task to a cited successful check. Each artifact file needs a direct read_file observation of the current version. Cite those IDs in update_task first and use its returned revision. Semantic and independent review remain separate.',
     schema: z.object({
       id: z.string(),
       revision: z.number().int().min(0),
@@ -500,6 +500,11 @@ export function installPlanning(registry: ToolRegistry) {
       return {
         content: JSON.stringify({
           ready: ready.slice(0, 12).map(({ task, gap }) => ({ id: task.id, gap })),
+          artifactReads: readHints(
+            c.store,
+            c.run,
+            ready.map(({ task }) => task),
+          ),
           board,
           collaboration: collaborationPolicy(c),
           recentEvidence: recentTaskResults(c.store, c.run),
@@ -602,7 +607,7 @@ export function installPlanning(registry: ToolRegistry) {
     effect: 'coordinate',
     atomic: true,
     description:
-      'Claim or update a shared task using the latest board revision. Only owner or lead can update it. Done requires tool-result evidence IDs; this records an author claim, not independent verification.',
+      'Claim or update a shared task using the latest board revision. Only owner or lead can update it. Done requires successful evidence IDs and replaces the evidence list. Include current direct read_file IDs for declared artifact files. Verification remains separate.',
     schema: z.object({
       id: z.string(),
       revision: z.number().int().min(0),

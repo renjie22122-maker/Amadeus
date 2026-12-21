@@ -17,6 +17,7 @@ const result = spawnSync(
     'tests/conversation-workbench-browser.test.ts',
     'tests/media-viewer-browser.test.ts',
     'tests/conversation-panels-browser.test.ts',
+    'tests/task-board-browser.test.ts',
     'tests/workspace-refresh-browser.test.ts',
     'tests/chat-voice-browser.test.ts',
     'tests/read-aloud-browser.test.ts',

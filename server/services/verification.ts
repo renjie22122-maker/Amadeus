@@ -58,6 +58,63 @@ export function sameStamp(a: ArtifactStamp, b: ArtifactStamp) {
     JSON.stringify(a.files) === JSON.stringify(b.files)
   );
 }
+
+const bindHelp =
+  'Use inspect_plan for successful event IDs and the latest revision. ' +
+  'Use update_task with status done and the full relevant evidence list including the reads. ' +
+  'Then call record_verification with the revision returned by update_task and a cited current check eventId.';
+
+function pathList(paths: string[]) {
+  const sample = paths
+    .slice(0, 6)
+    .map((path) => (path.length > 240 ? path.slice(0, 237) + '...' : path));
+  return (
+    JSON.stringify(sample) +
+    (paths.length > sample.length ? ' (see inspect_plan for the remaining paths)' : '')
+  );
+}
+
+// Hints only. Limit this projection to the current run's recent successful
+// reads. Version, ownership and scope must still be checked by record().
+export function readHints(store: Store, run: Run, tasks: BoardTask[]) {
+  const pending = tasks.filter(
+    (t) => t.status === 'done' && t.artifacts?.length && t.verification?.status !== 'checked',
+  );
+  if (!pending.length) return;
+  const reads = store.db
+    .prepare(
+      `WITH recent AS (
+       SELECT id,data FROM events WHERE run_id=? AND conversation_id=? AND type='tool.completed'
+       ORDER BY id DESC LIMIT 30
+     )
+     SELECT r.id, json_extract(t.value,'$.taskId') AS taskId, p.value AS path
+       FROM recent r, json_each(r.data,'$.verification.tasks') t, json_each(t.value,'$.checkedPaths') p
+       WHERE json_extract(r.data,'$.name')='read_file'
+         AND json_extract(r.data,'$.outcome.status')='succeeded'
+         AND json_extract(r.data,'$.verification.passed')=1
+       ORDER BY r.id DESC`,
+    )
+    .all(run.id, run.conversationId);
+  const candidates = [];
+  for (const read of reads) {
+    const task = pending.find((t) => t.id === read.taskId);
+    if (!task || typeof read.path !== 'string' || !task.artifacts?.includes(read.path)) continue;
+    candidates.push({
+      taskId: task.id,
+      path: read.path,
+      eventId: read.id,
+      cited: task.evidence.includes(Number(read.id)),
+    });
+    if (candidates.length === 30) break;
+  }
+  return {
+    candidates,
+    guidance:
+      'Recent read candidates only. Check their version and scope. For missing observations call read_file directly on each declared artifact after final edits. A successful command alone does not observe file contents. ' +
+      bindHelp,
+  };
+}
+
 export class Verification {
   constructor(private store: Store) {}
   async record(
@@ -70,7 +127,11 @@ export class Verification {
   ) {
     const board = new TaskBoard(this.store).get(run),
       task = board.tasks.find((t) => t.id === taskId);
-    assert(task && board.revision === revision, 'PLAN_CHANGED', 'Read the latest task board.');
+    assert(
+      task && board.revision === revision,
+      'PLAN_CHANGED',
+      'Use inspect_plan to check the task and latest revision before record_verification.',
+    );
     assert(
       new Teams(this.store).authority(run, 'reviewer') || task.owner === run.id,
       'TASK_OWNER',
@@ -92,7 +153,7 @@ export class Verification {
     assert(
       row?.type === 'tool.completed',
       'VERIFICATION_EVIDENCE',
-      'Select a completed check result.',
+      'Select a completed check result. ' + bindHelp,
     );
     assert(
       rootRun(this.store, this.store.runHeader(row.run_id)) === board.id,
@@ -104,12 +165,13 @@ export class Verification {
     assert(
       evidence,
       'VERIFICATION_FAILED',
-      'Evidence is not a successful observed command or file read.',
+      'No successful observation for this task. Call read_file directly on its declared artifacts after final edits. ' +
+        bindHelp,
     );
     assert(
       board.tasks.length && task.evidence.includes(eventId),
       'VERIFICATION_EVIDENCE',
-      'Add the evidence to this task first.',
+      'Event ' + eventId + ' is not cited by this task. ' + bindHelp,
     );
     const current = await stamp(files, verificationPaths(task));
     assert(
@@ -144,6 +206,22 @@ export class Verification {
           'VERIFICATION_STALE',
           'Declared directory inputs changed after checking.',
         );
+    // A genuinely changed input takes precedence over a missing read. A
+    // command can validate an unchanged snapshot without reading any path.
+    const changed = Object.keys(current.files).filter(
+      (path) =>
+        !current.files[path] ||
+        evidence.before.files[path] !== current.files[path] ||
+        evidence.after.files[path] !== current.files[path],
+    );
+    assert(
+      !changed.length,
+      'VERIFICATION_STALE',
+      'Inputs changed or were absent during the check. Recheck the current version of ' +
+        pathList(changed) +
+        '. ' +
+        bindHelp,
+    );
     // Aggregate only real, successful, version-matching reads/checks cited by this task.
     const checked = new Set<string>();
     const contributors: string[] = [];
@@ -164,16 +242,17 @@ export class Verification {
       for (const path of v.checkedPaths || []) checked.add(path);
       contributors.push(r.run_id);
     }
-    for (const path of Object.keys(current.files))
-      assert(
-        current.complete &&
-          current.files[path] &&
-          (!task.artifacts.includes(path) || checked.has(path)) &&
-          evidence.before.files[path] === current.files[path] &&
-          evidence.after.files[path] === current.files[path],
-        'VERIFICATION_STALE',
-        'Artifacts changed, were omitted, or did not exist during the check. Recheck current files.',
-      );
+    const missing = task.artifacts.filter(
+      (path) => Object.hasOwn(current.files, path) && !checked.has(path),
+    );
+    assert(
+      !missing.length,
+      'VERIFICATION_MISSING_READS',
+      'No cited current file observations for ' +
+        pathList(missing) +
+        '. The selected check matches current inputs. Reuse matching reads or call read_file directly on each missing path. Do not rerun a command just to collect file reads. ' +
+        bindHelp,
+    );
     return this.store.transaction(() => {
       const latest = new TaskBoard(this.store).get(run);
       assert(latest.revision === revision, 'PLAN_CHANGED', 'Task changed while checking files.');

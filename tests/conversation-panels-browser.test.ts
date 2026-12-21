@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { chromium, expect } from '@playwright/test';
 import { createApp } from '../server/http/app.js';
+import type { Run } from '../shared/types.js';
 
 test(
   'live timeline changes keep one schedule panel, recovery card, follow-up and receipt',
@@ -143,8 +144,18 @@ test(
     };
     store.put('input', item);
     store.event(chat, run, 'input.requested', item);
+    const toggle = page.locator('.process-toggle').first();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByText('Progress 0', { exact: true })).toHaveCount(0);
     store.transition(run, 'interrupted');
     await expect(deferred).toHaveCount(1);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+    await expect(page.getByText('Progress 0', { exact: true })).toBeVisible();
+    await toggle.click();
+    await expect(page.locator('.input-card.deferred')).toBeVisible();
     await deferred.getByLabel('跳过此项').check();
     // An unresolved effect hides the follow-up while the run receipt remains.
     const effect = store.beginEffect(run, 'fixture', {});
@@ -161,6 +172,36 @@ test(
     await schedule.locator('.chat-schedule-manage').click();
     await expect(schedule.getByRole('button', { name: '添加定时任务' })).toHaveCount(1);
     assert.equal(store.list('scheduled-work').length, 0);
+    // A continuation has a new run ID. The interrupted run should retain its
+    // own disclosure and the new one should remain controllable while streaming.
+    const resumed = 'resumed-turn';
+    store.put('run', {
+      ...store.get<Run>('run', run),
+      id: resumed,
+      recoveredFrom: run,
+      status: 'running',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    store.event(chat, resumed, 'user.message', { text: 'Continue the report' });
+    store.event(chat, resumed, 'model.started', { model: 'fixture' });
+    await expect(page.locator('.process-toggle')).toHaveCount(2);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    const resumedToggle = page.locator('.process-toggle').last();
+    await expect(resumedToggle).toHaveAttribute('aria-expanded', 'true');
+    await resumedToggle.click();
+    store.event(chat, resumed, 'assistant.message', { text: 'More progress', final: false });
+    await expect(resumedToggle).toContainText('2 条记录');
+    await expect(page.getByText('More progress', { exact: true })).toHaveCount(0);
+    await resumedToggle.click();
+    await expect(page.getByText('More progress', { exact: true })).toBeVisible();
+    store.event(chat, resumed, 'assistant.message', { text: 'All done', final: true });
+    store.transition(resumed, 'completed');
+    await expect(resumedToggle).toContainText('此前过程');
+    await expect(resumedToggle).toHaveAttribute('aria-expanded', 'true');
+    await resumedToggle.click();
+    await expect(page.getByText('All done', { exact: true })).toBeVisible();
+    await expect(page.getByText('More progress', { exact: true })).toHaveCount(0);
     assert.deepEqual(errors, []);
   },
 );

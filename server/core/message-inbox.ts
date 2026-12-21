@@ -10,6 +10,7 @@ export interface MessageOptions {
   origin?: 'user' | 'resume';
 }
 export interface StartOptions extends MessageOptions {
+  boardSource?: { runId: string; revision: number; latestRunId: string };
   parentRunId?: string;
   depth?: number;
   fresh?: boolean;

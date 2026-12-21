@@ -466,10 +466,9 @@ export class TaskBoard {
     });
   }
   members(run: Run) {
-    const root = rootRun(this.store, run);
-    return this.store
-      .runMetadata()
-      .filter((r) => rootRun(this.store, r) === root)
+    const { id: root, tasks } = this.get(run);
+    return [this.store.runHeader(root), ...this.store.descendantRuns([root])]
+      .sort((a, b) => a.createdAt - b.createdAt)
       .map((r) => ({
         runId: r.id,
         name:
@@ -479,9 +478,7 @@ export class TaskBoard {
         depth: r.depth,
         role: r.id === root ? 'lead' : 'worker',
         unresolvedEffects: this.store.unknownEffects(r.conversationId).length,
-        tasks: this.get(run)
-          .tasks.filter((t) => t.owner === r.id)
-          .map((t) => t.id),
+        tasks: tasks.filter((t) => t.owner === r.id).map((t) => t.id),
       }));
   }
   handoff(run: Run, taskId: string, revision: number, targetId: string, reason: string) {

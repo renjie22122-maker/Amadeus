@@ -16,7 +16,7 @@ import { TaskBudget, timeLimitError } from './task-budget.js';
 import { uncertainEffects } from '../services/outcome-review.js';
 import { reconcileReceipts } from '../services/recovery.js';
 import { recoverOutputReport, type ScheduledWork } from '../services/scheduled-work.js';
-import { rootRun, TaskBoard } from '../services/task-board.js';
+import { rootRun } from '../services/task-board.js';
 import { allocatePreviews } from './attachment-preview.js';
 import { ModelRecovery, longRecoveryEnabled, smallerResponse } from './model-recovery.js';
 import { MemoryChecks } from '../services/memory-checks.js';
@@ -51,6 +51,9 @@ import { ToolExecutor } from './tool-executor.js';
 import { CognitiveController } from './cognitive-controller.js';
 import { notExecuted } from './plan-focus.js';
 import { UnattendedProgress } from './unattended-progress.js';
+import { inheritBoard } from './board-continuation.js';
+import { ExecutionProgress } from './execution-progress.js';
+import { PlanDelivery } from './plan-delivery.js';
 import { bindObservedFiles } from './unattended-verification.js';
 import { UnattendedWait } from './unattended-wait.js';
 import { ReceiptWait } from './receipt-wait.js';
@@ -340,6 +343,7 @@ export class Runtime implements TeamPort {
       updatedAt: now,
     });
     this.store.put('run', run);
+    inheritBoard(this.store, c, run, latest, message, options);
     this.budget.initialize(run);
     const eventId = options.parentRunId
       ? recordNotification(
@@ -591,7 +595,7 @@ export class Runtime implements TeamPort {
       const reportedCommandReceipts = new Set<string>();
       const recovery = new ModelRecovery();
       let reportReminders = 0;
-      let lastPlanCheck: string | undefined;
+      const planDelivery = new PlanDelivery(this.store);
       const cognitive = new CognitiveController(this.store);
       const unattendedWait = new UnattendedWait(this.store, this.bus);
       const receipts = new ReceiptWait(
@@ -600,6 +604,7 @@ export class Runtime implements TeamPort {
           executionSettings(this.config.get(), current).commandBackend === 'approval-host',
       );
       const progress = new UnattendedProgress(this.store, this.config);
+      const executionProgress = new ExecutionProgress(this.store);
       const canAdvance = () => (!run.maxSteps || steps < run.maxSteps) && this.budget.canRetry(run);
       const discardDraft = () => {
         if (!draft.count) return;
@@ -1207,6 +1212,22 @@ export class Runtime implements TeamPort {
             if (this.hasPending(key) || changedSettings()) continue;
           }
           if (canAdvance() && !reportOnly && progress.next(run, true)) continue;
+          if (!reportOnly && modelTools.length) {
+            const advance = executionProgress.next(run, result.message.content, canAdvance());
+            if (advance === 'redirect') continue;
+            if (advance === 'stalled') {
+              this.store.event(run.conversationId, key, 'assistant.message', {
+                messageId,
+                text: result.message.content,
+                final: false,
+                incomplete: true,
+              });
+              throw new AppError(
+                'STAGNATION',
+                '任务已暂停。助手仍停留在评估或建议阶段，尚未完成可核实的工作。可继续推进首个可验证批次。',
+              );
+            }
+          }
           // Wait for pending inputs, jobs and receipts before demanding final reports.
           const scheduled = run.scheduledTaskId
             ? this.store.maybe<ScheduledWork>('scheduled-work', run.scheduledTaskId)
@@ -1321,14 +1342,20 @@ export class Runtime implements TeamPort {
               continue;
             }
             if (error instanceof AppError && error.code === 'PLAN_INCOMPLETE') {
-              const board = new TaskBoard(this.store).get(run);
-              const check = JSON.stringify([board.id, board.revision, error.message]);
-              if (check === lastPlanCheck) throw error;
-              lastPlanCheck = check;
+              if (this.hasPending(key) || changedSettings()) continue;
+              const paused = planDelivery.assess(run, canAdvance() && !reportOnly);
+              if (!paused) continue;
+              this.store.event(run.conversationId, key, 'assistant.message', {
+                messageId,
+                text: result.message.content,
+                final: false,
+                incomplete: true,
+              });
+              throw new AppError('PLAN_INCOMPLETE', paused);
             }
             if (
               error instanceof AppError &&
-              ['PLAN_INCOMPLETE', 'CHALLENGE_OPEN', 'TEAM_REVIEW_PENDING'].includes(error.code) &&
+              ['CHALLENGE_OPEN', 'TEAM_REVIEW_PENDING'].includes(error.code) &&
               deliveryRepairs++ < 2
             ) {
               const message =

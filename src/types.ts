@@ -37,6 +37,26 @@ export interface UiState {
     embedding: Omit<Settings['embedding'], 'apiKey'> & { hasKey: boolean };
   };
 }
+export interface TaskBoardView {
+  id: string;
+  revision: number;
+  canContinue?: boolean;
+  continuation?: { sourceRunId: string; reportedDone?: number };
+  tasks: {
+    id: string;
+    title: string;
+    acceptance: string;
+    weight?: number;
+    priority?: number;
+    status: string;
+    gap?: string;
+    owner: string | null;
+    dependsOn: string[];
+    evidence: number[];
+    note: string;
+    verification?: { status: string; eventId: number; checkedBy: string; independent?: boolean };
+  }[];
+}
 export interface ConversationDetail {
   runs?: RunView[];
   hasOlderEvents?: boolean;
@@ -92,21 +112,8 @@ export interface ConversationDetail {
     tasks: string[];
     unresolvedEffects: number;
   }[];
-  taskBoard?: {
-    revision: number;
-    tasks: {
-      id: string;
-      title: string;
-      acceptance: string;
-      weight?: number;
-      status: string;
-      owner: string | null;
-      dependsOn: string[];
-      evidence: number[];
-      note: string;
-      verification?: { status: string; eventId: number; checkedBy: string };
-    }[];
-  } | null;
+  taskBoard?: TaskBoardView | null;
+  previousTaskBoards?: TaskBoardView[];
   conversation: Conversation;
   events: AgentEvent[];
   inputs: PendingInput[];

@@ -4128,6 +4128,11 @@ test('unfinished plan keeps its board and stops repeated unchanged completion ch
     const stopped = f.store.get<any>('run', run.id);
     assert.equal(stopped.termination.code, 'PLAN_INCOMPLETE');
     assert.equal(stopped.modelCalls, 2);
+    assert.match(stopped.error, /计划已暂停/);
+    assert.doesNotMatch(stopped.error, /Declared plan/);
+    const draft = f.store.eventsForRun(run.id, ['assistant.message']).at(-1)!;
+    assert.equal(draft.data.incomplete, true);
+    assert.equal(draft.data.final, false);
     assert.equal(f.store.get<any>('task-board', run.id).tasks[0].status, 'running');
     const { scheduledPlanContext } = await import('../server/services/scheduled-work.js');
     const job = { conversationId: 'chat', planSourceRunId: run.id } as any;
@@ -4268,5 +4273,208 @@ test('continuous plan repairs a premature handoff after a tool never started, wi
   } finally {
     await f.runtime.shutdown();
     f.store.close();
+  }
+});
+
+test('resume keeps reported work, verifies the existing file and finishes its dependent step', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'resume-plan-'));
+  await writeFile(join(root, 'report.txt'), 'already produced');
+  let step = 0;
+  const f = await setup({
+    complete: async (req) => {
+      step++;
+      if (step <= 2) return result('An artifact needs a check.');
+      const call = (name: string, args: object) =>
+        result('', [{ id: 's' + step, name, arguments: args }]);
+      if (step === 3) {
+        assert.ok(
+          req.messages.some(
+            (m) =>
+              m.content.includes('[Host plan continuation') &&
+              m.content.includes('"next":"report"'),
+          ),
+        );
+        return result('A command passed. We can stop here.');
+      }
+      if (step === 4) {
+        assert.ok(
+          req.messages.some((m) => m.content.includes('Use read_file for each missing artifact')),
+        );
+        return call('read_file', { path: 'report.txt' });
+      }
+      if (step === 5) {
+        const read = f.store
+          .events('chat')
+          .find((e) => e.type === 'tool.completed' && e.data.name === 'read_file')!;
+        return call('update_task', {
+          id: 'report',
+          status: 'done',
+          revision: 3,
+          evidence: [read.id],
+        });
+      }
+      if (step === 6) return result('Report is ready.');
+      if (step === 7) return call('read_clock', {});
+      if (step === 8) {
+        const clock = f.store
+          .events('chat')
+          .find((e) => e.type === 'tool.completed' && e.data.name === 'read_clock')!;
+        return call('update_task', {
+          id: 'clock',
+          status: 'done',
+          revision: 5,
+          evidence: [clock.id],
+        });
+      }
+      return result('Existing report checked and current time observed.');
+    },
+  });
+  try {
+    f.store.put('project', { id: 'p', folders: [root] });
+    f.store.put('conversation', { ...f.store.get<any>('conversation', 'chat'), projectId: 'p' });
+    const original = f.runtime.start('chat', 'Check the report and then the time.', 12);
+    f.store.put('task-board', {
+      id: original.id,
+      revision: 2,
+      tasks: [
+        {
+          id: 'report',
+          title: 'Report',
+          acceptance: 'Read the report',
+          dependsOn: [],
+          status: 'done',
+          artifacts: ['report.txt'],
+          owner: original.id,
+          evidence: [999],
+          note: 'Prepared',
+        },
+        {
+          id: 'clock',
+          title: 'Time',
+          acceptance: 'Check time',
+          dependsOn: ['report'],
+          status: 'pending',
+          owner: null,
+          evidence: [],
+          note: '',
+        },
+      ],
+    });
+    await until(() => !f.runtime.active('chat'));
+    assert.equal(f.store.runHeader(original.id).status, 'interrupted');
+    f.store.put('conversation', {
+      ...f.store.get<any>('conversation', 'chat'),
+      permission: 'auto',
+      continuousReview: true,
+    });
+    const r = f.runtime.submitMessage(
+      'chat',
+      'Continue the unfinished task. Inspect existing results first. Do not replay completed or unknown side effects.',
+      { origin: 'resume', attachmentIds: [], maxSteps: 12 },
+    );
+    await until(() => !f.runtime.active('chat'));
+    const run = f.store.runHeader(r.runId);
+    assert.equal(run.status, 'completed', String(run.error));
+    const board = f.store.get<any>('task-board', r.runId);
+    assert.equal(board.tasks[0].verification.status, 'checked');
+    assert.equal(board.tasks[1].status, 'done');
+    assert.deepEqual(f.store.get<any>('task-board', original.id).tasks[0].evidence, [999]);
+    assert.deepEqual(
+      f.store.eventsForRun(r.runId, ['tool.completed']).map((e) => e.data.name),
+      ['read_file', 'update_task', 'read_clock', 'update_task'],
+    );
+    assert.equal(step, 9);
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
+test('execution request that only receives repeated proposals pauses without false success', async () => {
+  const f = await setup({
+    complete: async () => result('不能在本轮完成所有接口。建议下一步先选一个批次。'),
+  });
+  try {
+    f.store.put('project', { id: 'p', folders: [f.dir] });
+    f.store.put('conversation', { ...f.store.get<any>('conversation', 'chat'), projectId: 'p' });
+    const run = f.runtime.start('chat', '继续推进，把所有接口逐项补齐并测试');
+    await until(() => !f.runtime.active('chat'));
+    const stopped = f.store.runHeader(run.id);
+    assert.equal(stopped.status, 'interrupted');
+    assert.equal(stopped.modelCalls, 2);
+    assert.equal(stopped.termination?.code, 'STAGNATION');
+    assert.equal(
+      f.store.eventsForRun(run.id, ['assistant.message']).some((e) => e.data.final),
+      false,
+    );
+    const question = f.runtime.start('chat', '现在所有接口都可用吗？');
+    await until(() => !f.runtime.active('chat'));
+    assert.equal(f.store.runHeader(question.id).status, 'completed');
+    assert.equal(f.store.runHeader(question.id).modelCalls, 1);
+    const limited = f.runtime.start('chat', '继续推进，把所有接口逐项补齐并测试', 1);
+    await until(() => !f.runtime.active('chat'));
+    assert.equal(f.store.runHeader(limited.id).status, 'interrupted');
+    assert.equal(f.store.runHeader(limited.id).modelCalls, 1);
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
+test('explicit historical plan selection checks both revisions and starts one scoped continuation', async () => {
+  const f = await setup({ complete: async () => result('Waiting for a missing dependency.') });
+  const { app } = await createApp({ directory: f.dir, runtime: f.runtime });
+  try {
+    const boot = await app.inject({ url: '/api/bootstrap', headers: { host: '127.0.0.1:8810' } });
+    const headers = {
+      host: '127.0.0.1:8810',
+      cookie: String(boot.headers['set-cookie']).split(';')[0],
+      'x-csrf-token': boot.json().csrf,
+    };
+    const prior = f.runtime.start('chat', 'Prepare an export', 3);
+    f.store.put('task-board', {
+      id: prior.id,
+      revision: 3,
+      tasks: [
+        {
+          id: 'export',
+          title: 'Export',
+          acceptance: 'Check rows',
+          status: 'blocked',
+          dependsOn: [],
+          note: 'Input missing',
+          evidence: [],
+          owner: prior.id,
+        },
+      ],
+    });
+    await until(() => !f.runtime.active('chat'));
+    const question = f.runtime.start('chat', 'What happened?');
+    await until(() => !f.runtime.active('chat'));
+    const view = async () =>
+      (await app.inject({ url: '/api/conversations/chat?limit=5', headers })).json();
+    assert.equal((await view()).previousTaskBoards[0].canContinue, true);
+    const select = (revision: number, latestRunId = question.id) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/conversations/chat/continue-board',
+        headers,
+        payload: { runId: prior.id, revision, latestRunId },
+      });
+    assert.equal((await select(2)).statusCode, 409);
+    assert.equal((await select(3, prior.id)).statusCode, 409);
+    assert.equal(f.store.runMetadata('chat').length, 2);
+    const response = await select(3);
+    assert.equal(response.statusCode, 200, response.body);
+    await until(() => !f.runtime.active('chat'));
+    const fresh = await view();
+    assert.equal(fresh.taskBoard.id, response.json().runId);
+    assert.equal(fresh.taskBoard.continuation.sourceRunId, prior.id);
+    assert.equal(fresh.taskBoard.tasks[0].status, 'blocked');
+    assert.deepEqual(fresh.previousTaskBoards, []);
+    assert.equal((await select(3)).statusCode, 409);
+    assert.equal(f.store.runMetadata('chat').length, 3);
+  } finally {
+    await app.close();
   }
 });

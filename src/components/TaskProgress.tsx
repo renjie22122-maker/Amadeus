@@ -1,6 +1,7 @@
 import { useState, useId } from 'react';
 import { ChevronUp, ChevronDown, ListChecks, ArrowUpRight } from 'lucide-react';
 import type { ConversationDetail, RunView } from '../types';
+import { complete, ended, verification } from '../task-board-view';
 export function TaskProgress({
   detail,
   run,
@@ -15,9 +16,40 @@ export function TaskProgress({
   const [open, setOpen] = useState(false),
     panelId = useId();
   const board = detail.taskBoard;
-  if (!board?.tasks.length) return null;
+  if (!board?.tasks.length) {
+    const previous = detail.previousTaskBoards?.[0];
+    if (!previous) return null;
+    const roots = (detail.runs || []).filter(
+      (r) => !r.parentRunId && r.conversationId === detail.conversation.id,
+    );
+    const index = roots.findIndex((r) => r.id === previous.id);
+    if (index < 0 || !ended(roots[index])) return null;
+    return (
+      <div className="task-progress">
+        <button
+          type="button"
+          className="task-progress-toggle"
+          onClick={() => onInspect('history-' + previous.id)}
+        >
+          <ListChecks size={16} />
+          <span className="task-progress-current">
+            {zh
+              ? `第 ${index + 1} 轮 · 此前未完成计划`
+              : `Turn ${index + 1} · Earlier unfinished plan`}
+          </span>
+          <small>
+            {previous.tasks.filter(complete).length}/{previous.tasks.length}{' '}
+            {zh ? '项已完成' : 'done'}
+          </small>
+          <ArrowUpRight size={15} />
+        </button>
+      </div>
+    );
+  }
   const tasks = board.tasks,
-    done = tasks.filter((t) => t.status === 'done').length;
+    done = tasks.filter(complete).length;
+  const review = tasks.filter((t) => t.status === 'done' && !complete(t)).length;
+  const paused = !!run && ended(run);
   const active = tasks.find((t) => t.status === 'running'),
     blocked = tasks.filter((t) => t.status === 'blocked');
   const running = tasks.filter((t) => t.status === 'running').length;
@@ -36,8 +68,12 @@ export function TaskProgress({
       : 'Needs your input'
     : run?.termination?.code === 'PLAN_INCOMPLETE'
       ? zh
-        ? '计划未完成 · 可继续'
-        : 'Plan unfinished · can continue'
+        ? board.canContinue
+          ? '计划未完成 · 可接续'
+          : '计划未完成'
+        : board.canContinue
+          ? 'Plan unfinished · can continue'
+          : 'Plan unfinished'
       : run?.status === 'interrupted'
         ? zh
           ? '任务已中断'
@@ -61,7 +97,7 @@ export function TaskProgress({
   const status = (s: string) =>
     ({
       pending: zh ? '待开始' : 'Pending',
-      running: zh ? '进行中' : 'Working',
+      running: paused ? (zh ? '已暂停' : 'Paused') : zh ? '进行中' : 'Working',
       done: zh ? '已提交' : 'Reported done',
       blocked: zh ? '受阻' : 'Blocked',
     })[s] || s;
@@ -86,29 +122,16 @@ export function TaskProgress({
           </header>
           <p className="muted">
             {zh
-              ? '数量表示执行者提交状态，不代表工作量百分比或独立验收通过。'
-              : 'Counts reflect reported completion, not effort percentage or independent acceptance.'}
+              ? '数量按执行记录统计，待核验项计入剩余。数量不代表实际工作量或人工验收。'
+              : 'Reported counts exclude outstanding checks. Counts do not measure effort or human acceptance.'}
           </p>
           <ol>
             {tasks.map((task) => {
               const member = detail.teamMembers?.find((m) => m.runId === task.owner);
               const deps = task.dependsOn.filter(
-                (id) =>
-                  tasks.find((t) => t.id === id)?.status !== 'done' ||
-                  tasks.find((t) => t.id === id)?.verification?.status === 'stale',
+                (id) => !tasks.some((t) => t.id === id && complete(t)),
               );
-              const verification =
-                task.verification?.status === 'stale'
-                  ? zh
-                    ? '证据已过期'
-                    : 'Evidence stale'
-                  : task.verification?.status === 'checked'
-                    ? zh
-                      ? '已绑定版本证据'
-                      : 'Version-bound evidence'
-                    : zh
-                      ? '未绑定版本证据'
-                      : 'No version-bound evidence';
+              const needsReview = task.status === 'done' && !complete(task);
               return (
                 <li key={task.id}>
                   <button
@@ -119,11 +142,18 @@ export function TaskProgress({
                       setOpen(false);
                     }}
                   >
-                    <span className={'task-progress-dot ' + task.status} />
+                    <span
+                      className={
+                        'task-progress-dot ' +
+                        (needsReview || (paused && task.status === 'running')
+                          ? 'pending'
+                          : task.status)
+                      }
+                    />
                     <span className="task-progress-copy">
                       <strong>{task.title}</strong>
                       <small>
-                        {status(task.status)} ·{' '}
+                        {needsReview ? (zh ? '待复核' : 'Needs review') : status(task.status)} ·{' '}
                         {task.owner
                           ? member?.role === 'lead'
                             ? zh
@@ -149,7 +179,7 @@ export function TaskProgress({
                           {deps.map((id) => tasks.find((t) => t.id === id)?.title || id).join(', ')}
                         </small>
                       )}
-                      {task.status === 'done' && <small>{verification}</small>}
+                      {task.status === 'done' && <small>{verification(task, zh)}</small>}
                       {task.status === 'blocked' && task.note && <small>{task.note}</small>}
                     </span>
                     <ArrowUpRight size={14} />
@@ -162,10 +192,10 @@ export function TaskProgress({
       )}
       <div className="task-progress-counts" role="status" aria-live="polite">
         <span>
-          {zh ? '已提交' : 'Reported done'} {done}
+          {zh ? '已完成' : 'Done'} {done}
         </span>
         <span>
-          {zh ? '进行中' : 'Working'} {running}
+          {status('running')} {running}
         </span>
         <span>
           {zh ? '待开始' : 'Pending'} {pending}
@@ -173,6 +203,11 @@ export function TaskProgress({
         {blocked.length > 0 && (
           <span>
             {zh ? '受阻' : 'Blocked'} {blocked.length}
+          </span>
+        )}
+        {review > 0 && (
+          <span>
+            {zh ? '待复核' : 'Needs review'} {review}
           </span>
         )}
         {queued > 0 && (
@@ -192,7 +227,7 @@ export function TaskProgress({
         <ListChecks size={16} />
         <span className="task-progress-current">{label}</span>
         <small>
-          {done}/{tasks.length} {zh ? '项已提交' : 'reported'}
+          {done}/{tasks.length} {zh ? '项已完成' : 'done'}
         </small>
         {open ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
       </button>

@@ -23,7 +23,7 @@ const ChatConnectionsPage = lazy(() =>
   import('./pages/ChatConnections').then((m) => ({ default: m.ChatConnectionsPage })),
 );
 import { ProcessHistory } from './components/ProcessHistory';
-import { collapsibleProcess } from './conversation-process';
+import { collapsibleProcess, isProcessStep, processIsOpen } from './conversation-process';
 import { WorkbenchProvider } from './components/Workbench';
 import { useScheduleNotifications } from './useScheduleNotifications';
 import { AttachmentPreview } from './components/AttachmentPreview';
@@ -39,6 +39,7 @@ import { TeamManagement } from './components/TeamManagement';
 import { TeamChat } from './components/TeamChat';
 import { ConversationStatus } from './components/ConversationStatus';
 import { DeferredFollowup, focusDeferredFollowup } from './components/DeferredFollowup';
+import { TaskBoardPanel } from './components/TaskBoardPanel';
 import { DisplaySettings } from './components/DisplaySettings';
 import { Attention } from './components/Attention';
 import { Elapsed } from './components/Elapsed';
@@ -450,7 +451,6 @@ export function App() {
             key={'steps-' + activity[0].id}
             events={activity}
             t={t}
-            quiet={activity.every((e) => folded.has(e.id))}
           />,
         );
         activity = [];
@@ -465,6 +465,8 @@ export function App() {
         .map((e) => [e.runId, e.id]),
     );
     const complete = new Set(currentRuns.filter((r) => r.status === 'completed').map((r) => r.id));
+    const delivered = (id: string) => complete.has(id) && finals.has(id);
+    const processOpen = (id: string) => processIsOpen(expandedProcesses[id], delivered(id));
     const lastByRun = new Map(all.filter((e) => e.runId).map((e) => [e.runId, e.id]));
     if (hasOlder)
       nodes.push(
@@ -482,7 +484,11 @@ export function App() {
     const folded = collapsibleProcess(all, currentRuns, detail?.inputs || []);
     const processes = new Map<
       string,
-      { index: number; segments: { index: number; nodes: any[] }[]; events: AgentEvent[] }
+      {
+        index: number;
+        segments: { index: number; first: number; nodes: any[] }[];
+        events: AgentEvent[];
+      }
     >();
     for (const e of all.slice(offset)) {
       if (folded.has(e.id)) flush();
@@ -582,39 +588,25 @@ export function App() {
             refresh={() => load(selected!)}
           />,
         );
-      } else if (
-        [
-          'command.background',
-          'command.progress',
-          'command.yielded',
-          'tool.started',
-          'tool.completed',
-          'model.started',
-          'context.compacting',
-          'context.compacted',
-          'cognitive.intervention',
-          'unattended.wait',
-          'unattended.wake',
-          'deferred.checked',
-          'model.protocol-repair',
-          'model.output_continuation',
-          'model.reconnecting',
-          'child.started',
-        ].includes(e.type)
-      )
-        activity.push(e);
+      } else if (isProcessStep(e)) activity.push(e);
       else if (e.type === 'run.status' && e.data.error) {
         flush();
         const deferred = /^Decisions deferred: (\d+)\./.exec(e.data.error);
         const openChecks = /Plan checks open: (\d+)\./.exec(e.data.error);
+        const pausedPlan = /^Declared plan has unfinished tasks: /.test(e.data.error);
+        const planNotice = pausedPlan || e.data.error.startsWith('计划已暂停。');
         nodes.push(
-          <div key={e.id} className={deferred ? 'notice' : 'notice error'}>
-            {deferred && language === 'zh'
-              ? `${deferred[1]} 项操作已暂缓，均未执行。` +
-                (openChecks
-                  ? `计划中另有 ${openChecks[1]} 项未完成或待核验。可指定跳过无关操作，继续剩余工作。`
-                  : '请核对暂缓记录，按需补充要求。')
-              : e.data.error}
+          <div key={e.id} className={deferred || planNotice ? 'notice' : 'notice error'}>
+            {pausedPlan
+              ? language === 'zh'
+                ? '此轮暂停时仍有未完成或待核验的任务。可在任务板查看进度。'
+                : 'This turn paused with unfinished work or verification due. See the task board for progress.'
+              : deferred && language === 'zh'
+                ? `${deferred[1]} 项操作已暂缓，均未执行。` +
+                  (openChecks
+                    ? `计划中另有 ${openChecks[1]} 项未完成或待核验。可指定跳过无关操作，继续剩余工作。`
+                    : '请核对暂缓记录，按需补充要求。')
+                : e.data.error}
             {deferred && e.runId === run?.id && heldInputs.length > 0 && (
               <button type="button" onClick={() => openFollowup()}>
                 {language === 'zh' ? '处理暂缓事项' : 'Resolve deferred items'}
@@ -635,11 +627,11 @@ export function App() {
           }
           let segment = group.segments.at(-1);
           if (!segment || nodes.length !== segment.index + 1) {
-            segment = { index: nodes.length, nodes: [] };
+            segment = { index: nodes.length, first: e.id, nodes: [] };
             group.segments.push(segment);
             nodes.push(null);
           }
-          segment.nodes.push(...rendered);
+          if (processOpen(e.runId)) segment.nodes.push(...rendered);
           group.events.push(e);
         }
       }
@@ -684,45 +676,51 @@ export function App() {
         language === 'zh'
           ? `${requests.length ? ` · ${requests.length} ${approvalsOnly ? '次审批' : '项请求'}` : ''}${pendingRequests ? ` · ${pendingRequests} 待处理（展开处理）` : ''}`
           : `${requests.length ? ` · ${requests.length} ${approvalsOnly ? 'approvals' : 'requests'}` : ''}${pendingRequests ? ` · ${pendingRequests} pending (expand to review)` : ''}`;
+      const open = processOpen(runId);
+      const history = delivered(runId);
       for (const segment of group.segments) {
         const contents: any[] = [];
-        for (const node of segment.nodes) {
-          const previous = contents.at(-1);
-          if (node.type === Activity && previous?.type === Activity) {
-            contents[contents.length - 1] = (
+        // Coalesce adjacent steps once. Repeated array spreads are quadratic in long runs.
+        for (let index = 0; index < segment.nodes.length; index++) {
+          const node = segment.nodes[index];
+          if (node.type === Activity) {
+            const events = [...node.props.events];
+            while (segment.nodes[index + 1]?.type === Activity)
+              events.push(...segment.nodes[++index].props.events);
+            contents.push(
               <Activity
                 zh={language === 'zh'}
-                key={previous.key}
-                events={[...previous.props.events, ...node.props.events]}
+                key={node.key}
+                events={events}
                 t={t}
-                quiet
-              />
+                quiet={history}
+              />,
             );
           } else contents.push(node);
         }
         nodes[segment.index] = (
           <div
-            key={'segment-' + runId + '-' + segment.index}
-            id={'segment-' + runId + '-' + segment.index}
+            key={'segment-' + runId + '-' + segment.first}
+            id={'segment-' + runId + '-' + segment.first}
             className="process-segment"
-            hidden={!expandedProcesses[runId]}
+            hidden={!open}
           >
-            {expandedProcesses[runId] ? contents : null}
+            {open ? contents : null}
           </div>
         );
       }
       nodes[group.index] = (
         <ProcessHistory
           key={'process-' + runId}
-          open={!!expandedProcesses[runId]}
+          open={open}
           onChange={(open) => setExpandedProcesses((previous) => ({ ...previous, [runId]: open }))}
           controls={group.segments
-            .map((segment) => 'segment-' + runId + '-' + segment.index)
+            .map((segment) => 'segment-' + runId + '-' + segment.first)
             .join(' ')}
           label={
             (language === 'zh'
-              ? `此前过程 · ${count} 条记录${messages ? ` · ${messages} 条模型回复` : ''}${tools ? ` · ${tools} 次工具调用` : ''}`
-              : `${count} previous events${messages ? ` · ${messages} assistant messages` : ''}${tools ? ` · ${tools} tool calls` : ''}`) +
+              ? `${history ? '此前过程' : '本轮过程'} · ${count} 条记录${messages ? ` · ${messages} 条模型回复` : ''}${tools ? ` · ${tools} 次工具调用` : ''}`
+              : `${count} ${history ? 'previous events' : 'run events'}${messages ? ` · ${messages} assistant messages` : ''}${tools ? ` · ${tools} tool calls` : ''}`) +
             approvalLabel +
             partialLabel
           }
@@ -732,7 +730,7 @@ export function App() {
     // Collapsed history presents the user's requests together. Expansion keeps
     // every event in its original slot; persisted chronology is never changed.
     for (const runId of processes.keys()) {
-      if (expandedProcesses[runId]) continue;
+      if (!delivered(runId) || processOpen(runId)) continue;
       const slots = nodes.flatMap((node, index) =>
         node?.type === Message &&
         node.props.event?.type === 'user.message' &&
@@ -1297,52 +1295,34 @@ export function App() {
                         ))}
                       </details>
                     )}
-                    {!!detail?.taskBoard?.tasks?.length && (
-                      <details className="team-panel">
-                        <summary>
-                          {language === 'zh'
-                            ? '任务计划（执行者记录）'
-                            : 'Task plan (author-reported)'}{' '}
-                          · {detail.taskBoard.tasks.filter((t: any) => t.status === 'done').length}/
-                          {detail.taskBoard.tasks.length}
-                        </summary>
-                        {detail.taskBoard.tasks.map((task: any) => (
-                          <div
-                            className="notice"
-                            key={task.id}
-                            id={'plan-task-' + task.id}
-                            tabIndex={-1}
-                          >
-                            <strong>{task.title}</strong>{' '}
-                            <span className="pill">{task.status}</span>
-                            <p>{task.acceptance}</p>
-                            <small>
-                              {language === 'zh' ? '验证' : 'Verification'}:{' '}
-                              {task.verification?.status === 'checked'
-                                ? language === 'zh'
-                                  ? '结果已记录并绑定版本（非独立验收）'
-                                  : 'Observed result bound to version (not independent review)'
-                                : task.verification?.status === 'stale'
-                                  ? language === 'zh'
-                                    ? '已过期，需要重新检查'
-                                    : 'Stale; recheck required'
-                                  : language === 'zh'
-                                    ? '执行者声明，未绑定版本'
-                                    : 'Author-reported; no version binding'}
-                            </small>
-                            <small>
-                              {task.id} · {task.dependsOn.join(', ')} · {task.owner || '—'}
-                            </small>
-                            {task.note && <p>{task.note}</p>}
-                            {!!task.evidence.length && (
-                              <p>
-                                {language === 'zh' ? '证据事件' : 'Evidence events'}:{' '}
-                                {task.evidence.join(', ')}
-                              </p>
-                            )}
-                          </div>
-                        ))}
-                      </details>
+                    {detail && selected && (
+                      <TaskBoardPanel
+                        key={selected}
+                        detail={detail}
+                        language={language}
+                        disabled={!!running || !run || heldInputs.length > 0}
+                        onContinue={async (runId, revision) => {
+                          if (selectedRef.current !== selected || !run)
+                            throw new Error(
+                              language === 'zh'
+                                ? '对话已切换，请重新核对。'
+                                : 'Conversation changed.',
+                            );
+                          await api(
+                            '/conversations/' + encodeURIComponent(selected) + '/continue-board',
+                            {
+                              runId,
+                              revision,
+                              latestRunId: run.id,
+                              language: language === 'zh' ? 'zh' : 'en',
+                            },
+                          );
+                          if (selectedRef.current === selected) stick.current = true;
+                          await Promise.all([load(selected, true), refresh()]).catch((e) =>
+                            notify(e.message),
+                          );
+                        }}
+                      />
                     )}
                     {!!detail?.unknownEffects.length && (
                       <details className="notice recovery-card" key={'recovery:' + selected}>

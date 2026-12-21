@@ -263,7 +263,9 @@ test('version-bound check becomes stale after edits and cannot use unrelated rea
       verification: { before: current, after: current, passed: true, checkedPaths: ['other.txt'] },
     });
     f.board.update(f.root, 'a', 4, 'done', [unrelated.id], '');
-    await assert.rejects(verify.record(f.root, files, 'a', 5, unrelated.id), /changed/);
+    await assert.rejects(verify.record(f.root, files, 'a', 5, unrelated.id), {
+      code: 'VERIFICATION_MISSING_READS',
+    });
   } finally {
     f.store.close();
   }

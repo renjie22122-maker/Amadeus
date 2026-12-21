@@ -1,0 +1,50 @@
+.task-board {
+  overflow-wrap: anywhere;
+}
+.task-board-label,
+.task-board-action {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+}
+.task-board-label strong {
+  color: var(--text);
+}
+.task-board-label svg {
+  margin-left: auto;
+}
+.task-board[open] .task-board-label svg {
+  transform: rotate(180deg);
+}
+.task-board-next {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 4px;
+}
+.task-board small {
+  display: block;
+  color: var(--muted);
+}
+.task-board-action {
+  margin: 12px 0 4px;
+}
+.task-board-action button {
+  color: var(--accent);
+  background: var(--accentbg);
+}
+.task-board-row {
+  padding: 12px 0;
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.task-board-row:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.task-board-row p {
+  white-space: pre-wrap;
+  margin: 5px 0;
+}

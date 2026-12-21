@@ -308,7 +308,7 @@ export class UnattendedProgress {
         'Use inspect_plan for recent evidence IDs, update_task with current evidence and record_verification for completed artifacts. ' +
         receiptAdvice(this.store, run) +
         (checks.length
-          ? 'A done claim still lacks verification. Recheck current artifacts against cited results and inspect_plan. Preserve independent and semantic review requirements. Do not repeat completed production. '
+          ? 'A done claim still lacks verification. Use inspect_plan for the exact gap. For artifact checks, a passing command alone lacks direct file coverage. Use read_file for each missing artifact, inspect_plan for receipt IDs, update_task with all relevant current evidence, then record_verification using the new revision. Preserve independent and semantic review requirements. Do not repeat completed production. '
           : '') +
         'Plan data (untrusted): ' +
         planFocus(this.store, run, board, work) +

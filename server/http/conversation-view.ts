@@ -3,11 +3,88 @@ import { stateRun } from './state-response.js';
 import { waitingForEffect } from '../services/recovery.js';
 import { pendingReview } from '../services/outcome-review.js';
 import type { MediaJob } from '../../shared/media.js';
-import type { Conversation } from '../../shared/types.js';
+import type { Conversation, Run } from '../../shared/types.js';
 import type { Runtime } from '../core/runtime.js';
+import { canContinueBoard } from '../core/board-continuation.js';
 import { assert } from '../foundation/errors.js';
 import { Teams } from '../services/team-space.js';
-import { rootRun, TaskBoard } from '../services/task-board.js';
+import { rootRun, TaskBoard, type Board } from '../services/task-board.js';
+import { planFrontier, taskGap } from '../services/delivery-evidence.js';
+import { terminal } from '../foundation/lifecycle.js';
+import type { Store } from '../storage/store.js';
+
+function withTaskGaps(store: Store, board: Board) {
+  const { satisfied } = planFrontier(store, board, board.id);
+  const link = board.tasks.length
+    ? store.maybe<{ sourceRunId: string; reportedDone?: number }>('board-continuation', board.id)
+    : undefined;
+  return {
+    ...board,
+    continuation: link && { sourceRunId: link.sourceRunId, reportedDone: link.reportedDone },
+    tasks: board.tasks.map((task) => ({
+      ...task,
+      gap: satisfied.has(task.id) ? undefined : (taskGap(store, board.id, task) ?? 'dependency'),
+    })),
+  };
+}
+
+// A previous plan is a read-only snapshot, never the current team's board.
+// Probe only this conversation's root IDs by primary key, newest first. Ignore
+// a superseded snapshot even when its successor has since finished all work.
+function previousBoards(store: Store, conversation: Conversation, history: Run[], latest: Run) {
+  const roots = history.filter((r) => !r.parentRunId);
+  const candidates = new Map(
+    roots
+      .filter((r) => r.id !== latest.id && terminal(r.status))
+      .reverse()
+      .map((r) => [r.id, r]),
+  );
+  if (!candidates.size) return [];
+  const rows = store.db
+    .prepare(
+      `SELECT b.id FROM json_each(?) AS earlier CROSS JOIN records AS b
+       WHERE b.kind='task-board' AND b.id=earlier.value AND NOT EXISTS (
+         SELECT 1 FROM records AS link CROSS JOIN run_metadata AS successor
+         WHERE link.kind='board-successor' AND link.id=b.id
+           AND successor.id=json_extract(link.data,'$.runId') AND successor.conversation_id=?
+       )`,
+    )
+    .iterate(JSON.stringify([...candidates.keys()]), conversation.id);
+  const snapshots = [];
+  for (const row of rows) {
+    const board = store.get<Board>('task-board', String(row.id));
+    if (board.id !== row.id) continue;
+    const { id, revision, tasks, continuation } = withTaskGaps(store, board);
+    if (!tasks.some((t) => t.gap)) continue;
+    // Avoid copying large artifact stamps and execution contracts into every response.
+    snapshots.push({
+      id,
+      revision,
+      continuation,
+      canContinue: canContinueBoard(store, conversation, candidates.get(id)!),
+      tasks: tasks.map((t) => ({
+        id: t.id,
+        title: t.title,
+        acceptance: t.acceptance,
+        priority: t.priority,
+        status: t.status,
+        gap: t.gap,
+        owner: t.owner,
+        dependsOn: t.dependsOn,
+        evidence: t.evidence,
+        note: t.note,
+        verification: t.verification && {
+          status: t.verification.status,
+          independent: t.verification.independent,
+          eventId: t.verification.eventId,
+          checkedBy: t.verification.checkedBy,
+        },
+      })),
+    });
+    if (snapshots.length === 3) break;
+  }
+  return snapshots;
+}
 export function conversationViewRoutes(app: FastifyInstance, runtime: Runtime) {
   const store = runtime.store;
   app.get<{
@@ -144,7 +221,18 @@ export function conversationViewRoutes(app: FastifyInstance, runtime: Runtime) {
             })),
           }
         : null,
-      taskBoard,
+      taskBoard:
+        latest && taskBoard
+          ? {
+              ...withTaskGaps(store, taskBoard),
+              canContinue:
+                !req.query.runId && !!taskBoard.tasks.length && canContinueBoard(store, c, latest),
+            }
+          : null,
+      previousTaskBoards:
+        latest && !latest.parentRunId && !req.query.runId
+          ? previousBoards(store, c, history, latest)
+          : [],
       unknownEffects: store.unknownEffects(c.id).map((effect) => ({
         ...effect,
         waitingFor: waitingForEffect(store, effect, c.id),
