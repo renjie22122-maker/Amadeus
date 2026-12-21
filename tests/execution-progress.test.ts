@@ -36,6 +36,48 @@ function fixture(t: TestContext, prompt = request) {
   return { chat, run, event, store, tool, next };
 }
 
+test('a rejected timer cannot silently finish an explicit unattended work request', (t) => {
+  for (const kind of [
+    'invalid',
+    'approval',
+    'scope',
+    'unknown',
+    'created',
+    'late',
+    'other',
+  ] as const) {
+    const f = fixture(
+      t,
+      kind === 'other' ? '帮我设定时提醒' : '持续完成项目直到全部完成，可以启用定时唤醒',
+    );
+    const name = 'schedule_followup';
+    const host = { name, callId: 's' };
+    f.tool('read_clock');
+    f.event('tool.started', host);
+    f.event('tool.completed', {
+      ...host,
+      outcome: {
+        status:
+          kind === 'approval'
+            ? 'denied'
+            : kind === 'unknown'
+              ? 'unknown'
+              : kind === 'created'
+                ? 'succeeded'
+                : 'not_started',
+        code: kind === 'scope' ? 'SCOPE' : 'SCHEDULE_LIMIT',
+        executionStarted: false,
+      },
+    });
+    f.tool('inspect_schedules');
+    if (kind === 'late') f.event('user.message', { text: '停止', origin: 'user' });
+    assert.equal(f.next('自动唤醒未能建立。'), kind === 'invalid' ? 'redirect' : undefined, kind);
+    if (kind === 'invalid') {
+      assert.match(f.run.checkpoints.at(-1)!.content, /independent project work/);
+      assert.equal(f.next('定时器没有创建。'), 'stalled');
+    }
+  }
+});
 test('after inventory only, give one execution reminder without changing authority', (t) => {
   const { chat, run, store, event, tool, next } = fixture(t);
   tool('inspect_plan');

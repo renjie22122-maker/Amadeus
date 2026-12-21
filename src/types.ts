@@ -43,6 +43,7 @@ export interface TaskBoardView {
   canContinue?: boolean;
   canRecheck?: boolean;
   canSupplement?: boolean;
+  previousVerified?: number;
   modelReviewEnabled?: boolean;
   shareProjectChecks?: boolean;
   modelReviewState?: 'pending' | 'complete' | 'failed' | 'limited';

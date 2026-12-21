@@ -66,6 +66,43 @@ test('a model suggestion or a matching artifact cannot replace an outstanding ac
   }
 });
 
+test('a previous verification count never claims completion of the current version', () => {
+  const previous: TaskBoardView = {
+    id: 'old',
+    revision: 1,
+    previousVerified: 1,
+    tasks: [
+      { ...task, gap: 'artifact-check' },
+      { ...task, id: 'publish', status: 'pending', gap: 'unfinished', dependsOn: ['report'] },
+    ],
+  };
+  const detail = {
+    previousTaskBoards: [previous],
+    conversation: { id: 'chat' },
+    events: [],
+    inputs: [],
+    runs: [
+      { id: 'old', conversationId: 'chat', status: 'interrupted' },
+      { id: 'new', conversationId: 'chat', status: 'running' },
+    ],
+  } as unknown as ConversationDetail;
+  for (const language of ['zh', 'en']) {
+    const zh = language === 'zh';
+    for (const html of [
+      renderToStaticMarkup(createElement(TaskBoardPanel, { detail, language })),
+      renderToStaticMarkup(createElement(TaskProgress, { detail, zh, onInspect: () => {} })),
+    ]) {
+      assert.match(
+        html,
+        zh
+          ? /上次产物核验通过 1\/2 · 当前版本和依赖待复核/
+          : /Last artifact check passed 1\/2 · Current version and dependencies need review/,
+      );
+      assert.doesNotMatch(html, /已完成 [01]\/2|[01]\/2 项已完成|[01]\/2 done|Done [01]\/2/);
+    }
+  }
+});
+
 test('the panel separates later references, evidence and model advice in both languages', () => {
   const board: TaskBoardView = {
     id: 'turn',

@@ -13,6 +13,7 @@ import {
 } from '../server/services/scheduled-work.js';
 import { scheduledWorkRoutes } from '../server/http/scheduled-work.js';
 import { installScheduledTools } from '../server/tools/scheduled-tools.js';
+import { NotStartedError } from '../server/foundation/errors.js';
 function fixture(t: any) {
   const dir = mkdtempSync(join(tmpdir(), 'scheduled-work-'));
   const store = new Store(join(dir, 'db'));
@@ -176,6 +177,47 @@ test('batch continuation rejects plans and consumed receipts; a concrete blocker
   assert.equal(f.calls.length, 1);
   assert.equal(f.store.get<any>('scheduled-work', 's').error, 'Input project is missing');
 });
+test('HTTP distinguishes a project timer from queue work and keeps invalid legacy timers pausable', async (t) => {
+  const f = fixture(t);
+  const app = Fastify();
+  scheduledWorkRoutes(app, f.store, f.runtime.config);
+  t.after(() => app.close());
+  const timer = {
+    conversationId: 'c',
+    prompt: 'Continue the project',
+    dueAt: 1000,
+    intervalMs: 1200000,
+    maxRuns: 24,
+    endAt: 30000000,
+  };
+  const url = '/api/scheduled-work';
+  const rejected = await app.inject({
+    method: 'POST',
+    url,
+    payload: { ...timer, continueBatches: true },
+  });
+  assert.match(rejected.json().message, /omit continueBatches/);
+  assert.equal(f.store.list('scheduled-work').length, 0);
+  const created = await app.inject({ method: 'POST', url, payload: timer });
+  assert.equal(created.statusCode, 200);
+  assert.equal(created.json().verifyExternalOutputs, undefined);
+  f.save({ ...timer, continueBatches: true });
+  const paused = await app.inject({
+    method: 'PATCH',
+    url: url + '/s',
+    payload: { enabled: false },
+  });
+  assert.equal(paused.statusCode, 200);
+  assert.equal(paused.json().enabled, false);
+  const resumed = await app.inject({
+    method: 'PATCH',
+    url: url + '/s',
+    payload: { enabled: true },
+  });
+  assert.match(resumed.json().message, /omit continueBatches/);
+  assert.equal(f.store.get<any>('scheduled-work', 's').enabled, false);
+});
+
 test('HTTP edit preserves omitted fields; running edit denied, pause accepted; history can be acknowledged', async (t) => {
   const f = fixture(t);
   const app = Fastify();
@@ -424,6 +466,135 @@ test('model deferral only slows approved cadence and does not reset launch bound
   assert.equal(f.calls.length, 1);
   f.scheduler.tick(240000);
   assert.equal(f.calls.length, 2);
+});
+test('schedule validation never starts effects, but post-write loss is not reclassified as a rejection', async (t) => {
+  const f = fixture(t);
+  const defs: any[] = [];
+  installScheduledTools({ add: (d: any) => defs.push(d) } as any);
+  const create = defs.find((d) => d.name === 'schedule_followup');
+  const phases: string[] = [];
+  const ctx: any = {
+    store: f.store,
+    run: { id: 'r', conversationId: 'c' },
+    conversation: f.store.get('conversation', 'c'),
+    config: f.runtime.config,
+    beforeExecution: () => phases.push('effect'),
+    inputs: {
+      request: async () => {
+        phases.push('approval');
+      },
+    },
+  };
+  const timer = {
+    dueAt: Date.now() + 60000,
+    prompt: 'ordinary work',
+    intervalMs: 1200000,
+    maxRuns: 24,
+  };
+  for (const extra of [
+    { continueCurrentPlan: true },
+    { continueBatches: true },
+    { externalQueuePort: 1234 },
+    { waitFor: [{ kind: 'run', id: 'missing' }] },
+    { jobId: 'missing' },
+    { wakeOnOwnJobs: true, destination: 'new-chat' },
+  ]) {
+    await assert.rejects(
+      () => create.run({ ...timer, ...extra }, ctx),
+      (e: any) => e instanceof NotStartedError,
+    );
+  }
+  assert.equal(phases.length, 0);
+  ctx.inputs.request = async () => {
+    f.store.event('c', 'r', 'user.message', { origin: 'user', text: 'stop' });
+  };
+  await assert.rejects(
+    () => create.run(timer, ctx),
+    (e: any) => e.code === 'REVIEW_INSTRUCTIONS_CHANGED',
+  );
+  assert.equal(phases.length, 0);
+  assert.equal(f.store.list('scheduled-work').length, 0);
+  ctx.inputs.request = async () => phases.push('approval');
+  const put = f.store.put.bind(f.store);
+  f.store.put = ((kind: string, data: any) => {
+    const v = put(kind, data);
+    if (kind === 'scheduled-work') {
+      phases.push('stored');
+      throw Error('lost acknowledgement');
+    }
+    return v;
+  }) as typeof f.store.put;
+  await assert.rejects(
+    () => create.run(timer, ctx),
+    (e: any) => !(e instanceof NotStartedError) && e.message === 'lost acknowledgement',
+  );
+  assert.deepEqual(phases, ['approval', 'effect', 'stored']);
+  assert.equal(f.store.list('scheduled-work').length, 1);
+});
+
+test('a bounded local timer uses at most one ordinary interval after a pre-tool network failure', (t) => {
+  for (const reason of [
+    'network',
+    'tool',
+    'child',
+    'cancelled',
+    'unbounded',
+    'late',
+    'new-chat',
+    'expired',
+    'unknown',
+    'paused',
+  ]) {
+    const f = fixture(t);
+    f.save({
+      intervalMs: 60000,
+      ...(reason !== 'unbounded' ? { maxRuns: 3 } : {}),
+      ...(reason === 'new-chat' ? { destination: 'new-chat' } : {}),
+      ...(reason === 'expired' ? { endAt: 5000 } : {}),
+    });
+    f.scheduler.tick(1);
+    const fail = (id: string) =>
+      f.store.put('run', {
+        ...f.store.runHeader(id),
+        scheduledTaskId: 's',
+        status: 'interrupted',
+        termination: {
+          code: 'MODEL_NETWORK',
+          category: reason === 'cancelled' ? 'cancelled' : 'execution',
+          recoverable: true,
+        },
+      });
+    const first = f.calls[0].runId;
+    fail(first);
+    if (reason === 'tool') f.store.event('c', first, 'tool.started', { name: 'run_command' });
+    if (reason === 'child')
+      f.store.put('run', {
+        id: 'child',
+        parentRunId: first,
+        conversationId: 'peer',
+        status: 'running',
+      });
+    if (reason === 'unknown') f.store.beginEffect(first, 'write_file', {});
+    if (reason === 'paused')
+      f.store.put('scheduled-work', { ...f.store.get<any>('scheduled-work', 's'), enabled: false });
+    f.scheduler.tick(2);
+    if (reason === 'late')
+      f.store.put('input', { id: 'approval', runId: first, status: 'pending' });
+    const scheduler = new ScheduledWorkService(f.store, f.runtime);
+    scheduler.tick(60001);
+    assert.equal(f.calls.length, 1);
+    scheduler.tick(60002);
+    assert.equal(f.calls.length, reason === 'network' ? 2 : 1, reason);
+    if (reason === 'network') {
+      assert.match(f.calls[1].prompt, /before using tools/);
+      fail(f.calls[1].runId);
+      scheduler.tick(60003);
+      scheduler.tick(180010);
+      assert.equal(f.calls.length, 2);
+      assert.equal(f.store.get<any>('scheduled-work', 's').status, 'needs_attention');
+    }
+    scheduler.close();
+  }
 });
 test('model update preserves task identity and refuses changes during approval', async (t) => {
   const f = fixture(t);

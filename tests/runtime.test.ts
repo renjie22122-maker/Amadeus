@@ -82,6 +82,90 @@ test('plain answer finishes in one model call without compulsory finish or revie
   f.store.close();
 });
 
+test('invalid wake can be corrected in the same run with a single scheduling approval and no phantom effect', async () => {
+  const timer = {
+    prompt: 'Continue ordinary project work',
+    dueAt: Date.now() + 1200000,
+    intervalMs: 1200000,
+    maxRuns: 24,
+    endAt: Date.now() + 8 * 3600000,
+  };
+  let calls = 0;
+  const f = await setup({
+    complete: async (req) => {
+      calls++;
+      if (calls === 1)
+        return result('', [
+          {
+            id: 'invalid',
+            name: 'schedule_followup',
+            arguments: { ...timer, continueBatches: true },
+          },
+        ]);
+      if (calls === 2) {
+        const error = req.messages.find((m) => m.callId === 'invalid')?.content ?? '';
+        assert.match(error, /SCHEDULE_LIMIT/);
+        assert.match(error, /omit continueBatches/i);
+        assert.ok(
+          req.messages.some((m) => m.content.includes('Configuration was rejected before storage')),
+        );
+        return result('', [{ id: 'inspect', name: 'inspect_schedules', arguments: {} }]);
+      }
+      if (calls === 3)
+        return result('', [{ id: 'corrected', name: 'schedule_followup', arguments: timer }]);
+      return result('Created the requested reminder.');
+    },
+  });
+  try {
+    f.config.save({ ...f.config.get(), approveFileWrites: true });
+    f.store.put('conversation', {
+      ...f.store.get<any>('conversation', 'chat'),
+      permission: 'auto',
+      continuousReview: true,
+    });
+    const requests: any[] = [];
+    f.runtime.inputs.request = async (_run, _kind, payload) => {
+      requests.push(payload);
+      return 'Approved';
+    };
+    const run = f.runtime.start('chat', 'Use a bounded same-chat follow-up for project work');
+    await until(() =>
+      ['completed', 'interrupted', 'failed'].includes(f.store.runHeader(run.id).status),
+    );
+    assert.equal(f.store.runHeader(run.id).status, 'completed');
+    const events = f.store.eventsForRun(run.id, ['tool.completed']);
+    assert.deepEqual(
+      events.map((e) => e.data.outcome.status),
+      ['not_started', 'succeeded', 'succeeded'],
+    );
+    assert.equal(events[0].data.outcome.executionStarted, false);
+    assert.equal(events[0].data.outcome.effectId, undefined);
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].reason, /Schedule future/);
+    const saved = f.store.list<any>('scheduled-work');
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].maxRuns, 24);
+    assert.equal(saved[0].endAt, timer.endAt);
+    assert.equal(saved[0].verifyExternalOutputs, undefined);
+    assert.equal(f.store.unknownEffects('chat').length, 0);
+    assert.equal(f.store.runHeader(run.id).recoveryOnly, false);
+    assert.equal(
+      f.store.eventsForRun(run.id, ['file.changes-limited', 'effect.unknown']).length,
+      0,
+    );
+    assert.deepEqual(
+      f.store.db
+        .prepare('SELECT state FROM effects WHERE run_id=?')
+        .all(run.id)
+        .map((x) => x.state),
+      ['completed'],
+    );
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
 test('verified schedule gets one same-run chance to advance and report after a prose-only answer', async () => {
   let calls = 0;
   const receipt = '12345678-1234-1234-1234-123456789abc';

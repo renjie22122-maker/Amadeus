@@ -342,6 +342,76 @@ async function laterReview(t: TestContext, peer = false) {
   return { ...f, run, receipt, decision, script, c };
 }
 
+test('a later read keeps a previous count separate, then reuses only a freshly matched assessment', async (t) => {
+  const f = await laterReview(t);
+  const view = () => reviewedTasks(f.runtime, f.chat, f.source, f.original());
+  assert.equal((await f.review(true)).tasks[0].gap, undefined);
+  const read = { ...f.run, id: 'read-only', createdAt: 3, status: 'running' as const };
+  f.store.put('run', read);
+  const stale = view();
+  assert.equal(stale.canRecheck, false);
+  assert.equal(stale.previousVerified, 1);
+  assert.ok(stale.tasks[0].gap);
+  assert.equal(stale.tasks[0].autoReview, undefined);
+  assert.equal(stale.modelReviewState, undefined);
+  f.store.event(f.chat.id, read.id, 'tool.started', {
+    callId: 'peek',
+    name: 'read_file',
+    arguments: { path: '@0/report.txt' },
+  });
+  const hint = f.store.event(f.chat.id, read.id, 'tool.completed', {
+    callId: 'peek',
+    name: 'read_file',
+    outcome: { status: 'succeeded', code: 'OK' },
+  });
+  f.store.put('run', { ...read, status: 'completed' });
+  const fresh = await f.review();
+  assert.equal(fresh.previousVerified, undefined);
+  assert.equal(fresh.tasks[0].gap, undefined);
+  assert.ok(fresh.tasks[0].autoReview?.references.includes(hint.id));
+  assert.equal(f.requests.length, 1);
+  await writeFile(f.output, 'a newer version without a receipt');
+  const different = await f.review();
+  assert.ok(different.tasks[0].gap);
+  assert.notEqual(different.tasks[0].autoReview?.recheck?.state, 'passed');
+  assert.equal(different.previousVerified, undefined);
+});
+
+test('historical artifact counts do not mark blocked dependencies complete', async (t) => {
+  const f = await laterReview(t);
+  const board = f.original();
+  const task = board.tasks[0];
+  const upstream = {
+    ...task,
+    id: 'upstream',
+    status: 'pending' as const,
+    artifacts: [],
+    evidence: [],
+    dependsOn: [],
+  };
+  board.tasks = [upstream, { ...task, dependsOn: [upstream.id] }];
+  f.store.put('task-board', board);
+  const view = await f.review(true);
+  assert.equal(view.tasks[1].autoReview?.state, 'verified');
+  assert.equal(view.tasks[1].gap, 'dependency');
+  f.store.put('run', { ...f.run, id: 'next-turn', createdAt: 3 });
+  const stale = reviewedTasks(f.runtime, f.chat, f.source, board);
+  assert.equal(stale.previousVerified, 1);
+  assert.ok(stale.tasks.every((item) => item.gap && !item.autoReview));
+});
+
+test('historical check counts require the same workspace, report revision and model permission', async (t) => {
+  const f = await laterReview(t);
+  await f.review(true);
+  f.store.put('run', { ...f.run, id: 'new', createdAt: 3 });
+  const view = (c = f.chat, board = f.original()) => reviewedTasks(f.runtime, c, f.source, board);
+  assert.equal(view().previousVerified, 1);
+  assert.equal(view({ ...f.chat, archived: true }).previousVerified, undefined);
+  assert.equal(view(f.chat, { ...f.original(), revision: 99 }).previousVerified, undefined);
+  f.store.remove('board-review-preference', f.chat.id);
+  assert.equal(view().previousVerified, undefined);
+});
+
 test('a checked replacement is reflected immediately, reused on resume and invalidated after edits', async (t) => {
   const f = await laterReview(t);
   const old = f.original();
@@ -471,7 +541,16 @@ test('receipt sharing is bilateral, scoped, redacted and revocable', async (t) =
     JSON.stringify(f.requests[0].messages),
     /PRIVATE_PEER_TEXT|PRIVATE_RAW_OUTPUT/,
   );
+  f.store.put('run', { ...f.run, id: 'new-peer-turn', createdAt: 3 });
+  const prior = reviewedTasks(f.runtime, f.chat, f.source, f.original());
+  assert.equal(prior.previousVerified, 1);
+  assert.ok(prior.tasks[0].gap);
+  assert.equal(prior.tasks[0].autoReview, undefined);
   f.store.remove('board-review-preference', f.c.id);
+  assert.equal(
+    reviewedTasks(f.runtime, f.chat, f.source, f.original()).previousVerified,
+    undefined,
+  );
   assert.ok(reviewedTasks(f.runtime, f.chat, f.source, f.original()).tasks[0].gap);
   assert.deepEqual(reviewPeers(f.runtime, f.chat), []);
 });

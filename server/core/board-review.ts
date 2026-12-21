@@ -10,6 +10,7 @@ import { outstanding } from '../services/deferred-work.js';
 import type { BoardReport } from '../services/board-recheck.js';
 import {
   boardScope,
+  boardReports,
   currentReport,
   receiptScope,
   digest,
@@ -256,20 +257,7 @@ export async function recheckBoard(
   }
 }
 
-export function reviewedTasks(runtime: Runtime, c: Conversation, run: Run, board: Board) {
-  const { store } = runtime;
-  if (!board.tasks.length)
-    return {
-      tasks: [],
-      canRecheck: false,
-      canSupplement: false,
-      shareProjectChecks: undefined,
-      modelReviewEnabled: undefined,
-      modelReviewState: undefined,
-    };
-  const report = currentReport(store, c, board, reviewPeers(runtime, c));
-  const available = board.tasks.some((t) => t.artifacts?.length) && eligibleBoard(store, c, run);
-  const modelKey = enabledReview(runtime, c);
+function projectedTasks(store: Store, board: Board, report?: BoardReport, modelKey?: string) {
   const displayModel = modelKey && report?.modelKey === modelKey;
   const results = new Map(report?.findings.map((f) => [f.taskId, f.review]));
   const rows = board.tasks.map((task) => {
@@ -292,12 +280,40 @@ export function reviewedTasks(runtime: Runtime, c: Conversation, run: Run, board
     for (const t of rows)
       if (!t.gap && (t.dependsOn ?? []).every((id) => done.has(id))) done.add(t.id);
   } while (done.size !== prior);
-  const tasks = rows.map((t) => ({
+  return rows.map((t) => ({
     ...t,
     gap: done.has(t.id) ? undefined : (t.gap ?? 'dependency'),
   }));
+}
+
+export function reviewedTasks(runtime: Runtime, c: Conversation, run: Run, board: Board) {
+  const { store } = runtime;
+  if (!board.tasks.length)
+    return {
+      tasks: [],
+      canRecheck: false,
+      canSupplement: false,
+      shareProjectChecks: undefined,
+      modelReviewEnabled: undefined,
+      modelReviewState: undefined,
+      previousVerified: undefined,
+    };
+  const { current: report, previous } = boardReports(store, c, board, reviewPeers(runtime, c));
+  const available = board.tasks.some((t) => t.artifacts?.length) && eligibleBoard(store, c, run);
+  const modelKey = enabledReview(runtime, c);
+  const displayModel = modelKey && report?.modelKey === modelKey;
+  // No previous verdicts, artifact data or evidence enter the current rows.
+  const previousVerified =
+    previous &&
+    (!previous.modelKey ||
+      (previous.modelKey === modelKey && previous.modelRecipe === reviewRecipe))
+      ? projectedTasks(store, board, previous, modelKey).filter(
+          (t) => t.autoReview?.state === 'verified',
+        ).length
+      : undefined;
   return {
-    tasks,
+    tasks: projectedTasks(store, board, report, modelKey),
+    previousVerified: previousVerified || undefined,
     canRecheck: !!available,
     canSupplement: available && maySupplement(store, report, modelKey),
     shareProjectChecks: available && modelKey ? sharing(store, c.id) : undefined,

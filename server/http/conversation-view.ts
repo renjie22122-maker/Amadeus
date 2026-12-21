@@ -35,6 +35,7 @@ function boardSummary(runtime: Runtime, conversation: Conversation, source: Run,
     modelReviewEnabled,
     modelReviewState,
     shareProjectChecks,
+    previousVerified,
   } = withTaskGaps(runtime, conversation, source, board);
   return {
     id,
@@ -45,6 +46,7 @@ function boardSummary(runtime: Runtime, conversation: Conversation, source: Run,
     modelReviewEnabled,
     shareProjectChecks,
     modelReviewState,
+    previousVerified,
     canContinue: tasks.some((t) => t.gap) && canContinueBoard(runtime.store, conversation, source),
     tasks: tasks.map((t) => ({
       id: t.id,

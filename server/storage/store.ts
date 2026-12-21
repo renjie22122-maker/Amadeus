@@ -641,9 +641,32 @@ export class Store {
         ? this.selectedEvents(conversationId, ['effect.unknown', 'input.answered'])
         : [],
       resolved: string[] = [];
+    const refusals = new Map<string, AgentEvent[]>();
+    for (const event of events) {
+      if (event.type !== 'effect.unknown') continue;
+      const key = event.data.effectId;
+      const entries = refusals.get(key);
+      if (entries) entries.push(event);
+      else refusals.set(key, [event]);
+    }
     for (const e of unresolved) {
-      const failure = events.find((v) => v.type === 'effect.unknown' && v.data.effectId === e.id)
-        ?.data.reason;
+      const failures = refusals.get(e.id) ?? [];
+      const refusal = failures[0];
+      const failure = refusal?.data.reason;
+      const schedule =
+        e.tool === 'schedule_followup' ||
+        e.tool === 'update_scheduled_followup' ||
+        e.tool === 'delete_scheduled_followup';
+      // Only an unambiguous host rejection can close a legacy schedule write.
+      // Early edit/delete records omitted the tool name. Creation must include it.
+      if (
+        schedule &&
+        (failures.length !== 1 ||
+          refusal.runId !== e.run_id ||
+          (refusal.data.tool !== e.tool &&
+            !(refusal.data.tool === undefined && e.tool !== 'schedule_followup')))
+      )
+        continue;
       let reason = '';
       if (
         (e.tool === 'update_scheduled_followup' &&
@@ -655,7 +678,7 @@ export class Store {
         reason =
           'Schedule mutation was rejected at the active-run guard before approval or storage.';
       if (
-        e.tool === 'update_scheduled_followup' &&
+        (e.tool === 'schedule_followup' || e.tool === 'update_scheduled_followup') &&
         failure ===
           'Tool error: [SCHEDULE_LIMIT] Job completion wakes require a bounded recurring local same-chat schedule.'
       )
@@ -691,7 +714,21 @@ export class Store {
           reason = 'Interrupted while awaiting approval; no approval was granted.';
       }
       if (reason) {
-        this.resolveEffect(e.id, 'Automatic reconciliation: ' + reason + ' No replay performed.');
+        const note = 'Automatic reconciliation: ' + reason + ' No replay performed.';
+        if (schedule) {
+          this.transaction(() => {
+            this.resolveEffect(e.id, note);
+            this.event(conversationId, e.run_id, 'effect.reconciled', {
+              effectId: e.id,
+              tool: e.tool,
+              protocol: 'schedule-preflight',
+              sourceEventId: refusal.id,
+              executionStarted: false,
+              replayed: false,
+              note,
+            });
+          });
+        } else this.resolveEffect(e.id, note);
         resolved.push(e.id);
       }
     }

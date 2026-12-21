@@ -72,6 +72,9 @@ export type { ToolContext, TeamPort } from '../contracts/tool-context.js';
 import type { ToolContext } from '../contracts/tool-context.js';
 interface Definition {
   atomic?: boolean;
+  // Schedule metadata is approved by its own tool. The effect opens at the
+  // storage boundary, after validation and approval, never at tool entry.
+  writeTarget?: 'schedule';
   parallelSafe?: boolean;
   coordination?: 'atomic' | 'spawn';
   name: string;
@@ -250,6 +253,7 @@ export class ToolRegistry {
     let checkInstructions: (() => void) | undefined;
     if (
       def.effect === 'write' &&
+      def.writeTarget !== 'schedule' &&
       ((ctx.conversation.permission !== 'trusted' &&
         (ctx.config.get().approveFileWrites ||
           (ctx.conversation.permission === 'auto' && reviewableFileMutation(name)))) ||
@@ -307,7 +311,7 @@ export class ToolRegistry {
       );
     if ((await matchingRules(currentContext, name, parsed)).some((r) => r.decision === 'deny'))
       throw new NotStartedError('POLICY_CHANGED', 'Action became denied before execution.');
-    const observe = ['write', 'execute'].includes(def.effect);
+    const observe = def.writeTarget !== 'schedule' && ['write', 'execute'].includes(def.effect);
     const before = observe
       ? await snapshot(
           ctx.files,
@@ -346,7 +350,7 @@ export class ToolRegistry {
         });
         return result;
       }
-      if (def.effect === 'write') ctx.beforeExecution?.();
+      if (def.effect === 'write' && def.writeTarget !== 'schedule') ctx.beforeExecution?.();
       return await def.run(parsed, ctx);
     } finally {
       await toolHooks(ctx, 'afterTool', name);

@@ -2,21 +2,19 @@ import type { FastifyInstance } from 'fastify';
 import { commandReceipts, registerOutputs } from '../services/external-output-watch.js';
 import { z } from 'zod';
 import { Store, id } from '../storage/store.js';
-import { assert } from '../foundation/errors.js';
+import { AppError, assert } from '../foundation/errors.js';
 import { terminal } from '../foundation/lifecycle.js';
 import {
   dependenciesReady,
   validJobWake,
+  wakeProblem,
   scheduleFields,
   type ScheduledWork,
 } from '../services/scheduled-work.js';
 export function scheduledWorkRoutes(app: FastifyInstance, store: Store, config: any) {
   const validate = (d: ScheduledWork) => {
-    assert(
-      validJobWake(d),
-      'SCHEDULE_LIMIT',
-      'Job completion wakes require a bounded recurring local same-chat schedule.',
-    );
+    const problem = wakeProblem(d);
+    if (problem) throw new AppError('SCHEDULE_LIMIT', problem);
     const c = store.get<any>('conversation', d.conversationId);
     assert(
       !c.archived && !c.parentId && !c.isolationId,
@@ -106,6 +104,9 @@ export function scheduledWorkRoutes(app: FastifyInstance, store: Store, config: 
       );
     }
     const next = { ...old, ...d };
+    // Even a legacy schedule with invalid options must remain pausable.
+    if (d.enabled === false && Object.keys(d).length === 1)
+      return store.put('scheduled-work', { ...next, status: old.runId ? old.status : 'paused' });
     const target = validate(next);
     return store.put('scheduled-work', {
       ...next,

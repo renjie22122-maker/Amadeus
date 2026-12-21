@@ -6,6 +6,7 @@ import {
   complete,
   ended,
   historicalTitle,
+  previousCheck,
   verification,
 } from '../task-board-view';
 export function TaskProgress({
@@ -43,18 +44,19 @@ export function TaskProgress({
             {zh ? `第 ${index + 1} 轮` : `Turn ${index + 1}`} · {historicalTitle(previous, zh)}
           </span>
           <small>
-            {reviewCount === previous.tasks.length ? (
-              zh ? (
-                `全部 ${reviewCount} 项待复核`
+            {previousCheck(previous, zh) ??
+              (reviewCount === previous.tasks.length ? (
+                zh ? (
+                  `全部 ${reviewCount} 项待复核`
+                ) : (
+                  `All ${reviewCount} need review`
+                )
               ) : (
-                `All ${reviewCount} need review`
-              )
-            ) : (
-              <>
-                {previous.tasks.filter(complete).length}/{previous.tasks.length}{' '}
-                {zh ? '项已完成' : 'done'}
-              </>
-            )}
+                <>
+                  {previous.tasks.filter(complete).length}/{previous.tasks.length}{' '}
+                  {zh ? '项已完成' : 'done'}
+                </>
+              ))}
           </small>
           <ArrowUpRight size={15} />
         </button>
@@ -65,6 +67,7 @@ export function TaskProgress({
     done = tasks.filter(complete).length;
   const review = tasks.filter((t) => t.status === 'done' && !complete(t)).length;
   const verified = tasks.filter(automaticallyVerified).length;
+  const priorCheck = previousCheck(board, zh);
   const paused = !!run && ended(run);
   const active = tasks.find((t) => t.status === 'running'),
     blocked = tasks.filter((t) => t.status === 'blocked');
@@ -226,9 +229,11 @@ export function TaskProgress({
         </div>
       )}
       <div className="task-progress-counts" role="status" aria-live="polite">
-        <span>
-          {zh ? '已完成' : 'Done'} {done}
-        </span>
+        {(!priorCheck || !!done) && (
+          <span>
+            {zh ? '已完成' : 'Done'} {done}
+          </span>
+        )}
         {verified > 0 && (
           <span>
             {zh ? '其中自动核验' : 'Auto-verified'} {verified}
@@ -266,9 +271,7 @@ export function TaskProgress({
       >
         <ListChecks size={16} />
         <span className="task-progress-current">{label}</span>
-        <small>
-          {done}/{tasks.length} {zh ? '项已完成' : 'done'}
-        </small>
+        <small>{priorCheck ?? `${done}/${tasks.length} ${zh ? '项已完成' : 'done'}`}</small>
         {open ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
       </button>
     </section>

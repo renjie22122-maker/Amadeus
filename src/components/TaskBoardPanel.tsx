@@ -9,6 +9,7 @@ import {
   ended,
   historicalTitle,
   nextTask,
+  previousCheck,
   reviewLabel,
   verification,
 } from '../task-board-view';
@@ -205,6 +206,7 @@ function BoardViewer({
   if (historical && (!source || !ended(source))) return null;
   const { tasks } = board;
   const done = tasks.filter(complete).length;
+  const priorCheck = previousCheck(board, zh);
   const verified = tasks.filter(automaticallyVerified).length;
   const modelState =
     board.modelReviewState &&
@@ -263,7 +265,8 @@ function BoardViewer({
           )}
           {source?.status === 'interrupted' && <span>{zh ? '原轮已中断' : 'Run interrupted'}</span>}
           {source?.status === 'failed' && <span>{zh ? '原轮运行失败' : 'Run failed'}</span>}
-          {reviews === tasks.length ? (
+          {priorCheck && <span role="status">{priorCheck}</span>}
+          {priorCheck && !done ? null : reviews === tasks.length ? (
             <span>{zh ? `全部 ${reviews} 项待复核` : `All ${reviews} need review`}</span>
           ) : (
             <span>
@@ -280,7 +283,7 @@ function BoardViewer({
               {zh ? '其中自动核验' : 'Auto-verified'} {verified}
             </span>
           )}
-          {!!remaining && reviews !== remaining && (
+          {!priorCheck && !!remaining && reviews !== remaining && (
             <span>
               {zh ? '剩余' : 'Remaining'} {remaining}
             </span>

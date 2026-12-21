@@ -81,6 +81,7 @@ const inspections = new Set([
   'inspect_planning_policy',
   'preview_plan',
   'inspect_operations',
+  'inspect_schedules',
   'inspect_file_version',
   'inspect_git_state',
   'inspect_git_diff',
@@ -128,7 +129,19 @@ export class ExecutionProgress {
   constructor(private store: Store) {}
 
   next(run: Run, reply: string, mayAdvance = true): 'redirect' | 'stalled' | undefined {
-    if (run.executionBlock || !postponesWork(reply)) return;
+    if (run.executionBlock) return;
+    const postponed = postponesWork(reply);
+    // A failed optional timer can strand an execution request before a plan
+    // exists. Only a host-confirmed validation failure qualifies for repair.
+    if (
+      !postponed &&
+      !this.store.db
+        .prepare(
+          "SELECT 1 FROM events WHERE run_id=? AND type='tool.started' AND json_extract(data,'$.name')='schedule_followup' LIMIT 1",
+        )
+        .get(run.id)
+    )
+      return;
     const c = this.store.get<Conversation>('conversation', run.conversationId);
     if (
       !canAdjustRun(c, run) ||
@@ -155,7 +168,12 @@ export class ExecutionProgress {
     let redirected = false;
     for (const e of history) {
       if (e.type === 'tool.started') {
-        if (!inspection(e) || !e.data.callId || calls.has(e.data.callId)) return;
+        if (
+          (!inspection(e) && e.data.name !== 'schedule_followup') ||
+          !e.data.callId ||
+          calls.has(e.data.callId)
+        )
+          return;
         calls.set(e.data.callId, e.data.name);
       } else if (e.type === 'input.answered') {
         if (e.data.allow !== true || !e.data.automatic) return;
@@ -168,24 +186,48 @@ export class ExecutionProgress {
     const receipts = this.store.db
       .prepare(
         "SELECT json_extract(data,'$.callId') callId, json_extract(data,'$.name') name, " +
-          "json_extract(data,'$.outcome.status') status, json_extract(data,'$.outcome.code') code " +
+          "json_extract(data,'$.outcome.status') status, json_extract(data,'$.outcome.code') code, " +
+          "json_extract(data,'$.outcome.executionStarted') executionStarted " +
           "FROM events WHERE run_id=? AND conversation_id=? AND type='tool.completed'",
       )
       .all(run.id, run.conversationId);
+    let rejectedTimer = false;
     for (const r of receipts) {
+      const invalid =
+        r.name === 'schedule_followup' &&
+        r.status === 'not_started' &&
+        r.executionStarted === 0 &&
+        (r.code === 'SCHEDULE_LIMIT' || r.code === 'SCHEDULE_PLAN');
       if (
         typeof r.callId !== 'string' ||
         calls.get(r.callId) !== r.name ||
-        r.status !== 'succeeded' ||
+        (!invalid && (r.status !== 'succeeded' || r.name === 'schedule_followup')) ||
         r.code === 'COMMAND_SCHEDULED'
       )
         return;
+      if (invalid) rejectedTimer = true;
       calls.delete(r.callId);
     }
     if (calls.size) return;
+    if (
+      rejectedTimer &&
+      (!c.continuousReview ||
+        c.permission !== 'auto' ||
+        !/(?:自动唤|定时|唤醒|wake[ -]?up|schedul)/i.test(String(last.data.text)))
+    )
+      return;
+    if (!postponed && !rejectedTimer) return;
     if (redirected || !mayAdvance) return 'stalled';
     this.store.transaction(() => {
-      run.checkpoints.push({ role: 'user', contextKind: 'runtime-advice', content: advice });
+      run.checkpoints.push({
+        role: 'user',
+        contextKind: 'runtime-advice',
+        content:
+          advice +
+          (rejectedTimer
+            ? ' A follow-up failed preflight and made no change. Check existing schedules before any corrected request. Continue the independent project work now even if the timer is unavailable. Never bypass approval.'
+            : ''),
+      });
       this.store.put('run', run);
       this.store.event(run.conversationId, run.id, 'cognitive.intervention', {
         action: 'replan',

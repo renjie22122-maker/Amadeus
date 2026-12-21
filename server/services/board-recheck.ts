@@ -56,6 +56,7 @@ export interface BoardReport {
   modelKey?: string;
   modelRecipe?: string;
   peerDigest?: string;
+  peerScope?: string;
 }
 export const digest = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -114,18 +115,35 @@ export function eligibleBoard(store: Store, c: Conversation, run: Run) {
 export function receiptScope(store: Store, peers: string[]) {
   return peers.length ? digest(peers.map((id) => [id, latestId(store, id)])) : undefined;
 }
-export function currentReport(store: Store, c: Conversation, board: Board, peers: string[] = []) {
+export function boardReports(
+  store: Store,
+  c: Conversation,
+  board: Board,
+  peers: string[] = [],
+): {
+  current?: BoardReport;
+  previous?: BoardReport;
+} {
   const report = store.maybe<BoardReport>('board-recheck', board.id);
   if (
-    report &&
-    report.conversationId === c.id &&
-    report.revision === board.revision &&
-    report.workspace === boardScope(store, c)?.key &&
-    report.peerDigest === receiptScope(store, peers) &&
-    report.latest === latestId(store, c.id) &&
-    !store.maybe('board-successor', board.id)
+    !report ||
+    report.conversationId !== c.id ||
+    report.revision !== board.revision ||
+    !report.workspace ||
+    report.workspace !== boardScope(store, c)?.key ||
+    store.maybe('board-successor', board.id)
   )
-    return report;
+    return {};
+  const sameReceipts = report.peerDigest === receiptScope(store, peers);
+  // A newer turn invalidates live evidence. Only a previous count may still
+  // be displayed, and only within the original bilateral sharing scope.
+  if (!sameReceipts && report.peerScope !== digest(peers)) return {};
+  return sameReceipts && report.latest === latestId(store, c.id)
+    ? { current: report }
+    : { previous: report };
+}
+export function currentReport(store: Store, c: Conversation, board: Board, peers: string[] = []) {
+  return boardReports(store, c, board, peers).current;
 }
 
 // Never discover paths from model text. This scope also guards transitive imports.
@@ -216,6 +234,7 @@ export async function scanBoard(
   const versions = new Map<string, ArtifactStamp>();
   const originals = new Map<string, ArtifactStamp>();
   const findings: BoardReport['findings'] = [];
+  const assessmentHints = new Map<string, Pick<BoardFinding, 'references' | 'laterRunId'>>();
   const registered = store.maybe<{ key: string }>('board-workspace', board.id)?.key;
   const limit = Date.now() + 15000;
   let count = 0;
@@ -226,16 +245,21 @@ export async function scanBoard(
     const hints = [...(info?.changes ?? []), ...(info?.reads ?? [])].sort(
       (a, b) => b.eventId - a.eventId,
     );
+    const references = info?.references.map((r) => r.eventId) ?? [];
+    // Reading the same file again adds a useful UI link, but a plain read
+    // is neither evidence of a change nor a text citation sent to the model.
+    const assessment = {
+      references: [...references, ...(info?.changes ?? []).map((r) => r.eventId)].slice(0, 10),
+      laterRunId: info?.changes?.[0]?.runId,
+    };
+    assessmentHints.set(task.id, assessment);
     const review: BoardFinding = {
       state: 'unavailable',
       checkedAt: Date.now(),
       matched: 0,
       total: task.artifacts.length,
       evidence: [],
-      references: [
-        ...(info?.references.map((r) => r.eventId) ?? []),
-        ...hints.map((h) => h.eventId),
-      ].slice(0, 10),
+      references: [...references, ...hints.map((h) => h.eventId)].slice(0, 10),
       laterRunId: hints[0]?.runId,
     };
     findings.push({ taskId: task.id, review });
@@ -256,7 +280,10 @@ export async function scanBoard(
     if (info.original) review.evidence.push(...info.original.eventIds);
     if (info.later) review.evidence.push(...info.later.eventIds);
     const reference = proof ?? info.later ?? info.original;
-    if (reference?.kind === 'verified-contract') review.laterRunId = reference.runId;
+    if (reference?.kind === 'verified-contract') {
+      review.laterRunId = reference.runId;
+      assessment.laterRunId = reference.runId;
+    }
     review.matched = task.artifacts.filter(
       (p) => current.files[p] && current.files[p] === reference?.stamp.files[p],
     ).length;
@@ -373,6 +400,7 @@ export async function scanBoard(
       revision: board.revision,
       workspace: scope.key,
       peerDigest: receiptScope(store, peers),
+      peerScope: digest(peers),
       checkedAt,
       findings,
       digest: digest([
@@ -382,7 +410,10 @@ export async function scanBoard(
         [...scripts],
         [...receipts],
         [...versions],
-        findings.map(({ taskId, review: { checkedAt, ...f } }) => [taskId, f]),
+        findings.map(({ taskId, review: { checkedAt, ...f } }) => [
+          taskId,
+          { ...f, ...assessmentHints.get(taskId) },
+        ]),
       ]),
     },
     versions,

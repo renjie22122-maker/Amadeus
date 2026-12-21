@@ -33,6 +33,11 @@ export function receiptAdvice(store: Store, run: Run) {
     stopped.push({
       eventId: Number(row.id),
       tool: row.name.slice(0, 80),
+      ...(row.name === 'schedule_followup' &&
+      outcome.status === 'not_started' &&
+      ['SCHEDULE_LIMIT', 'SCHEDULE_PLAN'].includes(outcome.code)
+        ? { invalidSchedule: true }
+        : {}),
       needsEvidence: outcome.code === 'REVIEW_NEEDS_EVIDENCE',
     });
     if (stopped.length === 4) break;
@@ -44,6 +49,9 @@ export function receiptAdvice(store: Store, run: Run) {
     '. ' +
     (stopped.some((t) => t.tool === 'schedule_followup')
       ? 'The unsuccessful scheduling request created no wake-up. Use inspect_schedules to verify any other schedule. '
+      : '') +
+    (stopped.some((t) => t.invalidSchedule)
+      ? 'Configuration was rejected before storage. If the requested wake is still needed and absent, correct the options once under the same limits and normal approval. For ordinary work omit continueBatches and verifyExternalOutputs. Do not change the deadline or enable external access. A failed timer alone does not stop the main task. '
       : '') +
     (stopped.some((t) => t.needsEvidence)
       ? 'Within current permissions inspect missing evidence about actual targets, effects and prior receipts. '

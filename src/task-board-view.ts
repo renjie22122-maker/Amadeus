@@ -13,6 +13,14 @@ export const complete = (task: Task) =>
 export const automaticallyVerified = (task: Task) =>
   task.autoReview?.state === 'verified' && complete(task);
 
+export function previousCheck(board: TaskBoardView, zh: boolean) {
+  if (!board.previousVerified) return;
+  const count = board.previousVerified + '/' + board.tasks.length;
+  return zh
+    ? `上次产物核验通过 ${count} · 当前版本和依赖待复核`
+    : `Last artifact check passed ${count} · Current version and dependencies need review`;
+}
+
 export function reviewLabel(task: Task, zh: boolean) {
   if (!task.autoReview) return '';
   const { recheck } = task.autoReview;
