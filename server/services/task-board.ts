@@ -3,7 +3,8 @@ import { compilePlan } from './plan-compiler.js';
 import { startTaskMeasurement, finishTaskMeasurement } from './routing-outcomes.js';
 import { Teams } from './team-space.js';
 import { z } from 'zod';
-import type { Conversation, Run } from '../../shared/types.js';
+import type { Conversation, Project, Run } from '../../shared/types.js';
+import { createHash } from 'node:crypto';
 import { Store } from '../storage/store.js';
 import { terminal } from '../foundation/lifecycle.js';
 import type { CommandJob } from '../contracts/ports.js';
@@ -205,6 +206,16 @@ export class TaskBoard {
         this.store.get<any>('conversation', run.conversationId).permission === 'read-only',
       );
       input = compiled.tasks;
+      const projectId = this.store.get<Conversation>('conversation', run.conversationId).projectId;
+      const project = projectId && this.store.maybe<Project>('project', projectId);
+      if (project && !run.parentRunId)
+        this.store.put('board-workspace', {
+          id: board.id,
+          conversationId: run.conversationId,
+          key: createHash('sha256')
+            .update(JSON.stringify([project.id, project.folders]))
+            .digest('hex'),
+        });
       this.store.put('compiled-plan', { id: board.id, ...compiled, createdAt: Date.now() });
       return this.save({
         ...board,

@@ -41,6 +41,9 @@ export interface TaskBoardView {
   id: string;
   revision: number;
   canContinue?: boolean;
+  canRecheck?: boolean;
+  modelReviewEnabled?: boolean;
+  modelReviewState?: 'pending' | 'complete' | 'failed' | 'limited';
   continuation?: { sourceRunId: string; reportedDone?: number };
   tasks: {
     id: string;
@@ -55,6 +58,24 @@ export interface TaskBoardView {
     evidence: number[];
     note: string;
     verification?: { status: string; eventId: number; checkedBy: string; independent?: boolean };
+    autoReview?: {
+      state:
+        | 'verified'
+        | 'changed'
+        | 'missing'
+        | 'candidate'
+        | 'review-required'
+        | 'unavailable'
+        | 'oversize';
+      checkedAt: number;
+      laterRunId?: string;
+      evidence?: number[];
+      references?: number[];
+      matched?: number;
+      total?: number;
+      reason?: string;
+      model?: { verdict: 'supported' | 'gap' | 'uncertain'; reason: string };
+    };
   }[];
 }
 export interface ConversationDetail {

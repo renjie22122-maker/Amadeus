@@ -1,7 +1,13 @@
 import { useState, useId } from 'react';
 import { ChevronUp, ChevronDown, ListChecks, ArrowUpRight } from 'lucide-react';
 import type { ConversationDetail, RunView } from '../types';
-import { complete, ended, verification } from '../task-board-view';
+import {
+  automaticallyVerified,
+  complete,
+  ended,
+  historicalTitle,
+  verification,
+} from '../task-board-view';
 export function TaskProgress({
   detail,
   run,
@@ -34,9 +40,7 @@ export function TaskProgress({
         >
           <ListChecks size={16} />
           <span className="task-progress-current">
-            {zh
-              ? `第 ${index + 1} 轮 · 此前未完成计划`
-              : `Turn ${index + 1} · Earlier unfinished plan`}
+            {zh ? `第 ${index + 1} 轮` : `Turn ${index + 1}`} · {historicalTitle(previous, zh)}
           </span>
           <small>
             {reviewCount === previous.tasks.length ? (
@@ -60,6 +64,7 @@ export function TaskProgress({
   const tasks = board.tasks,
     done = tasks.filter(complete).length;
   const review = tasks.filter((t) => t.status === 'done' && !complete(t)).length;
+  const verified = tasks.filter(automaticallyVerified).length;
   const paused = !!run && ended(run);
   const active = tasks.find((t) => t.status === 'running'),
     blocked = tasks.filter((t) => t.status === 'blocked');
@@ -77,34 +82,38 @@ export function TaskProgress({
     ? zh
       ? '等待你的处理'
       : 'Needs your input'
-    : run?.termination?.code === 'PLAN_INCOMPLETE'
+    : verified > 0 && done === tasks.length
       ? zh
-        ? board.canContinue
-          ? '计划未完成 · 可接续'
-          : '计划未完成'
-        : board.canContinue
-          ? 'Plan unfinished · can continue'
-          : 'Plan unfinished'
-      : run?.status === 'interrupted'
+        ? '任务计划已核对'
+        : 'Plan checked'
+      : run?.termination?.code === 'PLAN_INCOMPLETE'
         ? zh
-          ? '任务已中断'
-          : 'Interrupted'
-        : run?.status === 'failed'
+          ? board.canContinue
+            ? '计划未完成 · 可接续'
+            : '计划未完成'
+          : board.canContinue
+            ? 'Plan unfinished · can continue'
+            : 'Plan unfinished'
+        : run?.status === 'interrupted'
           ? zh
-            ? '运行失败'
-            : 'Run failed'
-          : blocked.length
+            ? '任务已中断'
+            : 'Interrupted'
+          : run?.status === 'failed'
             ? zh
-              ? '有任务受阻'
-              : 'Tasks blocked'
-            : active?.title ||
-              (done === tasks.length
-                ? zh
-                  ? '任务均已提交'
-                  : 'All tasks reported done'
-                : zh
-                  ? '任务计划'
-                  : 'Task plan');
+              ? '运行失败'
+              : 'Run failed'
+            : blocked.length
+              ? zh
+                ? '有任务受阻'
+                : 'Tasks blocked'
+              : active?.title ||
+                (done === tasks.length
+                  ? zh
+                    ? '任务均已提交'
+                    : 'All tasks reported done'
+                  : zh
+                    ? '任务计划'
+                    : 'Task plan');
   const status = (s: string) =>
     ({
       pending: zh ? '待开始' : 'Pending',
@@ -190,7 +199,9 @@ export function TaskProgress({
                           {deps.map((id) => tasks.find((t) => t.id === id)?.title || id).join(', ')}
                         </small>
                       )}
-                      {task.status === 'done' && <small>{verification(task, zh)}</small>}
+                      {(task.status === 'done' || task.autoReview) && (
+                        <small>{verification(task, zh)}</small>
+                      )}
                       {task.status === 'blocked' && task.note && <small>{task.note}</small>}
                     </span>
                     <ArrowUpRight size={14} />
@@ -205,6 +216,11 @@ export function TaskProgress({
         <span>
           {zh ? '已完成' : 'Done'} {done}
         </span>
+        {verified > 0 && (
+          <span>
+            {zh ? '其中自动核验' : 'Auto-verified'} {verified}
+          </span>
+        )}
         <span>
           {status('running')} {running}
         </span>

@@ -1301,6 +1301,35 @@ export function App() {
                         detail={detail}
                         language={language}
                         disabled={!!running || !run || heldInputs.length > 0}
+                        onRecheck={async (runId, automatic, revision) => {
+                          if (
+                            selectedRef.current !== selected ||
+                            detail.conversation.id !== selected
+                          )
+                            return;
+                          const result = await api(
+                            '/conversations/' + encodeURIComponent(selected) + '/recheck-board',
+                            { runId, automatic, revision },
+                          );
+                          if (result.changed && selectedRef.current === selected)
+                            await load(selected, true);
+                          return result;
+                        }}
+                        onModelReviewChange={async (runId, enabled, revision) => {
+                          if (
+                            selectedRef.current !== selected ||
+                            detail.conversation.id !== selected
+                          )
+                            return;
+                          const result = await api(
+                            '/conversations/' +
+                              encodeURIComponent(selected) +
+                              '/board-review-preference',
+                            { runId, enabled, revision },
+                          );
+                          if (selectedRef.current === selected) await load(selected, true);
+                          return result;
+                        }}
                         onContinue={async (runId, revision) => {
                           if (selectedRef.current !== selected || !run)
                             throw new Error(

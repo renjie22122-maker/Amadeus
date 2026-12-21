@@ -3,26 +3,56 @@ import { stateRun } from './state-response.js';
 import { waitingForEffect } from '../services/recovery.js';
 import { pendingReview } from '../services/outcome-review.js';
 import type { MediaJob } from '../../shared/media.js';
-import type { Conversation } from '../../shared/types.js';
+import type { Conversation, Run } from '../../shared/types.js';
 import type { Runtime } from '../core/runtime.js';
 import { canContinueBoard } from '../core/board-continuation.js';
 import { assert } from '../foundation/errors.js';
 import { Teams } from '../services/team-space.js';
 import { rootRun, TaskBoard, type Board } from '../services/task-board.js';
-import { planFrontier, taskGap } from '../services/delivery-evidence.js';
-import type { Store } from '../storage/store.js';
+import { taskGap } from '../services/delivery-evidence.js';
+import { recheckBoard, reviewedTasks } from '../core/board-review.js';
 
-function withTaskGaps(store: Store, board: Board) {
-  const { satisfied } = planFrontier(store, board, board.id);
+function withTaskGaps(runtime: Runtime, c: Conversation, run: Run, board: Board) {
+  const store = runtime.store;
   const link = board.tasks.length
     ? store.maybe<{ sourceRunId: string; reportedDone?: number }>('board-continuation', board.id)
     : undefined;
   return {
     ...board,
     continuation: link && { sourceRunId: link.sourceRunId, reportedDone: link.reportedDone },
-    tasks: board.tasks.map((task) => ({
-      ...task,
-      gap: satisfied.has(task.id) ? undefined : (taskGap(store, board.id, task) ?? 'dependency'),
+    ...reviewedTasks(runtime, c, run, board),
+  };
+}
+
+function boardSummary(runtime: Runtime, conversation: Conversation, source: Run, board: Board) {
+  const { id, revision, tasks, continuation, canRecheck, modelReviewEnabled, modelReviewState } =
+    withTaskGaps(runtime, conversation, source, board);
+  return {
+    id,
+    revision,
+    continuation,
+    canRecheck,
+    modelReviewEnabled,
+    modelReviewState,
+    canContinue: tasks.some((t) => t.gap) && canContinueBoard(runtime.store, conversation, source),
+    tasks: tasks.map((t) => ({
+      id: t.id,
+      title: t.title,
+      acceptance: t.acceptance,
+      priority: t.priority,
+      status: t.status,
+      gap: t.gap,
+      autoReview: t.autoReview,
+      owner: t.owner,
+      dependsOn: t.dependsOn,
+      evidence: t.evidence,
+      note: t.note,
+      verification: t.verification && {
+        status: t.verification.status,
+        independent: t.verification.independent,
+        eventId: t.verification.eventId,
+        checkedBy: t.verification.checkedBy,
+      },
     })),
   };
 }
@@ -32,7 +62,8 @@ const boardPageSize = 3;
 // A previous plan is a read-only snapshot, never the current team's board.
 // Seek by the same indexed (created_at, rowid) order as the latest run. A new
 // turn or a completed successor must not shift older entries between pages.
-function previousBoards(store: Store, conversation: Conversation, beforeRunId: string) {
+function previousBoards(runtime: Runtime, conversation: Conversation, beforeRunId: string) {
+  const store = runtime.store;
   const rows = store.db
     .prepare(
       `SELECT b.id FROM run_metadata AS prior CROSS JOIN records AS b
@@ -54,43 +85,31 @@ function previousBoards(store: Store, conversation: Conversation, beforeRunId: s
   for (const row of rows) {
     const board = store.get<Board>('task-board', String(row.id));
     if (board.id !== row.id) continue;
-    const { id, revision, tasks, continuation } = withTaskGaps(store, board);
-    if (!tasks.some((t) => t.gap)) continue;
+    if (!board.tasks.some((t) => taskGap(store, board.id, t))) continue;
     // Look ahead by one *unfinished* board, including when the page is full.
     if (snapshots.length === boardPageSize) {
       nextTaskBoardCursor = snapshots[boardPageSize - 1].id;
       break;
     }
     // Avoid copying large artifact stamps and execution contracts into every response.
-    snapshots.push({
-      id,
-      revision,
-      continuation,
-      canContinue: canContinueBoard(store, conversation, store.runHeader(id)),
-      tasks: tasks.map((t) => ({
-        id: t.id,
-        title: t.title,
-        acceptance: t.acceptance,
-        priority: t.priority,
-        status: t.status,
-        gap: t.gap,
-        owner: t.owner,
-        dependsOn: t.dependsOn,
-        evidence: t.evidence,
-        note: t.note,
-        verification: t.verification && {
-          status: t.verification.status,
-          independent: t.verification.independent,
-          eventId: t.verification.eventId,
-          checkedBy: t.verification.checkedBy,
-        },
-      })),
-    });
+    const source = store.runHeader(board.id);
+    snapshots.push(boardSummary(runtime, conversation, source, board));
   }
   return { previousTaskBoards: snapshots, nextTaskBoardCursor };
 }
 export function conversationViewRoutes(app: FastifyInstance, runtime: Runtime) {
   const store = runtime.store;
+  for (const operation of ['recheck-board', 'board-review-preference']) {
+    app.post<{ Params: { id: string } }>('/api/conversations/:id/' + operation, async (req) => {
+      const { board, source, c, changed } = await recheckBoard(
+        runtime,
+        req.params.id,
+        req.body,
+        operation === 'board-review-preference',
+      );
+      return { changed, board: boardSummary(runtime, c, source, board) };
+    });
+  }
   app.get<{ Params: { id: string }; Querystring: { beforeRunId?: string } }>(
     '/api/conversations/:id/task-boards',
     async (req) => {
@@ -114,7 +133,7 @@ export function conversationViewRoutes(app: FastifyInstance, runtime: Runtime) {
         'Invalid task board cursor for this conversation.',
         400,
       );
-      return previousBoards(store, conversation, beforeRunId);
+      return previousBoards(runtime, conversation, beforeRunId);
     },
   );
   app.get<{
@@ -153,6 +172,7 @@ export function conversationViewRoutes(app: FastifyInstance, runtime: Runtime) {
     );
     const boardService = new TaskBoard(store);
     const taskBoard = latest ? boardService.get(latest) : null;
+    const displayed = latest && taskBoard ? withTaskGaps(runtime, c, latest, taskBoard) : null;
     const members = latest ? boardService.members(latest) : [];
     const page = limit && !after ? store.eventPage(c.id, limit, before) : null;
     // The UI needs current decisions for the loaded timeline and every outstanding request.
@@ -252,15 +272,17 @@ export function conversationViewRoutes(app: FastifyInstance, runtime: Runtime) {
           }
         : null,
       taskBoard:
-        latest && taskBoard
+        displayed && latest
           ? {
-              ...withTaskGaps(store, taskBoard),
+              ...displayed,
               canContinue:
-                !req.query.runId && !!taskBoard.tasks.length && canContinueBoard(store, c, latest),
+                !req.query.runId &&
+                displayed.tasks.some((t) => t.gap) &&
+                canContinueBoard(store, c, latest),
             }
           : null,
       ...(latest && !latest.parentRunId && !req.query.runId
-        ? previousBoards(store, c, latest.id)
+        ? previousBoards(runtime, c, latest.id)
         : { previousTaskBoards: [], nextTaskBoardCursor: null }),
       unknownEffects: store.unknownEffects(c.id).map((effect) => ({
         ...effect,

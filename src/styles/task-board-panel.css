@@ -74,6 +74,39 @@
   color: var(--accent);
   background: var(--accentbg);
 }
+.task-board-review {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 8px;
+}
+.task-board-review > small {
+  flex: 1 1 220px;
+}
+.task-board-review .danger,
+.task-board-model {
+  flex-basis: 100%;
+}
+.task-board-model label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.task-board-model input[type='checkbox'] {
+  flex: 0 0 auto;
+  margin: 0;
+}
+.task-board-model small {
+  margin-top: 4px;
+}
+.task-board-evidence {
+  margin: 6px 0;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--border);
+}
 .task-board-row {
   margin-top: 5px;
   border-top: 1px solid var(--border);

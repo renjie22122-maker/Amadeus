@@ -52,6 +52,7 @@ import { CognitiveController } from './cognitive-controller.js';
 import { notExecuted } from './plan-focus.js';
 import { UnattendedProgress } from './unattended-progress.js';
 import { inheritBoard } from './board-continuation.js';
+import { observePlan } from './board-review.js';
 import { ExecutionProgress } from './execution-progress.js';
 import { PlanDelivery } from './plan-delivery.js';
 import { bindObservedFiles } from './unattended-verification.js';
@@ -109,6 +110,19 @@ export class Runtime implements TeamPort {
   private schedulingTask: Promise<void> = Promise.resolve();
   private pendingTeams = new Set<string>();
   private shuttingDown = false;
+  private readonly reviewShutdown = new AbortController();
+  async reviewBoard(conversationId: string, request: ModelRequest, validate: () => void) {
+    const signal = AbortSignal.any([request.signal, this.reviewShutdown.signal]);
+    return this.modelPool.run(
+      signal,
+      () => {
+        signal.throwIfAborted();
+        validate();
+        return this.resolveProvider(request.profile).complete({ ...request, signal, tools: [] });
+      },
+      conversationId,
+    );
+  }
   readonly streams = new Map<string, { conversationId: string; messageId: string; text: string }>();
   constructor(
     readonly store: Store,
@@ -558,6 +572,7 @@ export class Runtime implements TeamPort {
       const ctx = await this.context(run);
       await prepareResume(this.store, run, ctx.files);
       ctx.signal = signal;
+      await observePlan(this, run, signal, true);
       let profile = { ...this.config.profile(run.profileId), reasoning: run.reasoning };
       const resumed = run.checkpoints.findLast((m) => m.role === 'user' && !m.contextKind);
       let automatic = resumed
@@ -1209,6 +1224,7 @@ export class Runtime implements TeamPort {
             modelTools.some((t) => t.name === 'record_verification')
           ) {
             await bindObservedFiles(this.store, run, ctx.files, signal);
+            await observePlan(this, run, signal, false);
             if (this.hasPending(key) || changedSettings()) continue;
           }
           if (canAdvance() && !reportOnly && progress.next(run, true)) continue;
@@ -1507,6 +1523,7 @@ export class Runtime implements TeamPort {
   message: TeamPort['message'] = (...args) => this.delegation.message(...args);
   async shutdown() {
     this.shuttingDown = true;
+    this.reviewShutdown.abort();
     this.execution.stopAccepting();
     clearInterval(this.maintenanceTimer);
     await this.maintenanceTask;

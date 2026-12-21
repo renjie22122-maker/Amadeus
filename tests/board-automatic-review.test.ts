@@ -1,0 +1,345 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { observePlan, recheckBoard, reviewedTasks } from '../server/core/board-review.js';
+import { inheritBoard } from '../server/core/board-continuation.js';
+import type { Runtime } from '../server/core/runtime.js';
+import type { ModelRequest } from '../server/providers/protocol.js';
+import { ReviewFiles, scanBoard } from '../server/services/board-recheck.js';
+import { FileScope } from '../server/services/paths.js';
+import { TaskBoard, type Board } from '../server/services/task-board.js';
+import { observeTasks, stamp, Verification } from '../server/services/verification.js';
+import { Store } from '../server/storage/store.js';
+import type { Conversation, Run } from '../shared/types.js';
+
+async function fixture(t: TestContext, requirements = {}) {
+  const temp = await mkdtemp(join(tmpdir(), 'amadeus-review-'));
+  const store = new Store(':memory:');
+  t.after(async () => {
+    store.close();
+    await rm(temp, { recursive: true, force: true });
+  });
+  const directory = join(temp, 'runtime');
+  const project = join(temp, 'project');
+  await mkdir(directory);
+  await mkdir(project);
+  const input = join(project, 'input.txt');
+  const output = join(project, 'report.txt');
+  await writeFile(input, 'source');
+  await writeFile(output, 'draft');
+  const files = new FileScope([project]);
+  const chat = {
+    id: 'chat',
+    projectId: 'project',
+    profileId: 'mock',
+    permission: 'auto',
+  } as Conversation;
+  store.put('project', { id: chat.projectId!, folders: [project] });
+  store.put('conversation', chat);
+  const requests: ModelRequest[] = [];
+  const runtime = {
+    store,
+    directory,
+    config: {
+      profile: () => ({ id: 'mock', model: 'fixture', efforts: ['none'], maxOutputTokens: 3000 }),
+    },
+    reviewBoard: async (_chat: string, request: ModelRequest, validate: () => void) => {
+      validate();
+      requests.push(request);
+      return {
+        message: {
+          role: 'assistant',
+          content: JSON.stringify({
+            items: [{ index: 0, verdict: 'supported', reason: 'The excerpt contains a draft.' }],
+          }),
+        },
+      };
+    },
+  } as unknown as Runtime;
+  const boards = new TaskBoard(store);
+  function start(id: string, createdAt: number) {
+    const run = {
+      id,
+      createdAt,
+      conversationId: chat.id,
+      status: 'interrupted',
+      parentRunId: null,
+      depth: 0,
+    } as Run;
+    store.put('run', run);
+    boards.create(
+      run,
+      [
+        {
+          id: 'task-' + id,
+          title: 'Build report',
+          acceptance: 'A report covers the source',
+          dependsOn: [],
+          readPaths: ['@0/input.txt'],
+          artifacts: ['@0/report.txt'],
+          ...requirements,
+        },
+      ],
+      0,
+    );
+    return run;
+  }
+  const source = start('source', 1);
+  async function complete(run: Run, tool: 'run_command' | 'read_file') {
+    const board = boards.get(run);
+    const [task] = board.tasks;
+    const [target] = await observeTasks(
+      files,
+      board.tasks,
+      tool === 'read_file' ? task.artifacts![0] : undefined,
+    );
+    const { paths, ...observed } = target;
+    const event = store.event(chat.id, run.id, 'tool.completed', {
+      name: tool,
+      outcome: { status: 'succeeded', code: 'OK' },
+      output:
+        tool === 'run_command'
+          ? JSON.stringify({ code: 0, timedOut: false, stdout: 'passed' })
+          : await files.read(task.artifacts![0]),
+      verification: {
+        passed: true,
+        tasks: [{ ...observed, revision: board.revision, after: await stamp(files, paths) }],
+      },
+    });
+    const updated = boards.update(run, task.id, board.revision, 'done', [event.id], 'reported');
+    if (tool === 'read_file')
+      await new Verification(store).record(run, files, task.id, updated.revision, event.id);
+    return event.id;
+  }
+  const original = () => boards.get(source);
+  const scan = async () =>
+    (
+      await scanBoard(
+        store,
+        chat,
+        source,
+        original(),
+        new ReviewFiles([project], directory),
+        new AbortController().signal,
+      )
+    ).report.findings[0].review;
+  const review = async (enabled?: boolean) => {
+    const request = { runId: source.id, revision: original().revision };
+    if (enabled === undefined) await recheckBoard(runtime, chat.id, request);
+    else await recheckBoard(runtime, chat.id, { ...request, enabled }, true);
+    return reviewedTasks(runtime, chat, source, original());
+  };
+  function unchanged(board: Board) {
+    assert.deepEqual(original(), board);
+    assert.equal(store.runHeader(source.id).status, 'interrupted');
+    assert.equal(store.eventsForRun(source.id, ['tool.started', 'input.requested']).length, 0);
+    assert.deepEqual(store.unknownEffects(chat.id), []);
+  }
+  return {
+    store,
+    chat,
+    runtime,
+    source,
+    input,
+    output,
+    requests,
+    start,
+    complete,
+    original,
+    scan,
+    review,
+    unchanged,
+  };
+}
+
+test('recheck projects a stable command observation and detects dependency, artifact and removal changes', async (t) => {
+  const f = await fixture(t);
+  const id = await f.complete(f.source, 'run_command');
+  const before = f.original();
+  assert.equal(before.tasks[0].verification, undefined);
+  const finding = await f.scan();
+  assert.equal(finding.state, 'verified');
+  assert.deepEqual(finding.evidence, [id]);
+  assert.equal((await f.review()).tasks[0].gap, undefined);
+  await writeFile(f.input, 'updated source');
+  const changed = await f.scan();
+  assert.equal(changed.state, 'changed');
+  assert.equal(changed.matched, 1);
+  await writeFile(f.input, 'source');
+  await writeFile(f.output, 'modified');
+  const edited = (await f.review()).tasks[0];
+  assert.equal(edited.autoReview?.state, 'changed');
+  assert.ok(edited.gap);
+  await rm(f.output);
+  const missing = (await f.review()).tasks[0];
+  assert.equal(missing.autoReview?.state, 'missing');
+  assert.ok(missing.gap);
+  assert.equal(f.requests.length, 0);
+  f.unchanged(before);
+});
+
+test('a verified later equivalent task can close a historical gap in the projection only', async (t) => {
+  const f = await fixture(t);
+  const before = f.original();
+  assert.equal((await f.scan()).state, 'candidate');
+  const later = f.start('later', 2);
+  const id = await f.complete(later, 'read_file');
+  const finding = await f.scan();
+  assert.equal(finding.state, 'verified');
+  assert.equal(finding.laterRunId, later.id);
+  assert.deepEqual(finding.evidence, [id]);
+  const [task] = (await f.review()).tasks;
+  assert.equal(task.status, 'done');
+  assert.equal(task.gap, undefined);
+  assert.equal(before.tasks[0].status, 'pending');
+  f.unchanged(before);
+});
+
+test('resuming rechecks the current snapshot and creates only new host observations', async (t) => {
+  for (const changed of [false, true]) {
+    const f = await fixture(t);
+    const oldId = await f.complete(f.source, 'run_command');
+    const before = f.original();
+    assert.equal((await f.review()).tasks[0].gap, undefined);
+    const run = { ...f.source, id: 'next', createdAt: 3, status: 'running' as const };
+    f.store.put('run', run);
+    inheritBoard(f.store, f.chat, run, f.source, '继续', {});
+    if (changed) await writeFile(f.output, 'newer version');
+    const signal = new AbortController().signal;
+    await observePlan(f.runtime, run, signal, true);
+    await observePlan(f.runtime, run, signal, true);
+    const [task] = new TaskBoard(f.store).get(run).tasks;
+    assert.equal(task.verification?.status, changed ? undefined : 'checked');
+    assert.equal(f.store.eventsForRun(run.id, ['plan.observed']).length, changed ? 0 : 1);
+    assert.equal(task.evidence.includes(oldId), false);
+    if (!changed) {
+      assert.equal(task.verification?.checkedBy, run.id);
+      assert.equal(task.verification?.independent, false);
+      await writeFile(f.input, 'new input');
+      const latest = await new Verification(f.store).refresh(
+        run,
+        new FileScope([join(f.output, '..')]),
+      );
+      assert.equal(latest.tasks[0].verification?.status, 'stale');
+    }
+    assert.equal(
+      f.store.eventsForRun(run.id, ['tool.started', 'tool.completed', 'input.requested']).length,
+      0,
+    );
+    f.unchanged(before);
+  }
+});
+test('continuous mode can bind a genuine successful observation without a tool replay', async (t) => {
+  const f = await fixture(t);
+  await f.complete(f.source, 'run_command');
+  const run = { ...f.source, status: 'running' as const };
+  f.store.put('run', run);
+  const check = () => observePlan(f.runtime, run, new AbortController().signal, false);
+  await check();
+  assert.equal(f.original().tasks[0].verification, undefined);
+  f.store.put('conversation', { ...f.chat, continuousReview: true });
+  await check();
+  assert.equal(f.original().tasks[0].verification?.status, 'checked');
+  assert.equal(f.store.eventsForRun(run.id, ['tool.completed']).length, 1);
+  assert.equal(f.store.eventsForRun(run.id, ['plan.observed']).length, 1);
+  f.store.put('run', { ...run, status: 'interrupted' });
+  const again = await f.scan();
+  assert.equal(again.state, 'verified');
+  assert.deepEqual(again.evidence, [f.original().tasks[0].verification!.eventId]);
+});
+
+test('a large file stays unverified and only the small readable output reaches the reviewer', async (t) => {
+  const f = await fixture(t, { artifacts: ['@0/report.txt', '@0/large.txt'] });
+  await writeFile(join(f.output, '..', 'large.txt'), 'PRIVATE_LARGE'.repeat(320000));
+  const [row] = (await f.review(true)).tasks;
+  assert.equal(row.autoReview?.state, 'oversize');
+  assert.ok(row.gap);
+  assert.equal(f.requests.length, 1);
+  assert.doesNotMatch(JSON.stringify(f.requests[0].messages), /PRIVATE_LARGE/);
+});
+test('protected credentials and outside-project files are excluded before review', async (t) => {
+  for (const path of ['@0/.env', '@0/credentials.json', '@0/../outside.txt']) {
+    const f = await fixture(t, { artifacts: [path] });
+    await writeFile(join(f.output, '..', path.slice(3)), 'secret');
+    const [row] = (await f.review(true)).tasks;
+    assert.equal(row.autoReview?.state, 'unavailable');
+    assert.ok(row.gap);
+    assert.equal(f.requests.length, 0);
+  }
+});
+test('independent or semantic requirements survive a matching source check', async (t) => {
+  for (const requirement of [{ requireIndependent: true }, { requireSemantic: true }]) {
+    const f = await fixture(t, requirement);
+    await f.complete(f.source, 'run_command');
+    const before = f.original();
+    assert.equal((await f.scan()).state, 'review-required');
+    const [task] = (await f.review(true)).tasks;
+    assert.equal(task.autoReview?.model?.verdict, 'supported');
+    assert.equal(task.autoReview?.state, 'review-required');
+    assert.ok(task.gap);
+    f.unchanged(before);
+  }
+});
+
+test('model review is opt-in, tool-free, advisory and cached by the checked version', async (t) => {
+  const f = await fixture(t);
+  const before = f.original();
+  await f.review();
+  assert.equal(f.requests.length, 0);
+  const review = await f.review(true);
+  assert.equal(review.modelReviewState, 'complete');
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.requests[0].tools, []);
+  assert.equal(f.requests[0].messages.length, 2);
+  assert.equal(review.tasks[0].autoReview?.model?.verdict, 'supported');
+  assert.equal(review.tasks[0].status, 'pending');
+  assert.ok(review.tasks[0].gap);
+  const repeated = await f.review();
+  assert.deepEqual(repeated.tasks[0].autoReview?.model, review.tasks[0].autoReview?.model);
+  assert.equal(f.requests.length, 1);
+  await writeFile(f.output, 'second draft');
+  await f.review();
+  assert.equal(f.requests.length, 2);
+  const disabled = await f.review(false);
+  assert.equal(disabled.tasks[0].autoReview?.model, undefined);
+  assert.equal(await readFile(f.output, 'utf8'), 'second draft');
+  f.unchanged(before);
+});
+
+test('changes to a file or the current model during review discard the recommendation', async (t) => {
+  for (const change of ['file', 'model']) {
+    const f = await fixture(t);
+    const call = f.runtime.reviewBoard;
+    f.runtime.reviewBoard = async (...args) => {
+      const response = await call(...args);
+      if (change === 'file') await writeFile(f.output, 'changed during review');
+      else f.runtime.config.profile = () => ({ ...args[1].profile, model: 'other' });
+      return response;
+    };
+    await assert.rejects(() => f.review(true), { code: 'BOARD_CHANGED' });
+    assert.equal(f.store.maybe('board-recheck', f.source.id), undefined);
+    assert.equal(f.requests.length, 1);
+    if (change === 'model') {
+      const view = await f.review();
+      assert.equal(view.modelReviewEnabled, false);
+      assert.equal(f.requests.length, 1);
+    }
+  }
+});
+test('a failed model check keeps the local finding and throttles automatic retries', async (t) => {
+  const f = await fixture(t);
+  let attempts = 0;
+  f.runtime.reviewBoard = async () => {
+    attempts++;
+    throw Error('offline');
+  };
+  const first = await f.review(true);
+  assert.equal(first.modelReviewState, 'failed');
+  assert.ok(first.tasks[0].gap);
+  const next = await f.review();
+  assert.equal(next.modelReviewState, 'limited');
+  assert.equal(next.tasks[0].autoReview?.state, 'candidate');
+  assert.equal(attempts, 1);
+});

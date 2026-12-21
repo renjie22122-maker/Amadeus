@@ -5,7 +5,10 @@ import { createRequire } from 'node:module';
 import { chromium, expect } from '@playwright/test';
 import { uiStyles } from './ui-styles.js';
 
-async function openBoard(t: TestContext, scenario: 'history' | 'multiple' | 'paged' = 'history') {
+async function openBoard(
+  t: TestContext,
+  scenario: 'history' | 'multiple' | 'paged' | 'review' = 'history',
+) {
   const edge = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
   let browser;
   try {
@@ -46,15 +49,49 @@ async function openBoard(t: TestContext, scenario: 'history' | 'multiple' | 'pag
           runs:[{...prior,id:'past'},{...prior,id:'cursor'},oldest,prior,recent],
           taskBoard:current,previousTaskBoards:[board,archive,{...archive,id:'cursor'}],
           nextTaskBoardCursor:'cursor'};
+        if (${scenario === 'review'}) detail = {...detail,
+          runs:[oldest,prior,{...recent,status:'running'}],
+          previousTaskBoards:[board,archive].map(p=>({...p,canRecheck:true,modelReviewEnabled:false,tasks:[
+            {...p.tasks[0],status:'done',gap:'artifact-check'}]}))};
+        window.reviews=[];
+        async function review(id, automatic,revision) {
+          window.reviews.push([id,automatic,revision]);
+          const previous = detail.previousTaskBoards.find(p=>p.id===id);
+          if(!previous) throw new Error('No such board');
+          const pending = automatic && id==='old';
+          const result = {...previous,tasks:previous.tasks.map(task=>({...task,
+            gap:pending?'artifact-check':undefined,
+            autoReview:{state:pending?'candidate':'verified',checkedAt:1700000000000,
+              laterRunId:'new',evidence:pending?[]:[411],references:[301],matched:pending?0:1,total:1}
+          }))};
+          detail={...detail,previousTaskBoards:detail.previousTaskBoards.map(p=>p.id===id?result:p)};
+          mount();
+          return {board:result};
+        }
+        window.settings=[];
+        async function changeModel(id,enabled,revision) {
+          window.settings.push([id,enabled,revision]);
+          detail={...detail,previousTaskBoards:detail.previousTaskBoards.map(p=>({
+            ...p,modelReviewEnabled:enabled,
+            modelReviewState:p.id===id?'complete':undefined,
+            tasks:p.id===id?p.tasks.map(task=>({...task,autoReview:{
+              ...task.autoReview,model:{verdict:'supported',reason:'Check independent evidence'}
+            }})):p.tasks
+          }))};
+          mount();
+          return {board:detail.previousTaskBoards.find(p=>p.id===id)};
+        }
         window.sent=[];
         async function send(id, revision) {
           window.sent.push([id,revision]);
           if(window.sent.length===1) throw new Error('Plan changed');
           return new Promise(resolve=>window.finish=resolve);
         }
-        const mount=()=>app.render(<><TaskBoardPanel detail={detail} language="zh" onContinue={send}/>
+        const mount=()=>app.render(<><TaskBoardPanel detail={detail} language="zh" onContinue={send}
+          onRecheck={(...args)=>review(...args)} onModelReviewChange={changeModel}/>
           <TaskProgress detail={detail} run={detail.runs.at(-1)} zh onInspect={inspectTaskBoard}/></>);
         window.mount=mount;
+        window.idle=()=>{detail={...detail,runs:[oldest,prior,recent]};mount()};
         window.refresh=()=>{
           detail={...detail,runs:[oldest,prior,{...recent,status:'interrupted'}],
             previousTaskBoards:[board,{...archive,revision:8,
@@ -79,13 +116,13 @@ async function openBoard(t: TestContext, scenario: 'history' | 'multiple' | 'pag
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  await page.route('https://board.test/', (route) =>
-    route.fulfill({
-      contentType: 'text/html',
-      body: '<!doctype html><main id="root" style="padding:12px"></main>',
-    }),
-  );
-  await page.goto('https://board.test/');
+  const body = '<!doctype html><main id="root" style="padding:12px"></main>';
+  if (scenario === 'paged') {
+    await page.route('https://board.test/', (route) =>
+      route.fulfill({ contentType: 'text/html', body }),
+    );
+    await page.goto('https://board.test/');
+  } else await page.setContent(body);
   await page.addStyleTag({ content: uiStyles() });
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   return page;
@@ -124,6 +161,60 @@ test('historical task progress opens the right panel and continuation requires a
   await expect(button).toHaveText('已接续');
   await expect(button).toBeDisabled();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test('idle evidence checks stay read-only and preserve the selected plan after verification', async (t) => {
+  const page = await openBoard(t, 'review');
+  if (!page) return;
+  const panel = page.locator('details.task-board');
+  const summary = panel.locator(':scope > summary');
+  const picker = panel.locator('select.task-board-picker');
+  const row = panel.locator('details.task-board-row');
+  const reviews = () => page.evaluate(() => (window as any).reviews);
+  await expect(summary).toContainText('全部 1 项待复核');
+  assert.deepEqual(await reviews(), []);
+  await page.evaluate(() => (window as any).idle());
+  await expect(row).toContainText('后续提及（仅线索） · 301');
+  await expect(panel).toHaveJSProperty('open', false);
+  await expect(summary).toContainText('全部 1 项待复核');
+  await summary.click();
+  await row.locator('summary').click();
+  await expect(row).toContainText('已有产物，缺少匹配的验收证据');
+  await expect(row).not.toContainText('核对证据事件');
+  await page.evaluate(() => (window as any).mount());
+  assert.deepEqual(await reviews(), [['old', true, 11]]);
+  const model = panel.getByRole('checkbox', { name: '自动用会话模型复核存疑项' });
+  await expect(model).not.toBeChecked();
+  await expect(panel.locator('#task-board-model-notice')).toContainText('产物片段');
+  await expect(panel.locator('#task-board-model-notice')).toContainText('可能产生费用');
+  assert.deepEqual(await page.evaluate(() => (window as any).settings), []);
+  await model.check();
+  await expect(row).toContainText('模型建议复用');
+  await expect(row).toContainText('Check independent evidence');
+  await expect(summary).toContainText('全部 1 项待复核');
+  await model.uncheck();
+  assert.deepEqual(await page.evaluate(() => (window as any).settings), [
+    ['old', true, 11],
+    ['old', false, 11],
+  ]);
+  await panel.getByRole('button', { name: '只读复查' }).click();
+  await expect(row).toContainText('核对证据事件 · 411');
+  await expect(row).toContainText('匹配 1/1');
+  await expect(row.locator('summary')).toContainText('自动核验通过');
+  await expect(summary).not.toContainText('未完成');
+  await expect(panel.locator('.task-board-action')).toHaveCount(0);
+  await expect(page.locator('.task-progress-toggle')).not.toContainText('未完成');
+  await picker.selectOption('first');
+  await expect(row.locator('summary')).toContainText('自动核验通过');
+  await expect(picker).toHaveValue('first');
+  await expect(picker.locator('option')).toHaveCount(2);
+  await expect(picker.locator('option[value="old"]')).toContainText('已核对');
+  assert.deepEqual(await reviews(), [
+    ['old', true, 11],
+    ['old', false, 11],
+    ['first', true, 7],
+  ]);
+  assert.deepEqual(await page.evaluate(() => (window as any).sent), []);
 });
 
 test('one board at a time, selection and expanded rows survive live updates until the next turn', async (t) => {

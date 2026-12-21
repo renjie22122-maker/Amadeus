@@ -1,14 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { api } from '../api';
 import { ChevronDown } from 'lucide-react';
 import type { ConversationDetail, TaskBoardView } from '../types';
-import { complete, ended, nextTask, verification } from '../task-board-view';
+import {
+  automaticallyVerified,
+  complete,
+  ended,
+  historicalTitle,
+  nextTask,
+  reviewLabel,
+  verification,
+} from '../task-board-view';
 
 interface Props {
   detail: ConversationDetail;
   language: string;
   onContinue?: (runId: string, revision: number) => Promise<unknown>;
+  onRecheck?: (runId: string, automatic: boolean, revision: number) => Promise<unknown>;
+  onModelReviewChange?: (runId: string, enabled: boolean, revision: number) => Promise<unknown>;
   disabled?: boolean;
 }
 
@@ -58,6 +68,8 @@ function BoardViewer({
   detail,
   language,
   onContinue,
+  onRecheck,
+  onModelReviewChange,
   disabled,
   primary,
 }: Props & { primary: TaskBoardView }) {
@@ -76,6 +88,9 @@ function BoardViewer({
     return () => el?.removeEventListener('show-primary-plan', activate);
   }, [primary.id]);
   const [submitting, setSubmitting] = useState('');
+  const [checking, setChecking] = useState('');
+  const [reviewError, setReviewError] = useState<{ id: string; message: string }>();
+  const checked = useRef(new Set<string>());
   const locked = useRef(false);
   const [error, setError] = useState<{ id: string; message: string }>();
   const [sent, setSent] = useState('');
@@ -103,10 +118,10 @@ function BoardViewer({
           '/task-boards?beforeRunId=' +
           encodeURIComponent(more),
       );
-      setPage({
-        previousTaskBoards: [...page.previousTaskBoards, ...result.previousTaskBoards],
+      setPage((previous) => ({
+        previousTaskBoards: [...previous.previousTaskBoards, ...result.previousTaskBoards],
         nextTaskBoardCursor: result.nextTaskBoardCursor,
-      });
+      }));
     } catch (err) {
       setPageError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -116,11 +131,74 @@ function BoardViewer({
   const historical = board !== taskBoard;
   const index = roots.findIndex((r) => r.id === board.id);
   const source = roots[index];
+  const canRecheck = !!(source && ended(source) && board.canRecheck && onRecheck);
+  const review = useCallback(async (id: string, submit: () => Promise<unknown>) => {
+    if (locked.current) return;
+    locked.current = true;
+    checked.current.add(id);
+    setChecking(id);
+    setReviewError(undefined);
+    try {
+      const result = await submit();
+      // The parent refreshes the first page. Older pages live in this viewer.
+      if (result && typeof result === 'object' && 'board' in result) {
+        const fresh = result.board as TaskBoardView | undefined;
+        if (fresh?.id === id && Array.isArray(fresh.tasks))
+          setPage((previous) => ({
+            ...previous,
+            previousTaskBoards: previous.previousTaskBoards.map((old) => {
+              if (old.id === id && old.revision <= fresh.revision) return fresh;
+              if (old.modelReviewEnabled !== undefined && fresh.modelReviewEnabled !== undefined)
+                return { ...old, modelReviewEnabled: fresh.modelReviewEnabled };
+              return old;
+            }),
+          }));
+      }
+    } catch (err) {
+      setReviewError({ id, message: err instanceof Error ? err.message : String(err) });
+    } finally {
+      locked.current = false;
+      setChecking('');
+    }
+  }, []);
+  // Changing callbacks, live snapshots and the check's own response are not new requests.
+  useEffect(() => {
+    if (
+      !onRecheck ||
+      !canRecheck ||
+      !idle ||
+      disabled ||
+      checking ||
+      submitting ||
+      checked.current.has(board.id)
+    )
+      return;
+    void review(board.id, () => onRecheck(board.id, true, board.revision));
+  }, [
+    board.id,
+    board.revision,
+    canRecheck,
+    idle,
+    disabled,
+    checking,
+    submitting,
+    onRecheck,
+    review,
+  ]);
   const inherited = board.continuation;
   const prior = inherited ? roots.findIndex((r) => r.id === inherited.sourceRunId) : -1;
   if (historical && (!source || !ended(source))) return null;
   const { tasks } = board;
   const done = tasks.filter(complete).length;
+  const verified = tasks.filter(automaticallyVerified).length;
+  const modelState =
+    board.modelReviewState &&
+    {
+      pending: zh ? '模型复核中…' : 'Model review in progress…',
+      complete: zh ? '模型复核结束' : 'Model review finished',
+      failed: zh ? '模型复核失败' : 'Model review failed',
+      limited: zh ? '模型复核达到频率或预算上限' : 'Model review rate or budget limit reached',
+    }[board.modelReviewState];
   const reviews = tasks.filter((t) => t.status === 'done' && !complete(t)).length;
   const blocked = tasks.filter((t) => t.status === 'blocked').length;
   const remaining = tasks.length - done;
@@ -132,13 +210,7 @@ function BoardViewer({
     blocked: zh ? '受阻' : 'Blocked',
     running: source && ended(source) ? (zh ? '已暂停' : 'Paused') : zh ? '进行中' : 'Running',
   };
-  const title = historical
-    ? zh
-      ? '此前未完成计划'
-      : 'Earlier unfinished plan'
-    : zh
-      ? '任务计划'
-      : 'Task plan';
+  const title = historical ? historicalTitle(board, zh) : zh ? '任务计划' : 'Task plan';
   return (
     <details className="team-panel task-board" id="conversation-task-board" ref={panel}>
       <summary id={!taskBoard?.tasks.length ? 'plan-task-history-' + primary.id : undefined}>
@@ -165,6 +237,11 @@ function BoardViewer({
           {reviews > 0 && reviews !== tasks.length && (
             <span>
               {zh ? '待复核' : 'Needs review'} {reviews}
+            </span>
+          )}
+          {verified > 0 && (
+            <span>
+              {zh ? '其中自动核验' : 'Auto-verified'} {verified}
             </span>
           )}
           {!!remaining && reviews !== remaining && (
@@ -239,7 +316,10 @@ function BoardViewer({
                       ? ''
                       : zh
                         ? ' · 第 ' + (turn + 1) + ' 轮'
-                        : ' · Turn ' + (turn + 1)}{' '}
+                        : ' · Turn ' + (turn + 1)}
+                    {p.tasks.some(automaticallyVerified) &&
+                      p.tasks.every(complete) &&
+                      (zh ? ' · 已核对' : ' · Checked')}{' '}
                     · {name.length > 48 ? name.slice(0, 48) + '…' : name}
                   </option>
                 );
@@ -264,6 +344,69 @@ function BoardViewer({
           ? '按执行记录统计，待核验项计入剩余。数量不代表实际工作量或人工验收。'
           : 'Reported counts exclude outstanding checks. Counts do not measure effort or human acceptance.'}
       </small>
+      {(canRecheck ||
+        board.modelReviewEnabled !== undefined ||
+        tasks.some((task) => task.autoReview)) && (
+        <div className="task-board-review">
+          {canRecheck && onRecheck && (
+            <button
+              type="button"
+              disabled={!!disabled || !idle || !!submitting || !!checking}
+              onClick={() =>
+                void review(board.id, () => onRecheck(board.id, false, board.revision))
+              }
+            >
+              {checking === board.id
+                ? zh
+                  ? '核对中…'
+                  : 'Checking…'
+                : zh
+                  ? '只读复查'
+                  : 'Recheck evidence'}
+            </button>
+          )}
+          <small>
+            {zh
+              ? '只核对已有证据，不重跑任务。独立复核、语义审查和人工验收仍需单独完成。'
+              : 'Checks existing evidence without rerunning tasks. Independent review, semantic checks and human acceptance remain separate.'}
+          </small>
+          {board.modelReviewEnabled !== undefined && (
+            <div className="task-board-model">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={board.modelReviewEnabled}
+                  disabled={
+                    !!disabled || !idle || !onModelReviewChange || !!checking || !!submitting
+                  }
+                  aria-describedby="task-board-model-notice"
+                  onChange={(e) => {
+                    const enabled = e.currentTarget.checked;
+                    if (onModelReviewChange)
+                      void review(board.id, () =>
+                        onModelReviewChange(board.id, enabled, board.revision),
+                      );
+                  }}
+                />
+                {zh
+                  ? '自动用会话模型复核存疑项'
+                  : 'Automatically review uncertain items with the conversation model'}
+              </label>
+              <small id="task-board-model-notice">
+                {zh
+                  ? '本对话会将任务说明、相关后续消息和产物片段发给当前模型，24 小时最多 6 次，可能产生费用。模型建议不代表验收通过。'
+                  : 'Sends task details, relevant later messages and output excerpts to this conversation’s model up to 6 times per 24 hours. Charges may apply. Suggestions do not constitute acceptance.'}
+              </small>
+              {modelState && <small role="status">{modelState}</small>}
+            </div>
+          )}
+          {reviewError?.id === board.id && (
+            <span className="danger" role="alert">
+              {zh ? '核对失败' : 'Check failed'} · {reviewError.message}
+            </span>
+          )}
+        </div>
+      )}
       {canContinue && (
         <div className="task-board-action">
           <button
@@ -271,6 +414,7 @@ function BoardViewer({
             disabled={
               !!disabled ||
               !idle ||
+              !!checking ||
               !!submitting ||
               sent === board.id ||
               !!detail.unknownEffects.length
@@ -338,11 +482,13 @@ function BoardViewer({
             <ChevronDown size={15} aria-hidden />
             <strong>{task.title}</strong>{' '}
             <span className="pill">
-              {task.status === 'done' && !complete(task)
-                ? zh
-                  ? '待复核'
-                  : 'Needs review'
-                : states[task.status] || task.status}
+              {automaticallyVerified(task)
+                ? reviewLabel(task, zh)
+                : task.status === 'done' && !complete(task)
+                  ? zh
+                    ? '待复核'
+                    : 'Needs review'
+                  : states[task.status] || task.status}
             </span>
           </summary>
           <p>{task.acceptance}</p>
@@ -351,6 +497,7 @@ function BoardViewer({
             {task.id} · {verification(task, zh)}
             {task.owner && ` · ${zh ? '执行者' : 'Owner'} ${task.owner}`}
           </small>
+          {task.autoReview && <ReviewEvidence task={task} turns={turns} zh={zh} />}
           {!!task.dependsOn.length && (
             <small>
               {zh ? '依赖' : 'Dependencies'} · {task.dependsOn.join(', ')}
@@ -364,5 +511,57 @@ function BoardViewer({
         </details>
       ))}
     </details>
+  );
+}
+
+function ReviewEvidence({
+  task,
+  turns,
+  zh,
+}: {
+  task: TaskBoardView['tasks'][number];
+  turns: Map<string, number>;
+  zh: boolean;
+}) {
+  const review = task.autoReview!;
+  const turn = review.laterRunId ? turns.get(review.laterRunId) : undefined;
+  const label = reviewLabel(task, zh);
+  return (
+    <div className="task-board-evidence">
+      <small>
+        {zh ? '自动核对' : 'Automatic check'} ·{' '}
+        {new Date(review.checkedAt).toLocaleString(zh ? 'zh-CN' : 'en')}
+        {label !== verification(task, zh) && <> · {label}</>}
+        {review.matched !== undefined &&
+          review.total !== undefined &&
+          (zh
+            ? ` · 匹配 ${review.matched}/${review.total}`
+            : ` · Matched ${review.matched}/${review.total}`)}
+        {turn !== undefined && (zh ? ` · 第 ${turn + 1} 轮` : ` · Turn ${turn + 1}`)}
+      </small>
+      {!!review.evidence?.length && (
+        <small>
+          {zh ? '核对证据事件' : 'Evidence events'} · {review.evidence.join(', ')}
+        </small>
+      )}
+      {!!review.references?.length && (
+        <small>
+          {zh ? '后续提及（仅线索）' : 'Later mentions (leads only)'} ·{' '}
+          {review.references.join(', ')}
+        </small>
+      )}
+      {review.model && (
+        <small>
+          {
+            {
+              supported: zh ? '模型建议复用' : 'Model suggests reuse',
+              gap: zh ? '模型发现缺口' : 'Model found a gap',
+              uncertain: zh ? '模型无法确认' : 'Model could not confirm',
+            }[review.model.verdict]
+          }{' '}
+          · {review.model.reason}
+        </small>
+      )}
+    </div>
   );
 }
