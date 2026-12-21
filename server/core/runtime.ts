@@ -34,6 +34,7 @@ import { refreshWorkflowGuidance } from './workflow-guidance.js';
 import { skillChecklist } from './skill-checklist.js';
 import { RunPump } from './run-pump.js';
 import { restrictedChat } from '../services/chat-access.js';
+import { chatHistory } from '../services/chat-delivery-text.js';
 import { RunEnvironment } from './run-environment.js';
 import { BackgroundCommands } from '../services/background-commands.js';
 import { checkResponse, type ResponseContract } from './response-contract.js';
@@ -324,10 +325,16 @@ export class Runtime implements TeamPort {
       if (switched) {
         // The checkpoint already includes any compaction. Replaying the event log here
         // would undo it. Only old conversations with no checkpoint need that fallback.
-        run.checkpoints = portableHistory(previous, () => this.history(conversationId));
-      }
-      if (options.chatContext !== undefined)
-        run.checkpoints = run.checkpoints.filter((m) => m.contextKind !== 'chat-snapshot');
+        const remote = options.chatContext !== undefined;
+        const snapshot = remote
+          ? { ...previous, checkpoints: chatHistory(run.checkpoints) }
+          : previous;
+        run.checkpoints = portableHistory(snapshot, () => {
+          if (previous.checkpoints?.length) return [];
+          const legacy = this.history(conversationId);
+          return remote ? chatHistory(legacy) : legacy;
+        });
+      } else if (options.chatContext !== undefined) run.checkpoints = chatHistory(run.checkpoints);
       if (run.checkpoints.length && (switched || isLoopbackEndpoint(profile.baseUrl)))
         run.historyBoundary = { count: run.checkpoints.length, switched };
     }

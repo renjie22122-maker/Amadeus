@@ -3857,10 +3857,11 @@ test('expired model step timeout does not restart another full timeout window', 
 
 test('remote chat snapshots replace prior projections while real user messages remain chronological', async () => {
   const seen: any[] = [];
+  const dispatchNote = '回复已排好，等发送结果';
   const f = await setup({
     complete: async (request) => {
       seen.push(structuredClone(request.messages));
-      return result('Done');
+      return result(seen.length === 1 ? dispatchNote : 'Done');
     },
   });
   try {
@@ -3869,6 +3870,7 @@ test('remote chat snapshots replace prior projections while real user messages r
         chatContext: 'Remote snapshot ' + i,
       });
       await until(() => f.store.get<any>('run', r.id).status === 'completed');
+      assert.ok(!seen[i].some((m: any) => m.role === 'assistant' && m.content === dispatchNote));
       assert.deepEqual(
         seen[i].filter((m: any) => m.contextKind === 'chat-snapshot').map((m: any) => m.content),
         ['Remote snapshot ' + i],
@@ -3885,6 +3887,11 @@ test('remote chat snapshots replace prior projections while real user messages r
         .filter((e) => e.type === 'user.message')
         .map((e) => e.data.text),
       ['User message 0', 'User message 1', 'User message 2'],
+    );
+    assert.ok(
+      f.store
+        .events('chat')
+        .some((e) => e.type === 'assistant.message' && e.data.text === dispatchNote),
     );
   } finally {
     await f.runtime.shutdown();

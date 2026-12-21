@@ -926,6 +926,32 @@ test('explicit chat messages replace final text, preserve order and are queued o
     ['first', 'second', 'third'],
   );
 });
+test('delivery notes cannot become private replies or displace valid prepared bubbles', (t) => {
+  const { store, channel } = completedRemoteReply(t, {
+    messages: ['回复已排好，等发送结果', 'first', 'Reply queued. Waiting for delivery.', 'second'],
+  });
+  channel.tick();
+  channel.tick();
+  assert.deepEqual(
+    store.db
+      .prepare('SELECT text FROM chat_outbox ORDER BY rowid')
+      .all()
+      .map((r) => r.text),
+    ['first', 'second'],
+  );
+});
+test('a private delivery status is suppressed even without a prepared reply', (t) => {
+  const { store, channel } = completedRemoteReply(t, {}, '回复已排好，等发送结果');
+  store.remove('chat-reply-plan', 'delivery-run');
+  channel.tick();
+  assert.equal(store.db.prepare('SELECT count(*) AS n FROM chat_outbox').get()!.n, 0);
+});
+test('direct replies can discuss a quoted delivery status', (t) => {
+  const explanation = '“回复已排好，等发送结果”是发送状态提示。';
+  const { store, channel } = completedRemoteReply(t, {}, explanation);
+  channel.tick();
+  assert.equal(store.db.prepare('SELECT text FROM chat_outbox').get()!.text, explanation);
+});
 test('media-only reply suppresses final emoji and duplicate explicit media references', (t) => {
   const { store, channel } = completedRemoteReply(
     t,

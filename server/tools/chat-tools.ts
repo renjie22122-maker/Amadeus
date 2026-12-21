@@ -13,6 +13,7 @@ import {
 import { normalizeImageSequence } from '../services/images.js';
 import { z } from 'zod';
 import type { ToolRegistry } from './registry.js';
+import { preparedReply } from '../services/chat-delivery-text.js';
 import {
   currentChat,
   chatCapabilities,
@@ -257,7 +258,7 @@ export function installChatTools(registry: ToolRegistry) {
     name: 'prepare_chat_reply',
     effect: 'coordinate',
     description:
-      'Prepare delivery to the current chat: optional ordered messages for natural conversational beats (available proactively in casual chat, not only on explicit requests to split), mediaOnly for voice/image/video without extra text or emoji, plus native mentions, quote, QQ face IDs or same-chat media/sticker references or persistent stickerIds from list_chat_stickers. Replaces prior plan, does not send immediately. No @all or arbitrary recipients. Use ordinary text/Unicode emoji when native features are unavailable. Inspect an image before choosing it as a sticker. By default the final answer supplies text. Explicit messages replace that text; mediaOnly suppresses it including speaker emoji placeholders. Media generation still requires generate_media and existing permissions. When casual conversation benefits from a reaction, feel free to use a fitting inspected same-chat sticker or native face; do not force stickers or generate/search for one every turn. Do not emit raw CQ codes.',
+      'Prepare delivery to the current chat. During unsolicited group observations all text requires explicit messages. For directly addressed requests the final answer can supply text. Ordered messages replace that answer and may be used for natural conversational beats. Use mediaOnly for voice/image/video without extra text or emoji. Supports native mentions, quote, QQ face IDs, same-chat media/sticker references and persistent stickerIds from list_chat_stickers. Replaces prior plan, does not send immediately. No @all or arbitrary recipients. Use ordinary text/Unicode emoji when native features are unavailable. Inspect an image before choosing it as a sticker. Media generation still requires generate_media and existing permissions. Use fitting reactions sparingly. Do not emit raw CQ codes.',
     schema: z.object({
       messages: z
         .array(z.string().trim().min(1).max(4000))
@@ -265,7 +266,7 @@ export function installChatTools(registry: ToolRegistry) {
         .max(8)
         .optional()
         .describe(
-          'One entry per intended platform bubble, in order. Choose by conversational meaning, not line breaks. Omit for one coherent final answer; do not force multiple bubbles. These entries replace the final answer on the platform.',
+          'Recipient-facing words only, in order, one entry per bubble. Required for any text in unsolicited group observations, even one bubble. For an addressed request you can omit this and use the final answer. Never include dispatch notes or control markers.',
         ),
       mediaOnly: z.boolean().default(false),
       stickerIds: z
@@ -310,6 +311,15 @@ export function installChatTools(registry: ToolRegistry) {
       if (a.references.length > 3)
         throw Error('At most three combined image/media references per reply.');
       validateReplyPlan(ctx.store, c, a);
+      if (
+        ctx.store.maybe('chat-proactive-run', ctx.run.id) &&
+        !a.messages?.length &&
+        !(a.mediaOnly && a.references.length)
+      ) {
+        throw Error(
+          'For unsolicited group replies specify messages or use mediaOnly with a reference.',
+        );
+      }
       for (const ref of a.references) {
         if (ref.startsWith('attachment:')) {
           const att = ctx.store.get<any>('attachment', ref.slice(11));
@@ -325,10 +335,12 @@ export function installChatTools(registry: ToolRegistry) {
       });
       return text({
         prepared: true,
-        note: 'Prepared is not delivered. Once a plan is ready, finish normally; do not use the silence marker as an acknowledgement. Images upload from local bytes after completion; do not claim successful sending before a delivery receipt.',
+        note:
+          a.mediaOnly || a.messages
+            ? `Prepared is not delivered. Finish with exactly ${preparedReply}. Do not report delivery status or repeat the plan.`
+            : 'Prepared is not delivered. Write only the reply for the recipient as your final answer. Omit all tool, queue and delivery notes.',
         mentions,
         target: c.peerId,
-        delivery: 'queued-after-run-completes',
         textSource: a.mediaOnly ? 'none' : a.messages ? 'messages' : 'final-answer',
         plannedTextBubbles: a.mediaOnly ? 0 : (a.messages?.length ?? 1),
         finalTextWillBeSent: !a.mediaOnly && !a.messages,

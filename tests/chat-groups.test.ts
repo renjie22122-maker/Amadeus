@@ -1071,6 +1071,58 @@ test('direct group replies natively mention the actual sender, not controller', 
   assert(action.params.message.some((p: any) => p.type === 'at' && p.data.qq === '124'));
   assert(!action.params.message.some((p: any) => p.type === 'at' && p.data.qq === c.senderId));
 });
+test('consecutive group observations only publish explicitly prepared content for the current run', (t) => {
+  const { channels, c, store, calls } = ordinaryGroup(t);
+  store.put('chat-connection', {
+    ...c,
+    groupDecisionCooldownSeconds: 0,
+    groupDecisionHourlyLimit: 0,
+  });
+  const observe = (final: string, plan?: object) => {
+    const i = calls.length;
+    const msg = groupMessage(c, [{ type: 'text', data: { text: 'group discussion' } }], 'msg-' + i);
+    assert.equal(channels.receive(c.id, msg, Date.now() - 7000), 'observed');
+    channels.tick();
+    assert.equal(calls.length, i + 1);
+    const runId = calls[i][3].runId;
+    assert.ok(store.maybe('chat-proactive-run', runId));
+    assert.match(calls[i][3].chatContext, /prepare_chat_reply with explicit messages/);
+    store.put('run', {
+      id: runId,
+      conversationId: c.conversationId,
+      status: 'completed',
+      createdAt: Date.now(),
+    });
+    if (plan)
+      store.put('chat-reply-plan', {
+        id: runId,
+        connectionId: c.id,
+        revision: c.revision,
+        ...plan,
+      });
+    store.event(c.conversationId, runId, 'assistant.message', { text: final, final: true });
+    channels.tick();
+    assert.equal(
+      store.db.prepare('SELECT state FROM chat_inbox WHERE run_id=?').get(runId)!.state,
+      'done',
+    );
+  };
+  observe('回复已经排好，等发送结果', { messages: ['That was a good one!'] });
+  observe('回复已排好，等发送结果');
+  observe('[CHAT_PREPARED]');
+  observe('[CHAT_PREPARED]', { messages: ['Second idea'] });
+  observe('[NO_REPLY]', { messages: ['Cancelled'] });
+  observe('Internal fallback', { messages: ['回复已排好，等发送结果'] });
+  observe('A normal-looking final with no plan');
+  observe('Expired plan fallback', { revision: -1, messages: ['old'] });
+  observe('Routing metadata fallback', { replyTo: 'msg-0' });
+  observe('Internal note', { mediaOnly: true, references: ['attachment:sticker'] });
+  const rows = store.db.prepare('SELECT text,reference FROM chat_outbox ORDER BY rowid').all();
+  assert.deepEqual(
+    rows.map((row) => row.reference || row.text),
+    ['That was a good one!', 'Second idea', 'attachment:sticker'],
+  );
+});
 test('new explicit request supersedes an unfinished unsolicited response without suppressing future requests', (t) => {
   const { channels, c, store, calls } = ordinaryGroup(t);
   channels.receive(
@@ -1084,6 +1136,12 @@ test('new explicit request supersedes an unfinished unsolicited response without
   const runId = calls[0][3].runId,
     startedAt = Date.now() - 1000;
   store.put('chat-proactive-run', { id: runId, createdAt: startedAt });
+  store.put('chat-reply-plan', {
+    id: runId,
+    connectionId: c.id,
+    revision: c.revision,
+    messages: ['outdated unsolicited image commentary'],
+  });
   channels.groups.addressed(c, Date.now());
   store.put('run', {
     id: runId,

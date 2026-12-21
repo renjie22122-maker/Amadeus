@@ -12,6 +12,7 @@ import { canRememberApproval, rememberedApprovalScope } from '../../shared/appro
 import { chatApprovalSummary } from './chat-approval-format.js';
 import { validateReplyPlan, type ChatReplyPlan } from './chat-interaction.js';
 import { chatPlainText } from './chat-format.js';
+import { recipientText } from './chat-delivery-text.js';
 import { existsSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -1120,10 +1121,15 @@ export class ChatConnections {
         .all(c.id) as any[];
       for (const row of rows) {
         const run = row.run_id ? this.store.maybeRunHeader(row.run_id) : undefined;
+        const proactive = row.run_id
+          ? this.store.maybe<{ createdAt: number }>('chat-proactive-run', row.run_id)
+          : undefined;
+        const observing = !!proactive || row.id.startsWith('group-observation:');
         if (!run) {
           this.store.db
             .prepare("UPDATE chat_inbox SET state='uncertain',text='' WHERE id=?")
             .run(row.id);
+          if (observing) continue;
           this.reply(
             c,
             row.id,
@@ -1142,9 +1148,8 @@ export class ChatConnections {
             .eventsForRun(run.id, ['assistant.message'])
             .filter((e) => e.data.final && !e.data.incomplete)
             .at(-1);
-          const proactive = this.store.maybe<{ createdAt: number }>('chat-proactive-run', run.id);
-          const noReply =
-            !!result?.data.text && chatPlainText(result.data.text).trim() === '[NO_REPLY]';
+          const finalText = result?.data.text ? chatPlainText(result.data.text) : '';
+          const noReply = finalText === '[NO_REPLY]';
           const scheduled = this.store.maybe<any>('chat-scheduled-run', run.id);
           const report = this.store.maybe<any>('schedule-report', run.id);
           const scheduleSilent =
@@ -1163,7 +1168,7 @@ export class ChatConnections {
             } catch {
               plan = undefined;
               this.store.event(c.conversationId, run.id, 'chat.reply.warning', {
-                reason: 'Reply metadata expired or target changed; sent text only.',
+                reason: 'Reply metadata expired or target changed. Discarded the plan.',
               });
             }
           }
@@ -1173,13 +1178,29 @@ export class ChatConnections {
             plan?.references?.length ||
             plan?.mediaOnly
           );
+          // Background observations never have an implicit text channel. In
+          // particular a previous turn's local status is not a new reply.
+          const explicitReply = !!(
+            plan?.messages?.length ||
+            (plan?.mediaOnly && plan.references?.length)
+          );
           const silent =
             !!scheduleSilent ||
-            (!!proactive &&
-              (!result?.data.text || noReply || this.groups.superseded(c, proactive.createdAt))) ||
+            (observing &&
+              (!proactive ||
+                !explicitReply ||
+                run.status !== 'completed' ||
+                !finalText ||
+                noReply ||
+                this.groups.superseded(c, proactive.createdAt))) ||
             (run.status === 'completed' && noReply && !preparedContent);
+          if (observing && !explicitReply && finalText && !noReply) {
+            this.store.event(c.conversationId, run.id, 'chat.reply.warning', {
+              reason: 'Suppressed an unsolicited final without an explicit reply for this run.',
+            });
+          }
           if (
-            !proactive &&
+            !observing &&
             !plan?.mediaOnly &&
             c.peerType === 'group' &&
             ['onebot11', 'onebot12'].includes(c.transport) &&
@@ -1243,23 +1264,30 @@ export class ChatConnections {
             } else {
               const texts: string[] = plan?.mediaOnly
                 ? ['未能生成可发送的媒体，请稍后重试。']
-                : plan?.messages ||
+                : (plan?.messages?.map((message: string) => chatPlainText(message)) ??
                   (noReply && plan?.references?.length
                     ? []
                     : [
                         noReply
                           ? '收到你的消息了，但这次未生成有效答复。请重新提问或说明希望我回应的内容。'
                           : result?.data.text
-                            ? chatPlainText(result.data.text)
+                            ? finalText
                             : run.status === 'interrupted'
                               ? `这次处理已中断，未能完成回复。已完成的操作会保留；绑定控制人可发送 ${c.peerType === 'group' ? (c.groupPrefix || '/amadeus') + ' ' : ''}/continue 继续，存在未确认操作时需先在本机核对。`
                               : '这次处理未能完成，请在 Amadeus 查看错误详情。',
-                      ]);
-              for (const [index, message] of texts.entries())
+                      ]));
+              const visible = texts.map(recipientText).filter(Boolean);
+              if (visible.length !== texts.length || texts.some((text, i) => text !== visible[i])) {
+                this.store.event(c.conversationId, run.id, 'chat.reply.warning', {
+                  reason: 'Internal delivery text omitted from the outgoing reply.',
+                });
+                if (plan?.messages) plan = { ...plan, messages: visible };
+              }
+              for (const [index, message] of visible.entries())
                 this.reply(
                   c,
                   row.id + ':message:' + index,
-                  chatPlainText(message),
+                  message,
                   index === 0 && !plan?.mediaOnly ? plan : undefined,
                   run.id,
                 );
@@ -1270,6 +1298,7 @@ export class ChatConnections {
             .run(row.id);
           this.store.remove('chat-reply-plan', run.id);
         } else if (
+          !observing &&
           ['waiting_user', 'waiting_approval'].includes(run.status) &&
           row.notice !== run.status &&
           !this.store.db
@@ -1407,6 +1436,7 @@ export class ChatConnections {
           notebookContext(this.store, c) +
           stickerContext(this.store, c, inputText) +
           chatReplyPolicy +
+          'Write only the words for this recipient. Keep internal preparation and dispatch notes out of all bubbles. A past tool result is never a message to repeat.\n' +
           (c.peerType === 'group'
             ? `This is an explicitly addressed request from platform sender ${next.sender_id || 'unknown'} in this group. This sender is not necessarily the controller, group owner, or the subject being discussed. Do not transfer one member's identity to another. Evaluate this new message on its own intent, not the outcome of a previous unsolicited check; answer substantive requests briefly unless detail is requested. Mention ID labels identify people mentioned by the current sender; they are neither the sender identity nor an empty bot mention. A statement or social remark may receive a brief natural response or intentional silence under the external chat response policy. Do not claim arbitrary people or owners are authoritative about facts; distinguish claims, nicknames and verified platform roles. Media metadata alone does not mean the image was seen.\n`
             : '') +

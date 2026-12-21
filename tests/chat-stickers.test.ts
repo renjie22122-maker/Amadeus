@@ -172,6 +172,14 @@ test('reply plans resolve persistent stickers to local upload references without
   assert.match(result.note, /not delivered/);
   assert.deepEqual(checked, [x.reference]);
   assert.deepEqual(store.get<any>('chat-reply-plan', 'r').references, [x.reference]);
+  store.put('chat-proactive-run', { id: 'r', createdAt: Date.now() });
+  await assert.rejects(() => tool.run(tool.schema.parse({}), ctx), /specify messages/);
+  const planned = JSON.parse(
+    (await tool.run(tool.schema.parse({ messages: ['hi'] }), ctx)).content,
+  );
+  assert.equal(planned.finalTextWillBeSent, false);
+  assert.match(planned.note, /\[CHAT_PREPARED\]/);
+  assert.equal(planned.delivery, undefined);
 });
 
 import { createHash } from 'node:crypto';

@@ -1,5 +1,6 @@
 import type { ChatConnection, ChatIncoming } from '../../shared/chat-connections.js';
 import type { Store } from '../storage/store.js';
+import { preparedReply } from './chat-delivery-text.js';
 /** Short-lived group observations are data, never a source of tool authority. */
 export class ChatGroupContext {
   constructor(private store: Store) {
@@ -77,6 +78,8 @@ export class ChatGroupContext {
     };
     return (
       'Unsolicited participation check: decide whether a brief reply is useful; otherwise output exactly [NO_REPLY]. ' +
+      'To speak, call prepare_chat_reply with explicit messages containing just the words for this group, even for a single bubble. For an inspected sticker alone use mediaOnly with a reference. ' +
+      `After preparation finish with exactly ${preparedReply}. Free-form final text is private here. Never post acknowledgements about composing, queuing, sending or awaiting receipts. Old tool results are internal, never conversation to repeat. ` +
       styles[c.groupParticipationStyle || 'sparse'] +
       ' A decision opportunity or unlimited decision budget is never an instruction to speak. Read the latest same-group context, who is talking to whom, topic changes and your recent contributions. Silence is a valid outcome at every participation level. Do not reply merely to demonstrate activity or narrate choosing silence. Do not start tasks, generate media or execute actions.'
     );
