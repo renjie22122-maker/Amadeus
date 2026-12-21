@@ -115,7 +115,7 @@ test('a board survives a later boardless turn and event pagination without becom
   assert.match(html, /受阻 1/);
   assert.match(html, /Waiting for access/);
   assert.match(html, /待独立复核/);
-  assert.match(html, /可优先处理 · review/);
+  assert.match(html, /优先核对 · review/);
   assert.match(html, /接续此计划/);
   assert.doesNotMatch(html, /id="plan-task-review"|secret/);
   assert.match(progress(detail), /第 1 轮 · 此前未完成计划/);
@@ -136,6 +136,9 @@ test('only the active board owns task anchors and the server controls the contin
   assert.equal(detail.previousTaskBoards?.[0].id, 'old');
   const html = panel(detail);
   assert.equal(html.match(/id="plan-task-same"/g)?.length, 1);
+  assert.equal(html.match(/class="team-panel task-board"/g)?.length, 1);
+  assert.equal(html.match(/class="task-board-row"/g)?.length, 1);
+  assert.match(html, /task-board-picker/);
   assert.match(html, /已暂停/);
   assert.match(progress(detail), /已暂停 1/);
   assert.doesNotMatch(progress(detail), /此前未完成计划/);
@@ -145,7 +148,33 @@ test('only the active board owns task anchors and the server controls the contin
   detail.runs!.at(-1)!.status = 'running';
   assert.doesNotMatch(panel(detail), /接续此计划/);
   detail.previousTaskBoards![0].canContinue = true;
-  assert.match(panel(detail), /<button[^>]*disabled=""/);
+  assert.doesNotMatch(panel(detail), /接续此计划/);
+});
+
+test('two unfinished plans show only the latest checklist and separate review from work not started', async (t) => {
+  const { run, store, task, view } = fixture(t);
+  run('first');
+  store.put('task-board', {
+    id: 'first',
+    revision: 8,
+    tasks: [{ ...task('old'), note: 'old-note-hidden' }],
+  });
+  run('recent');
+  store.put('task-board', {
+    id: 'recent',
+    revision: 2,
+    tasks: ['a', 'b', 'c', 'd'].map((id) => ({ ...task(id, 'done'), artifacts: [id + '.txt'] })),
+  });
+  run('question', 'completed');
+  const detail = await view();
+  const html = panel(detail);
+  assert.equal(html.match(/class="team-panel task-board"/g)?.length, 1);
+  assert.equal(html.match(/class="task-board-row"/g)?.length, 4);
+  assert.equal(html.match(/接续此计划/g)?.length, 1);
+  assert.match(html, /全部 4 项待复核/);
+  assert.match(progress(detail), /全部 4 项待复核/);
+  assert.doesNotMatch(html, /已完成 0\/4|old-note-hidden/);
+  assert.match(html, /value="first"/);
 });
 
 test('history is bounded and skips completed, superseded and unrelated plans', async (t) => {

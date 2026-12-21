@@ -24,6 +24,7 @@ export function TaskProgress({
     );
     const index = roots.findIndex((r) => r.id === previous.id);
     if (index < 0 || !ended(roots[index])) return null;
+    const reviewCount = previous.tasks.filter((t) => t.status === 'done' && !complete(t)).length;
     return (
       <div className="task-progress">
         <button
@@ -38,8 +39,18 @@ export function TaskProgress({
               : `Turn ${index + 1} · Earlier unfinished plan`}
           </span>
           <small>
-            {previous.tasks.filter(complete).length}/{previous.tasks.length}{' '}
-            {zh ? '项已完成' : 'done'}
+            {reviewCount === previous.tasks.length ? (
+              zh ? (
+                `全部 ${reviewCount} 项待复核`
+              ) : (
+                `All ${reviewCount} need review`
+              )
+            ) : (
+              <>
+                {previous.tasks.filter(complete).length}/{previous.tasks.length}{' '}
+                {zh ? '项已完成' : 'done'}
+              </>
+            )}
           </small>
           <ArrowUpRight size={15} />
         </button>

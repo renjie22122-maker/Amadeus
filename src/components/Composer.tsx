@@ -5,6 +5,7 @@ import { useState, useRef, useEffect } from 'react';
 import { DraftPreview } from './DraftPreview';
 import { shouldAttachPaste, hasMarkdown, insertPaste } from '../composer-paste';
 import { TaskProgress } from './TaskProgress';
+import { inspectTaskBoard } from './TaskBoardPanel';
 import { SecurityControl } from './SecurityControl';
 import { VoiceInput } from './VoiceInput';
 import { TeamAutomationControls } from './TeamAutomationControls';
@@ -218,14 +219,8 @@ export function Composer({
             run={run}
             zh={zh}
             onInspect={(id) => {
-              const target = document.getElementById('plan-task-' + id);
-              if (target) {
-                stick.current = false;
-                const panel = target.closest('details');
-                if (panel) panel.open = true;
-                target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                target.focus({ preventScroll: true });
-              }
+              stick.current = false;
+              inspectTaskBoard(id);
             }}
           />
         )}

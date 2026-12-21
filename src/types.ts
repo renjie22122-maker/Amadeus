@@ -114,6 +114,7 @@ export interface ConversationDetail {
   }[];
   taskBoard?: TaskBoardView | null;
   previousTaskBoards?: TaskBoardView[];
+  nextTaskBoardCursor?: string | null;
   conversation: Conversation;
   events: AgentEvent[];
   inputs: PendingInput[];
