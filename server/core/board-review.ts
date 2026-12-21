@@ -17,7 +17,7 @@ import {
   ReviewFiles,
   scanBoard,
 } from '../services/board-recheck.js';
-import { enabledReview, reviewKey, reviewUncertain } from './board-model-review.js';
+import { enabledReview, reviewKey, reviewRecipe, reviewUncertain } from './board-model-review.js';
 import type { Runtime } from './runtime.js';
 
 const request = z
@@ -78,7 +78,7 @@ export async function recheckBoard(
     parsed.automatic &&
     previous &&
     Date.now() - previous.checkedAt < 60000 &&
-    (!model || model === previous.modelKey)
+    (!model || (model === previous.modelKey && previous.modelRecipe === reviewRecipe))
   )
     return { source, c, board, changed: false };
   const signal = AbortSignal.timeout(90000);
@@ -103,13 +103,17 @@ export async function recheckBoard(
     const report = scan.report;
     validate();
     if (model) {
+      report.modelRecipe = reviewRecipe;
+      const cached = previous ?? store.maybe<BoardReport>('board-recheck', board.id);
       if (
-        previous?.modelKey === model &&
-        previous.digest === report.digest &&
-        previous.modelReviewState === 'complete'
+        cached?.modelKey === model &&
+        cached.conversationId === chat &&
+        cached.modelRecipe === reviewRecipe &&
+        cached.digest === report.digest &&
+        cached.modelReviewState === 'complete'
       ) {
         for (const item of report.findings)
-          item.review.model = previous.findings.find((f) => f.taskId === item.taskId)?.review.model;
+          item.review.model = cached.findings.find((f) => f.taskId === item.taskId)?.review.model;
         report.modelKey = model;
         report.modelReviewState = 'complete';
       } else {
@@ -327,7 +331,10 @@ export async function observePlan(
     store.put('board-workspace', { id: run.id, conversationId: chat.id, key: scope.key });
     const old = store.maybe<BoardReport>('board-recheck', source.id);
     const advice =
-      old?.modelKey && old.modelKey === enabledReview(runtime, chat) && old.digest === report.digest
+      old?.modelKey &&
+      old.modelRecipe === reviewRecipe &&
+      old.modelKey === enabledReview(runtime, chat) &&
+      old.digest === report.digest
         ? old
         : undefined;
     const notes = report.findings.slice(0, 16).map(({ taskId, review: r }) => ({

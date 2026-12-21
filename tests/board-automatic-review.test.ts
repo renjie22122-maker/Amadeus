@@ -12,6 +12,7 @@ import { FileScope } from '../server/services/paths.js';
 import { TaskBoard, type Board } from '../server/services/task-board.js';
 import { observeTasks, stamp, Verification } from '../server/services/verification.js';
 import { Store } from '../server/storage/store.js';
+import { parseReview } from '../server/core/board-model-review.js';
 import type { Conversation, Run } from '../shared/types.js';
 
 async function fixture(t: TestContext, requirements = {}) {
@@ -283,6 +284,37 @@ test('independent or semantic requirements survive a matching source check', asy
   }
 });
 
+test('review parsing tolerates single-item envelopes but refuses ambiguous mappings or actions', () => {
+  const one = { verdict: 'uncertain', reason: 'Needs validation' };
+  assert.equal(parseReview(JSON.stringify(one), 1)[0].index, 0);
+  assert.equal(parseReview(JSON.stringify([{ ...one, index: '0' }]), 1)[0].verdict, 'uncertain');
+  assert.throws(() => parseReview(JSON.stringify({ ...one, index: 1 }), 1));
+  assert.throws(() => parseReview(JSON.stringify([one, one]), 2));
+  assert.throws(() =>
+    parseReview(
+      JSON.stringify([
+        { ...one, index: 0 },
+        { ...one, index: 0 },
+      ]),
+      2,
+    ),
+  );
+  assert.throws(() => parseReview(JSON.stringify({ ...one, execute: 'never' }), 1));
+  assert.throws(() => parseReview('not a verdict', 1));
+});
+test('review selection finds implementation in the middle of a longer output', async (t) => {
+  const f = await fixture(t, { acceptance: 'Confirm validate_references handles duplicates' });
+  await writeFile(
+    f.output,
+    'preamble '.repeat(600) +
+      'def validate_references():\n    reject_repeated_ids()\n' +
+      'footer '.repeat(600),
+  );
+  await f.review(true);
+  const content = f.requests[0].messages[1].content;
+  assert.match(content, /reject_repeated_ids/);
+  assert.ok(content.length < 2000);
+});
 test('model review is opt-in, tool-free, advisory and cached by the checked version', async (t) => {
   const f = await fixture(t);
   const before = f.original();

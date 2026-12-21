@@ -42,6 +42,7 @@ export interface BoardReport {
   digest: string;
   modelReviewState?: 'complete' | 'failed' | 'limited';
   modelKey?: string;
+  modelRecipe?: string;
 }
 export const digest = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
