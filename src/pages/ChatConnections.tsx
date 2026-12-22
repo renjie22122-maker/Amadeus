@@ -90,6 +90,14 @@ export function ChatConnectionsPage({
       setBusy(false);
     }
   };
+  const review = async (id: string) => {
+    const rows = await api('/chat-connections/' + id + '/deliveries');
+    setDeliveries(rows.length ? { id, rows } : null);
+  };
+  const decide = async (connection: string, id: string, decision: 'retry' | 'dismiss') => {
+    await api('/chat-connections/' + connection + '/delivery', { id, decision });
+    await review(connection);
+  };
   const field = (key: keyof Form, value: unknown) =>
     setForm((f) => (f ? { ...f, [key]: value } : f));
   const platform = chatPlatforms.find((p) => p.transport === form?.transport);
@@ -249,67 +257,91 @@ export function ChatConnectionsPage({
             </div>
             <ChatNotebook id={c.id} zh={zh} notify={notify} />
             <ChatStickerLibrary id={c.id} zh={zh} notify={notify} />
-            {c.deliveries.some((d: any) => ['uncertain', 'failed'].includes(d.state)) && (
-              <button
-                onClick={() =>
-                  void act(async () =>
-                    setDeliveries({
-                      id: c.id,
-                      rows: await api('/chat-connections/' + c.id + '/deliveries'),
-                    }),
-                  )
-                }
-              >
-                {tr('核对失败／未确认的发送', 'Review failed / uncertain deliveries')}
+            {c.deliveries.some((d: any) => ['uncertain', 'failed', 'held'].includes(d.state)) && (
+              <button disabled={busy} onClick={() => void act(() => review(c.id))}>
+                {tr('核对发送记录', 'Review deliveries')} ·{' '}
+                {c.deliveries
+                  .filter((d: any) => ['uncertain', 'failed', 'held'].includes(d.state))
+                  .reduce((n: number, d: any) => n + d.count, 0)}
               </button>
+            )}
+            {deliveries && deliveries.id === c.id && (
+              <section className="chat-delivery-review">
+                <div className="chat-connections-heading">
+                  <strong>{tr('待核对的消息', 'Deliveries awaiting review')}</strong>
+                  <button disabled={busy} onClick={() => setDeliveries(null)}>
+                    {tr('关闭', 'Close')}
+                  </button>
+                </div>
+                <p className="muted">
+                  {tr(
+                    '新回复可继续发送。请先在聊天平台核对，逐条决定是否发送旧消息。',
+                    'New replies can proceed. Check the chat before deciding each older message.',
+                  )}
+                </p>
+                {deliveries.rows.map((d) => (
+                  <article key={d.id}>
+                    <strong>
+                      {d.state === 'held'
+                        ? tr('暂存未发', 'On hold')
+                        : d.state === 'uncertain'
+                          ? tr('已尝试，结果未知', 'Sent attempt unconfirmed')
+                          : tr('发送失败', 'Delivery failed')}
+                    </strong>
+                    {' · '}
+                    <time>{new Date(d.created_at).toLocaleString()}</time>
+                    {!!d.media && ' · ' + tr('附件', 'Attachment')}
+                    {!!d.text && <pre>{d.text}</pre>}
+                    {d.blocked ? (
+                      <small>
+                        {tr(
+                          '先核对同一回复的前一段，发送后可刷新。',
+                          'Review the previous part first. Refresh after sending.',
+                        )}
+                      </small>
+                    ) : (
+                      <div className="chat-connection-actions">
+                        <button
+                          disabled={busy}
+                          onClick={() => void act(() => decide(c.id, d.id, 'dismiss'))}
+                        >
+                          {tr('不再发送', 'Dismiss')}
+                        </button>
+                        <button
+                          disabled={busy || !c.enabled}
+                          onClick={() => {
+                            if (
+                              confirm(
+                                d.state === 'held'
+                                  ? tr(
+                                      '将这条旧消息发到当前聊天？',
+                                      'Send this older message to the chat?',
+                                    )
+                                  : tr(
+                                      '确认重发？可能重复。',
+                                      'Retry? This may duplicate the message.',
+                                    ),
+                              )
+                            )
+                              void act(() => decide(c.id, d.id, 'retry'));
+                          }}
+                        >
+                          {d.state === 'held'
+                            ? tr('发送此条', 'Send this item')
+                            : tr('重发', 'Retry')}
+                        </button>
+                      </div>
+                    )}
+                  </article>
+                ))}
+                <button disabled={busy} onClick={() => void act(() => review(c.id))}>
+                  {tr('刷新', 'Refresh')}
+                </button>
+              </section>
             )}
           </article>
         ))}
       </div>
-      {deliveries && (
-        <div className="chat-connection-card">
-          <h2>{tr('发送失败或结果不确定', 'Failed or uncertain deliveries')}</h2>
-          <p>
-            {tr(
-              '请先检查手机，重发可能产生重复消息。',
-              'Check your phone first; retrying may duplicate a message.',
-            )}
-          </p>
-          {deliveries.rows.map((d) => (
-            <div key={d.id}>
-              <pre>{d.text}</pre>
-              <button
-                onClick={() =>
-                  void act(async () => {
-                    await api('/chat-connections/' + deliveries.id + '/delivery', {
-                      id: d.id,
-                      decision: 'dismiss',
-                    });
-                    setDeliveries(null);
-                  })
-                }
-              >
-                {tr('已收到／不再发送', 'Received / dismiss')}
-              </button>
-              <button
-                onClick={() => {
-                  if (confirm(tr('确认重发？可能重复。', 'Retry? This may duplicate the message.')))
-                    void act(async () => {
-                      await api('/chat-connections/' + deliveries.id + '/delivery', {
-                        id: d.id,
-                        decision: 'retry',
-                      });
-                      setDeliveries(null);
-                    });
-                }}
-              >
-                {tr('重发', 'Retry')}
-              </button>
-            </div>
-          ))}
-          <button onClick={() => setDeliveries(null)}>{tr('关闭', 'Close')}</button>
-        </div>
-      )}
       {form && (
         <form
           className="chat-connection-card chat-connection-form"

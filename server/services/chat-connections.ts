@@ -1,3 +1,4 @@
+import { recoverChatOutbox } from './chat-outbox.js';
 import { localLoginStatus } from './chat-login-status.js';
 import { stickerContext } from './chat-stickers.js';
 import { chatReplyPolicy } from './chat-reply-policy.js';
@@ -105,6 +106,8 @@ export class ChatConnections {
       ['chat_inbox', 'attachment_ids', "TEXT NOT NULL DEFAULT '[]'"],
       ['chat_outbox', 'reference', 'TEXT'],
       ['chat_outbox', 'run_id', 'TEXT'],
+      ['chat_outbox', 'reply_key', 'TEXT'],
+      ['chat_outbox', 'attempt_key', 'TEXT'],
       ['chat_outbox', 'reply_plan', 'TEXT'],
       ['chat_outbox', 'attempts', 'INTEGER NOT NULL DEFAULT 0'],
       ['chat_outbox', 'retry_at', 'INTEGER NOT NULL DEFAULT 0'],
@@ -120,8 +123,7 @@ export class ChatConnections {
     store.db.exec(
       'CREATE INDEX IF NOT EXISTS chat_outbox_run ON chat_outbox(run_id,state) WHERE run_id IS NOT NULL',
     );
-    // A crash after send may have delivered it. Never silently replay uncertain sends.
-    store.db.prepare("UPDATE chat_outbox SET state='uncertain' WHERE state='sending'").run();
+    recoverChatOutbox(store);
     // Only refresh previously valid bindings. Never revive stale grants or paused connections.
     for (const connection of this.list()) {
       const c = store.maybe<Conversation>('conversation', connection.conversationId);
@@ -828,10 +830,14 @@ export class ChatConnections {
     return command ? 'done' : 'queued';
   }
   reply(c: ChatConnection, key: string, text: string, plan?: ChatReplyPlan, runId?: string) {
+    // Ticket summary and its allowed replies are one ordered unit.
+    const replyKey = runId
+      ? null
+      : key.replace(/^approval-(?:allow|deny|scope|remember|details):/, 'approval:');
     for (const [n, part] of messageParts(text).entries())
       this.store.db
         .prepare(
-          'INSERT OR IGNORE INTO chat_outbox (id,connection_id,state,text,created_at,reply_plan,run_id) VALUES(?,?,?,?,?,?,?)',
+          'INSERT OR IGNORE INTO chat_outbox (id,connection_id,state,text,created_at,reply_plan,run_id,reply_key) VALUES(?,?,?,?,?,?,?,?)',
         )
         .run(
           key + ':' + n,
@@ -841,6 +847,7 @@ export class ChatConnections {
           Date.now(),
           n === 0 && plan ? JSON.stringify(plan) : null,
           runId ?? null,
+          replyKey,
         );
   }
   private belongs(c: ChatConnection, runId: string): boolean {
@@ -1054,7 +1061,7 @@ export class ChatConnections {
       // A late send may finish after cleanup was requested. Revisit receipts every tick.
       this.store.db
         .prepare(
-          "UPDATE chat_outbox SET state='cancelled',text='' WHERE connection_id=? AND state IN ('pending','failed') AND id LIKE ?",
+          "UPDATE chat_outbox SET state='cancelled',text='' WHERE connection_id=? AND state IN ('pending','failed','held') AND id LIKE ?",
         )
         .run(c.id, pattern);
       // Preserve the unknown delivery outcome without letting a dead review block the channel.
@@ -1068,7 +1075,7 @@ export class ChatConnections {
         // A failed expiry notice is obsolete once the local review is resolved too.
         this.store.db
           .prepare(
-            "UPDATE chat_outbox SET state=CASE WHEN state='uncertain' THEN 'uncertain-closed' ELSE 'cancelled' END,text='' WHERE connection_id=? AND state IN ('pending','uncertain','failed') AND id LIKE ?",
+            "UPDATE chat_outbox SET state=CASE WHEN state='uncertain' THEN 'uncertain-closed' ELSE 'cancelled' END,text='' WHERE connection_id=? AND state IN ('pending','uncertain','failed','held') AND id LIKE ?",
           )
           .run(c.id, 'approval-expired:' + t.code + ':%');
       }
@@ -1194,6 +1201,20 @@ export class ChatConnections {
                 noReply ||
                 this.groups.superseded(c, proactive.createdAt))) ||
             (run.status === 'completed' && noReply && !preparedContent);
+          if (silent)
+            this.store.event(c.conversationId, run.id, 'chat.reply.skipped', {
+              reason: scheduleSilent
+                ? 'notification-policy'
+                : noReply
+                  ? 'no-reply'
+                  : !proactive
+                    ? 'expired'
+                    : run.status !== 'completed' || !finalText
+                      ? 'incomplete'
+                      : !explicitReply
+                        ? 'unprepared'
+                        : 'superseded',
+            });
           if (observing && !explicitReply && finalText && !noReply) {
             this.store.event(c.conversationId, run.id, 'chat.reply.warning', {
               reason: 'Suppressed an unsolicited final without an explicit reply for this run.',
@@ -1283,6 +1304,10 @@ export class ChatConnections {
                 });
                 if (plan?.messages) plan = { ...plan, messages: visible };
               }
+              if (texts.length && !visible.length)
+                this.store.event(c.conversationId, run.id, 'chat.reply.skipped', {
+                  reason: 'internal-text',
+                });
               for (const [index, message] of visible.entries())
                 this.reply(
                   c,

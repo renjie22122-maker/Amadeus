@@ -54,7 +54,7 @@ export function receiptAdvice(store: Store, run: Run) {
       ? 'Configuration was rejected before storage. If the requested wake is still needed and absent, correct the options once under the same limits and normal approval. For ordinary work omit continueBatches and verifyExternalOutputs. Do not change the deadline or enable external access. A failed timer alone does not stop the main task. '
       : '') +
     (stopped.some((t) => t.needsEvidence)
-      ? 'Within current permissions inspect missing evidence about actual targets, effects and prior receipts. '
+      ? 'Inspect the declared project inputs or prior receipts within current permissions. Use inspect_plan with taskId for missing task evidence. Do not expand access to find host metadata. An evidence request grants no permission. '
       : '') +
     'Do not repeat blocked operations or rely on unconfirmed handoffs. Continue independent authorized work in this run. '
   );

@@ -6,11 +6,12 @@ import type { Store } from '../storage/store.js';
 import { terminal } from '../foundation/lifecycle.js';
 import { assert } from '../foundation/errors.js';
 import { collectBoardEvidence } from './board-evidence.js';
+import { taskGap } from './delivery-evidence.js';
 import { FileScope } from './paths.js';
 import type { Board, BoardTask } from './task-board.js';
 import { acceptanceStatus } from './task-acceptance.js';
 import { TaskChallenges } from './task-challenges.js';
-import { outstanding } from './deferred-work.js';
+import { boardDecisions } from './board-decisions.js';
 import { dependencyStamp, verificationPaths } from './verification-inputs.js';
 import { scanVerificationFile, verificationFileLimit } from './verification-stream.js';
 import { collectBoardReceipts, receiptPaths, type BoardReceipt } from './board-receipts.js';
@@ -97,10 +98,9 @@ export function eligibleBoard(store: Store, c: Conversation, run: Run) {
     !!boardScope(store, c) &&
     !store.maybe('board-successor', run.id) &&
     !store.maybe('team-space', run.id) &&
-    !store.maybe('deferred-followup', run.id) &&
     !store.unknownEffects(c.id).length &&
     !store.pendingUserInbox(c.id).length &&
-    !outstanding(store, run).length &&
+    !!boardDecisions(store, run) &&
     !store.pendingInputs().some((i) => i.conversationId === c.id) &&
     !store.db
       .prepare(
@@ -234,6 +234,7 @@ export async function scanBoard(
   const versions = new Map<string, ArtifactStamp>();
   const originals = new Map<string, ArtifactStamp>();
   const findings: BoardReport['findings'] = [];
+  const separate = new Set<string>();
   const assessmentHints = new Map<string, Pick<BoardFinding, 'references' | 'laterRunId'>>();
   const registered = store.maybe<{ key: string }>('board-workspace', board.id)?.key;
   const limit = Date.now() + 15000;
@@ -276,9 +277,15 @@ export async function scanBoard(
     const current = await dependencyStamp(files, verificationPaths(task), signal);
     versions.set(task.id, current);
     if (info.original) originals.set(task.id, info.original.stamp);
-    const proof = [info.later, info.original].find((p) => p && exact(p.stamp, current));
+    const proof = [info.later, info.original, info.standalone].find(
+      (p) => p && exact(p.stamp, current),
+    );
     if (info.original) review.evidence.push(...info.original.eventIds);
     if (info.later) review.evidence.push(...info.later.eventIds);
+    if (proof && proof === info.standalone) {
+      separate.add(task.id);
+      review.evidence.push(...proof.eventIds);
+    }
     const reference = proof ?? info.later ?? info.original;
     if (reference?.kind === 'verified-contract') {
       review.laterRunId = reference.runId;
@@ -328,6 +335,41 @@ export async function scanBoard(
     // Recheck after reading the entire set to detect in-flight edits.
     const confirmed = await dependencyStamp(files, verificationPaths(task), signal);
     review.state = exact(confirmed, current) ? 'verified' : 'changed';
+  }
+  // A stand-alone check supplies file evidence only. Require the original
+  // graph (including transitive inputs) to be checked and still current.
+  if (separate.size) {
+    const current = new Map<string, BoardTask>();
+    const ready = (task: BoardTask) =>
+      (task.dependsOn ?? []).every((id) => current.has(id)) &&
+      (task.requires ?? []).every((name) =>
+        task.dependsOn?.some((id) => current.get(id)?.provides?.includes(name)),
+      );
+    let previous: number;
+    do {
+      previous = current.size;
+      for (const t of board.tasks) {
+        const version = versions.get(t.id);
+        if (
+          !current.has(t.id) &&
+          ready(t) &&
+          version &&
+          !challenges.has(t.id) &&
+          evidence.get(t.id)?.original?.verified &&
+          t.verification?.status === 'checked' &&
+          !taskGap(store, board.id, t) &&
+          exact(t.verification.stamp, version)
+        )
+          current.set(t.id, t);
+      }
+    } while (current.size > previous);
+    for (const { taskId, review } of findings)
+      if (
+        separate.has(taskId) &&
+        review.state === 'verified' &&
+        !ready(board.tasks.find((t) => t.id === taskId)!)
+      )
+        review.state = 'review-required';
   }
   const candidates = findings.filter(({ review }) =>
     ['changed', 'candidate', 'review-required'].includes(review.state),

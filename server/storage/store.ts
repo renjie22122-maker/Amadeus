@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isAsyncFunction } from 'node:util/types';
 import type { AgentEvent, Conversation, Memory, PendingInput, Run } from '../../shared/types.js';
 import { AppError, assert } from '../foundation/errors.js';
 import { checkTransition, terminal } from '../foundation/lifecycle.js';
@@ -19,6 +20,17 @@ function parseStored(data: string, kind: string, key: string) {
   }
 }
 export const id = () => randomUUID();
+export function runSynchronous<T>(fn: () => T, message: string): T {
+  // Don't start a declared async function. If a wrapper unexpectedly returns a
+  // promise, observe any late rejection before forcing a synchronous rollback.
+  if (isAsyncFunction(fn)) throw new Error(message);
+  const value = fn();
+  if (value && typeof (value as any).then === 'function') {
+    void Promise.resolve(value).catch(() => {});
+    throw new Error(message);
+  }
+  return value;
+}
 export class Store {
   readonly db: DatabaseSync;
   private runRevisions = new Map<string, number>();
@@ -440,9 +452,7 @@ export class Store {
     this.transactionDepth++;
     let value: T;
     try {
-      value = fn();
-      if (value && typeof (value as any).then === 'function')
-        throw new Error('SQLite transactions must be synchronous.');
+      value = runSynchronous(fn, 'SQLite transactions must be synchronous.');
       this.db.exec(depth ? 'RELEASE ' + savepoint : 'COMMIT');
     } catch (error) {
       this.pendingEvents.length = mark;

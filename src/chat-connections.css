@@ -51,6 +51,20 @@
   max-height: 260px;
   overflow: auto;
 }
+.chat-delivery-review {
+  margin-top: 12px;
+  max-height: 65vh;
+  overflow: auto;
+  padding-right: 6px;
+}
+.chat-delivery-review article {
+  border-top: 1px solid var(--border, #34343d);
+  padding: 12px 0;
+}
+.chat-delivery-review time {
+  font-size: 0.9em;
+  opacity: 0.8;
+}
 .chat-connections-page button {
   display: inline-flex;
   align-items: center;

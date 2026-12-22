@@ -20,6 +20,7 @@ const result = spawnSync(
     'tests/task-board-browser.test.ts',
     'tests/workspace-refresh-browser.test.ts',
     'tests/chat-voice-browser.test.ts',
+    'tests/chat-delivery-browser.test.ts',
     'tests/read-aloud-browser.test.ts',
     'tests/file-delivery-browser.test.ts',
   ],

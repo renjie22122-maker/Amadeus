@@ -1,3 +1,4 @@
+import { isAsyncFunction } from 'node:util/types';
 import { editContent } from '../foundation/literal-edit.js';
 import { guardApprovedInstructions } from '../services/message-source.js';
 import { commandScopeSignals } from '../services/process-review.js';
@@ -19,6 +20,7 @@ import { prepareCommandReview } from '../services/command-review-binding.js';
 import { restrictedChat } from '../services/chat-access.js';
 import { installChatTools } from './chat-tools.js';
 import { rootRun } from '../services/task-board.js';
+import { readVerificationPreview } from '../services/verification-preview.js';
 import { installScheduledTools } from './scheduled-tools.js';
 import { installDeviceTools } from './device-tools.js';
 import { researchProgress, type ResearchProgress } from '../services/research-progress.js';
@@ -63,26 +65,38 @@ import { installRecovery } from './recovery-tools.js';
 import { snapshot, changes } from '../services/changes.js';
 import { z } from 'zod';
 import type { Conversation, Memory, Run, ToolResult, ToolSpec } from '../../shared/types.js';
-import { assert, NotStartedError, errorMessage } from '../foundation/errors.js';
+import { AppError, assert, NotStartedError, errorMessage } from '../foundation/errors.js';
 import { searchWeb } from '../services/web-search.js';
 import { fetchPublic, fetchPublicImage } from '../services/network.js';
 import { execute } from '../services/process.js';
 import { Store, id } from '../storage/store.js';
 export type { ToolContext, TeamPort } from '../contracts/tool-context.js';
 import type { ToolContext } from '../contracts/tool-context.js';
-interface Definition {
-  atomic?: boolean;
+interface ToolMetadata {
   // Schedule metadata is approved by its own tool. The effect opens at the
   // storage boundary, after validation and approval, never at tool entry.
   writeTarget?: 'schedule';
   parallelSafe?: boolean;
-  coordination?: 'atomic' | 'spawn';
   name: string;
   description: string;
   effect: ToolSpec['effect'];
   schema: z.ZodObject<any>;
-  run: (args: any, ctx: ToolContext) => Promise<ToolResult> | ToolResult;
 }
+// Synchronous tools can run wholly inside SQLite. Async coordination must finish
+// its I/O first and commit the receipt alongside its mutations via ToolContext.
+type Definition = ToolMetadata &
+  (
+    | {
+        atomic: true;
+        coordination?: never;
+        run: (args: any, ctx: ToolContext) => ToolResult;
+      }
+    | {
+        atomic?: false;
+        coordination?: 'atomic' | 'spawn';
+        run: (args: any, ctx: ToolContext) => Promise<ToolResult> | ToolResult;
+      }
+  );
 const effectiveSettings = (c: ToolContext) =>
   executionSettings(c.config.get(), c.store.get<Conversation>('conversation', c.conversation.id));
 const executionSignature = (c: ToolContext) =>
@@ -109,6 +123,11 @@ export class ToolRegistry {
   private definitions = new Map<string, Definition>();
   add(value: Definition) {
     assert(!this.definitions.has(value.name), 'TOOL_DUPLICATE', 'Duplicate tool name');
+    assert(
+      !value.atomic || !isAsyncFunction(value.run),
+      'TOOL_ASYNC_ATOMIC',
+      'Async tools must use coordination with a commit callback: ' + value.name,
+    );
     this.definitions.set(value.name, value);
   }
   specs(ctx: ToolContext): ToolSpec[] {
@@ -331,8 +350,8 @@ export class ToolRegistry {
           !!def.atomic || def.coordination === 'atomic',
         );
         if (receipt.state === 'completed') return { content: receipt.result || '' };
-        if (def.atomic)
-          return commitCoordination(ctx.store, receipt, () => def.run(parsed, ctx) as ToolResult);
+        if (def.atomic) return commitCoordination(ctx.store, receipt, () => def.run(parsed, ctx));
+        let committed = false;
         const result = await def.run(parsed, {
           ...ctx,
           commitCoordination: (result) => {
@@ -341,8 +360,13 @@ export class ToolRegistry {
               state: 'completed',
               result: result.content,
             });
+            committed = true;
           },
         });
+        if (def.coordination === 'atomic') {
+          assert(committed, 'TOOL_COORDINATION', 'Missing atomic coordination receipt: ' + name);
+          return result;
+        }
         ctx.store.put('coordination-receipt', {
           ...receipt,
           state: 'completed',
@@ -579,7 +603,8 @@ export function tools() {
   registry.add({
     name: 'read_file',
     parallelSafe: true,
-    description: 'Read a UTF-8 file with a bounded line range.',
+    description:
+      'Read a UTF-8 file with a bounded line range. Call directly on large declared task artifacts for a streamed version check and excerpt. Do not split or rewrite artifacts to read them.',
     effect: 'read',
     schema: z.object({
       path,
@@ -587,7 +612,19 @@ export function tools() {
       lines: z.number().int().min(1).max(500).default(200),
     }),
     run: async (a, c) => {
-      const content = await c.files.read(a.path);
+      let content;
+      try {
+        content = await c.files.read(a.path);
+      } catch (error) {
+        if (
+          !(error instanceof AppError) ||
+          error.code !== 'FILE_SIZE' ||
+          !c.artifactRead ||
+          c.artifactRead.path !== a.path
+        )
+          throw error;
+        return text(await readVerificationPreview(c.files, a, c.artifactRead.hash, c.signal));
+      }
       return text(
         content
           .split('\n')

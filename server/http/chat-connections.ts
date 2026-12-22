@@ -4,6 +4,7 @@ import {
   saveInspectedChatSticker,
   removeChatSticker,
 } from '../services/chat-stickers.js';
+import { reviewDeliveries, decideDelivery } from '../services/chat-outbox.js';
 import { localChatBridge } from '../services/chat-interaction.js';
 import { assert } from '../foundation/errors.js';
 import { id } from '../storage/store.js';
@@ -197,11 +198,7 @@ export function chatConnectionRoutes(app: FastifyInstance, channels: ChatConnect
   });
   app.get<{ Params: { id: string } }>('/api/chat-connections/:id/deliveries', async (req) => {
     channels.get(req.params.id);
-    return channels.store.db
-      .prepare(
-        "SELECT id,state,text,created_at FROM chat_outbox WHERE connection_id=? AND state IN ('uncertain','failed') ORDER BY created_at LIMIT 20",
-      )
-      .all(req.params.id);
+    return reviewDeliveries(channels.store, req.params.id);
   });
   app.post<{ Params: { id: string } }>('/api/chat-connections/:id/delivery', async (req) => {
     channels.get(req.params.id);
@@ -209,11 +206,12 @@ export function chatConnectionRoutes(app: FastifyInstance, channels: ChatConnect
       .object({ id: z.string().max(200), decision: z.enum(['retry', 'dismiss']) })
       .strict()
       .parse(req.body);
-    channels.store.db
-      .prepare(
-        "UPDATE chat_outbox SET state=?,attempts=0,retry_at=0 WHERE id=? AND connection_id=? AND state IN ('uncertain','failed')",
-      )
-      .run(body.decision === 'retry' ? 'pending' : 'cancelled', body.id, req.params.id);
+    assert(
+      decideDelivery(channels.store, req.params.id, body.id, body.decision === 'retry'),
+      'CHAT_DELIVERY_CHANGED',
+      'Delivery has changed or an earlier part still needs review. Refresh the list.',
+      409,
+    );
     return { ok: true };
   });
 }

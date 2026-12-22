@@ -17,7 +17,10 @@ export interface FollowupScope {
 type LegacyScope = Omit<FollowupScope, 'review'> & { manual: boolean };
 
 export function followupScope(store: Store, run: Run) {
-  const scope = store.maybe<FollowupScope | LegacyScope>('deferred-followup', rootRun(store, run));
+  const root = rootRun(store, run);
+  const scope =
+    store.maybe<FollowupScope | LegacyScope>('deferred-followup', root) ??
+    store.maybe<FollowupScope>('board-restrictions', root);
   if (!scope || 'review' in scope) return scope;
   // 0.1.2 stored a run-wide switch. Reconstruct the selected targets from
   // host receipts only. Never infer a user decision from a message or a title.

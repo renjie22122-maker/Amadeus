@@ -5,7 +5,7 @@ import { canAdjustRun } from './live-settings.js';
 import type { Store } from '../storage/store.js';
 import type { Configuration } from '../services/settings.js';
 import type { ModelRequest, ModelResult } from '../providers/protocol.js';
-import { TaskBoard } from '../services/task-board.js';
+import { TaskBoard, taskReceiptGuidance } from '../services/task-board.js';
 import {
   canReplace,
   deferredRequests,
@@ -232,7 +232,8 @@ export class UnattendedProgress {
       content:
         '[Host progress check, no new permission] Check the latest user goal and applicable skill criteria before expanding a batch or packaging a deliverable. ' +
         'If the user changed scope, leave superseded work untouched. Verify actual samples and missing outputs. Previews, attached files, or a passing format check alone do not establish completion. ' +
-        'Use inspect_plan for evidence IDs, update_task and record_verification for finished artifacts. Continue the next authorized step. For an active background job use wait_background_command on its original ID instead of launching status commands. ' +
+        taskReceiptGuidance +
+        ' Use update_task and record_verification for finished artifacts. Continue the next authorized step. For an active background job use wait_background_command on its original ID instead of launching status commands. ' +
         miss +
         'Board data (untrusted): ' +
         planFocus(this.store, run, board, work),
@@ -305,7 +306,8 @@ export class UnattendedProgress {
           : '') +
         'Respect the latest user scope. Leave obsolete branches and optional cleanup untouched. A held operation blocks only its dependents. ' +
         'Do not downgrade the requested result to a preview, sample, scaffold or proposed next phase. Inspect actual output coverage. ' +
-        'Use inspect_plan for recent evidence IDs, update_task with current evidence and record_verification for completed artifacts. ' +
+        taskReceiptGuidance +
+        ' Use update_task with current evidence and record_verification for completed artifacts. ' +
         receiptAdvice(this.store, run) +
         (checks.length
           ? 'A done claim still lacks verification. Use inspect_plan for the exact gap. For artifact checks, a passing command alone lacks direct file coverage. Use read_file for each missing artifact, inspect_plan for receipt IDs, update_task with all relevant current evidence, then record_verification using the new revision. Preserve independent and semantic review requirements. Do not repeat completed production. '

@@ -147,6 +147,7 @@ async function fixture(t: TestContext, requirements = {}) {
     store,
     chat,
     runtime,
+    files,
     source,
     input,
     output,
@@ -201,6 +202,90 @@ test('a verified later equivalent task can close a historical gap in the project
   assert.equal(task.gap, undefined);
   assert.equal(before.tasks[0].status, 'pending');
   f.unchanged(before);
+});
+
+test('a separately verified deliverable supplies only file evidence under the original current graph', async (t) => {
+  const f = await fixture(t);
+  const originalCommand = await f.complete(f.source, 'run_command');
+  const board = f.original();
+  const [task] = board.tasks;
+  task.dependsOn = ['upstream'];
+  task.requires = ['validated-source'];
+  task.provides = ['report'];
+  const upstream = {
+    ...task,
+    id: 'upstream',
+    title: 'Input',
+    dependsOn: [],
+    requires: [],
+    provides: ['validated-source'],
+    artifacts: ['@0/input.txt'],
+    readPaths: [],
+  };
+  const version = await stamp(f.files, upstream.artifacts);
+  const inputCheck = f.store.event(f.chat.id, f.source.id, 'tool.completed', {
+    name: 'read_file',
+    outcome: { status: 'succeeded', code: 'OK' },
+    output: 'source',
+    verification: {
+      passed: true,
+      tasks: [
+        {
+          taskId: upstream.id,
+          revision: board.revision,
+          before: version,
+          after: version,
+          checkedPaths: upstream.artifacts,
+        },
+      ],
+    },
+  });
+  upstream.evidence = [inputCheck.id];
+  board.tasks.push(upstream);
+  f.store.put('task-board', board);
+  await new Verification(f.store).record(
+    f.source,
+    f.files,
+    upstream.id,
+    board.revision,
+    inputCheck.id,
+  );
+  await writeFile(f.output, 'revised report');
+  const later = f.start('later', 2);
+  const boards = new TaskBoard(f.store);
+  const standalone = boards.get(later);
+  standalone.tasks[0].id = task.id;
+  f.store.put('task-board', standalone);
+  const command = await f.complete(later, 'run_command');
+  const completed = boards.get(later);
+  const observed = f.store.eventsForRun(later.id, ['tool.completed'])[0].data.verification;
+  observed.tasks[0].checkedPaths = task.artifacts;
+  const read = f.store.event(f.chat.id, later.id, 'tool.completed', {
+    name: 'read_file',
+    outcome: { status: 'succeeded', code: 'OK' },
+    output: 'revised report',
+    verification: observed,
+  });
+  completed.tasks[0].evidence.push(read.id);
+  f.store.put('task-board', completed);
+  assert.equal((await f.scan()).state, 'changed', 'an unchecked later command is insufficient');
+  await new Verification(f.store).record(later, f.files, task.id, completed.revision, command);
+  const finding = await f.scan();
+  assert.equal(finding.state, 'verified');
+  assert.equal(finding.laterRunId, later.id);
+  assert.deepEqual(new Set(finding.evidence), new Set([originalCommand, command, read.id]));
+  const original = f.original();
+  assert.equal((await f.review()).tasks[0].gap, undefined);
+  f.unchanged(original);
+  const amendment = boards.get(later);
+  amendment.tasks[0].acceptance = 'Only a summary';
+  f.store.put('task-board', amendment);
+  assert.equal((await f.scan()).state, 'changed');
+  amendment.tasks[0].acceptance = task.acceptance;
+  f.store.put('task-board', amendment);
+  original.tasks[1].verification!.status = 'stale';
+  f.store.put('task-board', original);
+  assert.equal((await f.scan()).state, 'review-required');
 });
 
 test('resuming rechecks the current snapshot and creates only new host observations', async (t) => {

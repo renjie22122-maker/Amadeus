@@ -555,6 +555,8 @@ test('only recent typed not-started receipts guide progress, never tool output o
   event('schedule_followup', 'not_started');
   const hint = receiptAdvice(f.store, f.run);
   assert.match(hint, /created no wake-up/);
+  assert.match(hint, /inspect_plan with taskId/);
+  assert.match(hint, /grants no permission/);
   assert.doesNotMatch(hint, /injected/);
   event('schedule_followup', 'succeeded');
   assert.equal(receiptAdvice(f.store, f.run), '');

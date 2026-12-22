@@ -4,8 +4,8 @@ import { createHash } from 'node:crypto';
 import type { Run } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
 import { assert } from '../foundation/errors.js';
-import { TaskBoard, type BoardTask } from './task-board.js';
-import { sameStamp, stamp } from './verification.js';
+import { TaskBoard, rootRun, type BoardTask } from './task-board.js';
+import { sameStamp, stamp, taskEvidence } from './verification.js';
 import { verificationPaths } from './verification-inputs.js';
 const contract = (task: BoardTask) =>
   createHash('sha256')
@@ -55,6 +55,7 @@ export class TaskAcceptance {
       counterexample: string;
       eventIds: number[];
     },
+    committed?: (record: unknown) => void,
   ) {
     const board = new TaskBoard(this.store).get(run),
       task = board.tasks.find((t) => t.id === args.taskId);
@@ -63,11 +64,16 @@ export class TaskAcceptance {
       'PLAN_CHANGED',
       'Read the current task board.',
     );
-    assert(
-      new Teams(this.store).authority(run, 'reviewer') || task.owner === run.id,
-      'ACCEPTANCE_AUTHORITY',
-      'Only the task owner or authorized reviewer can record acceptance.',
-    );
+    const checkAuthority = () => {
+      const teams = new Teams(this.store);
+      assert(
+        !teams.get(run)?.closed[run.id] &&
+          (teams.authority(run, 'reviewer') || task.owner === run.id),
+        'ACCEPTANCE_AUTHORITY',
+        'Only the task owner or authorized reviewer can record acceptance.',
+      );
+    };
+    checkAuthority();
     assert(
       task.status === 'done' && task.verification?.status === 'checked',
       'ACCEPTANCE_UNCHECKED',
@@ -84,21 +90,39 @@ export class TaskAcceptance {
       'ACCEPTANCE_STALE',
       'Artifacts changed; repeat verification.',
     );
+    const checked = task.verification.eventId;
+    const help =
+      checked &&
+      task.evidence.includes(checked) &&
+      (!task.requireIndependent || task.verification.checkedBy !== task.owner)
+        ? ' Reuse the bound verification event ' +
+          checked +
+          ' in eventIds. Do not rerun commands just to cite evidence.'
+        : ' Inspect the task board and cite successful, version-bound checks for this task.';
     for (const eventId of args.eventIds) {
       const row = this.store.db
         .prepare('SELECT run_id,type,data FROM events WHERE id=?')
         .get(eventId) as any;
       assert(
-        row && task.evidence.includes(eventId) && row.type === 'tool.completed',
+        row &&
+          task.evidence.includes(eventId) &&
+          row.type === 'tool.completed' &&
+          rootRun(this.store, this.store.runHeader(row.run_id)) === board.id,
         'ACCEPTANCE_EVIDENCE',
-        'Cite checks already attached to this task.',
+        'Event ' + eventId + ' is not a completed check attached to this task.' + help,
       );
       const data = JSON.parse(row.data),
-        v = data.verification;
+        v = taskEvidence(data.verification, task.id);
       assert(
-        v?.passed === true && sameStamp(v.before, current) && sameStamp(v.after, current),
+        (!data.outcome || data.outcome.status === 'succeeded') &&
+          v &&
+          sameStamp(v.before, current) &&
+          sameStamp(v.after, current),
         'ACCEPTANCE_EVIDENCE',
-        'Cite successful observations against current inputs.',
+        'Event ' +
+          eventId +
+          ' lacks a successful observation of the current inputs for this task.' +
+          help,
       );
       assert(
         !task.requireIndependent || row.run_id !== task.owner,
@@ -112,6 +136,7 @@ export class TaskAcceptance {
       'At least one observed check is required.',
     );
     return this.store.transaction(() => {
+      checkAuthority();
       assert(
         new TaskBoard(this.store).get(run).revision === args.revision,
         'PLAN_CHANGED',
@@ -133,6 +158,7 @@ export class TaskAcceptance {
         kind: result.kind,
         eventIds: args.eventIds,
       });
+      committed?.(result);
       return result;
     });
   }

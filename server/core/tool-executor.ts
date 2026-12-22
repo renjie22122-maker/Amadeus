@@ -67,7 +67,26 @@ export class ToolExecutor {
               call.name === 'read_file' ? String(call.arguments.path) : undefined,
             )
           : [];
-        const output = await this.invoke(run, call, ctx, images, outcomes);
+        // Pass the digest from this invocation only. Multiple tasks can declare
+        // the same artifact, but their snapshots must agree before a large read.
+        let invocation = ctx;
+        if (call.name === 'read_file' && board && targets.length) {
+          const hashes = new Set<string | undefined>();
+          for (const target of targets) {
+            const task = board.tasks.find((t) => t.id === target.taskId);
+            for (const path of target.checkedPaths)
+              if (task?.artifacts?.includes(path)) hashes.add(target.before.files[path]);
+          }
+          if (hashes.size)
+            invocation = {
+              ...ctx,
+              artifactRead: {
+                path: String(call.arguments.path),
+                hash: hashes.size === 1 ? hashes.values().next().value : undefined,
+              },
+            };
+        }
+        const output = await this.invoke(run, call, invocation, images, outcomes);
         if (outcomes.get(call.id)?.code === 'COMMAND_SCHEDULED') deferred = true;
         let passed = call.name === 'read_file' && outcomes.get(call.id)?.status === 'succeeded';
         if (call.name === 'run_command')

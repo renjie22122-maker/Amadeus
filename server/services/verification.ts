@@ -4,7 +4,13 @@ import { Teams } from './team-space.js';
 import type { Run } from '../../shared/types.js';
 import { Store } from '../storage/store.js';
 import { assert } from '../foundation/errors.js';
-import { TaskBoard, rootRun, type Board, type BoardTask } from './task-board.js';
+import {
+  TaskBoard,
+  rootRun,
+  taskReceiptGuidance,
+  type Board,
+  type BoardTask,
+} from './task-board.js';
 export interface ArtifactStamp {
   scope: string;
   files: Record<string, string>;
@@ -28,9 +34,14 @@ export function taskEvidence(
   value: ({ passed: boolean; tasks?: TaskObservation[] } & Partial<TaskObservation>) | undefined,
   taskId: string,
 ) {
-  if (!value?.passed) return undefined;
-  if (!value.tasks) return value.before && value.after ? (value as TaskObservation) : undefined;
-  return value.tasks.find((item) => item.taskId === taskId);
+  if (value?.passed !== true) return undefined;
+  if (value.tasks === undefined)
+    return value.before && value.after && (value.taskId === undefined || value.taskId === taskId)
+      ? (value as TaskObservation)
+      : undefined;
+  if (!Array.isArray(value.tasks)) return undefined;
+  const matches = value.tasks.filter((item) => item?.taskId === taskId);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export async function observeTasks(files: FilePort, tasks: BoardTask[], readPath?: string) {
@@ -50,18 +61,18 @@ export async function observeTasks(files: FilePort, tasks: BoardTask[], readPath
   }
   return targets;
 }
-export function sameStamp(a: ArtifactStamp, b: ArtifactStamp) {
+export function sameStamp(a: ArtifactStamp | undefined, b: ArtifactStamp | undefined) {
   return (
-    a.complete &&
-    b.complete &&
+    a?.complete === true &&
+    b?.complete === true &&
     a.scope === b.scope &&
     JSON.stringify(a.files) === JSON.stringify(b.files)
   );
 }
 
 const bindHelp =
-  'Use inspect_plan for successful event IDs and the latest revision. ' +
-  'Use update_task with status done and the full relevant evidence list including the reads. ' +
+  taskReceiptGuidance +
+  ' Use update_task with the latest revision, status done and the full relevant evidence list including the reads. ' +
   'Then call record_verification with the revision returned by update_task and a cited current check eventId.';
 
 function pathList(paths: string[]) {
@@ -158,7 +169,7 @@ export class Verification {
     assert(
       rootRun(this.store, this.store.runHeader(row.run_id)) === board.id,
       'VERIFICATION_SCOPE',
-      'Evidence belongs to another team.',
+      'Evidence belongs to another team. ' + taskReceiptGuidance,
     );
     const data = JSON.parse(row.data),
       evidence = taskEvidence(data.verification, task.id);
@@ -177,34 +188,35 @@ export class Verification {
     assert(
       evidence.before?.scope === current.scope && evidence.after?.scope === current.scope,
       'VERIFICATION_SCOPE',
-      'Evidence came from a different workspace copy.',
+      'Evidence came from a different workspace copy. ' + taskReceiptGuidance,
     );
     assert(
       current.complete,
       'VERIFICATION_INCOMPLETE',
-      'Current dependency snapshot is incomplete.',
+      'Current dependency snapshot is incomplete. Check the declared project inputs and limits. ' +
+        taskReceiptGuidance,
     );
     assert(
       evidence.before?.complete && evidence.after?.complete,
       'VERIFICATION_INCOMPLETE',
-      'Dependency snapshot is incomplete.',
+      'Dependency snapshot is incomplete. ' + taskReceiptGuidance,
     );
     assert(
       sameStamp(evidence.before, evidence.after),
       'VERIFICATION_STALE',
-      'Inputs changed during the check.',
+      'Inputs changed during the check. ' + taskReceiptGuidance,
     );
     assert(
       JSON.stringify(evidence.after.manifests || []) === JSON.stringify(current.manifests || []),
       'VERIFICATION_STALE',
-      'Dependency manifests changed after checking.',
+      'Dependency manifests changed after checking. ' + taskReceiptGuidance,
     );
     for (const key of Object.keys(evidence.after.files))
       if (current.directories?.some((dir) => key.startsWith(dir)))
         assert(
           key in current.files,
           'VERIFICATION_STALE',
-          'Declared directory inputs changed after checking.',
+          'Declared directory inputs changed after checking. ' + taskReceiptGuidance,
         );
     // A genuinely changed input takes precedence over a missing read. A
     // command can validate an unchanged snapshot without reading any path.

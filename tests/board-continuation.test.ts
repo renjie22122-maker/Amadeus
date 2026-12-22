@@ -7,6 +7,10 @@ import {
   inheritBoard,
 } from '../server/core/board-continuation.js';
 import type { StartOptions } from '../server/core/message-inbox.js';
+import { recordInput } from '../server/core/message-inbox.js';
+import { continueDeferred } from '../server/core/deferred-continuation.js';
+import { followupDecision, restrictionKeys } from '../server/services/deferred-followup.js';
+import { eligibleBoard } from '../server/services/board-recheck.js';
 import type { Runtime } from '../server/core/runtime.js';
 import { taskGap } from '../server/services/delivery-evidence.js';
 import type { Board, BoardTask } from '../server/services/task-board.js';
@@ -169,6 +173,9 @@ test('only an explicit board request can find a unique unfinished board across l
     '请帮我完成任务板里全部的任务吧',
     '把任务板上所有未完成的任务都做完！',
     '请接续第 1 轮的任务板',
+    '继续第 1 轮',
+    '继续完成任务板上未完成的',
+    'Resume turn 1',
     'Finish all remaining tasks on the task board.',
     'Continue the board from turn 1',
   ]) {
@@ -228,6 +235,166 @@ test('multiple boards need selection and never fall through to another turn', (t
         /empty current board/,
       );
     }
+  }
+});
+
+test('a numbered status correction stays read-only until a standalone continuation', (t) => {
+  for (const [text, tool, resume] of [
+    ['第1轮的也没全部完成啊', 'inspect_plan', true],
+    ['继续完成任务板上未完成的', 'inspect_plan', true],
+    ['第1轮的也没全部完成啊，先别改', 'inspect_plan', false],
+    ['第1轮的也没全部完成啊', 'run_command', false],
+    ['说下其他项目进展', 'inspect_plan', false],
+  ] as const) {
+    const { store, prior, next, inherit } = fixture(t);
+    const status = store.put<Run>('run', {
+      ...prior,
+      id: 'status',
+      status: 'completed',
+      createdAt: 2,
+    });
+    store.event('chat', status.id, 'user.message', { origin: 'user', text });
+    store.event('chat', status.id, 'tool.completed', { name: tool });
+    store.put('run', next);
+    inherit('第1轮的也没全部完成啊', {}, status);
+    assert.equal(store.maybe('task-board', next.id), undefined);
+    inherit('继续完成', {}, status);
+    assert.equal(!!store.maybe('task-board', next.id), resume, text);
+  }
+});
+
+function deferredFixture(t: TestContext) {
+  const f = fixture(t);
+  const { store, chat } = f;
+  chat.projectId = 'local';
+  store.put('conversation', chat);
+  store.put('project', { id: 'local', folders: ['test-only'] });
+  function defer(from: Run, action: 'review' | 'skip') {
+    const payload = { command: 'run ' + from.id, backend: 'approval-host' };
+    const item = store.put('input', {
+      id: 'item-' + from.id,
+      conversationId: chat.id,
+      runId: from.id,
+      kind: 'approval',
+      status: 'deferred',
+      answer: null,
+      payload,
+    });
+    store.event(chat.id, from.id, 'input.deferred', { id: item.id });
+    return { item, decision: { inputId: item.id, action } };
+  }
+  function closed(from: Run, to: Run, action: 'review' | 'skip') {
+    const { item, decision } = defer(from, action);
+    const keys = restrictionKeys('approval', item.payload);
+    store.put('run', to);
+    store.put('deferred-response', {
+      id: from.id,
+      runId: to.id,
+      conversationId: chat.id,
+      fingerprint: 'host',
+    });
+    store.put('deferred-followup', {
+      id: to.id,
+      sourceRunId: from.id,
+      conversationId: chat.id,
+      skipped: action === 'skip' ? keys : [],
+      review: action === 'review' ? keys : [],
+    });
+    store.event(chat.id, to.id, 'input.followup', {
+      sourceRunId: from.id,
+      approved: false,
+      executionStarted: false,
+      decisions: [decision],
+    });
+    return item;
+  }
+  return { ...f, closed, defer };
+}
+
+test('legacy boardless decision turns restore the original graph with both restrictions intact', (t) => {
+  const { store, prior, chat, eligible, closed, inherit, next } = deferredFixture(t);
+  const second = { ...prior, id: 'second', createdAt: 2 };
+  const third = { ...second, id: 'third', status: 'completed' as const };
+  const skipped = closed(prior, second, 'skip');
+  const reviewed = closed(second, third, 'review');
+  assert.equal(eligible(), true);
+  assert.equal(eligibleBoard(store, chat, prior), true);
+  store.put('run', next);
+  inherit('继续完成任务板上未完成的', {}, third);
+  assert.equal(store.get<Board>('task-board', next.id).tasks[0].id, 'write');
+  assert.equal(followupDecision(store, next, 'approval', skipped.payload), 'skip');
+  assert.equal(followupDecision(store, next, 'approval', reviewed.payload), 'review');
+  assert.equal(followupDecision(store, next, 'approval', { command: 'ordinary' }), undefined);
+  assert.equal(store.maybe('deferred-followup', next.id), undefined);
+  assert.deepEqual(store.get('input', reviewed.id), reviewed);
+  assert.deepEqual(store.get('input', skipped.id), skipped);
+  assert.equal(store.eventsForRun(next.id, ['tool.started']).length, 0);
+});
+
+test('a fresh deferred submission attaches the pending contract before the run starts', (t) => {
+  const { store, prior, chat, defer, next, board } = deferredFixture(t);
+  const { item, decision } = defer(prior, 'review');
+  const runtime = {
+    store,
+    active: () => undefined,
+    start: (_id: string, text: string, _limit: number, opts: StartOptions) => {
+      store.put('run', next);
+      inheritBoard(store, chat, next, prior, text, opts);
+      recordInput(store, next, text, false, opts);
+      return next;
+    },
+  } as unknown as Runtime;
+  const submit = () =>
+    continueDeferred(runtime, chat.id, { runId: prior.id, decisions: [decision] });
+  assert.deepEqual(submit(), { runId: next.id, duplicate: false });
+  assert.equal(submit().duplicate, true);
+  assert.equal(store.eventsForRun(next.id, ['plan.continued']).length, 1);
+  assert.equal(store.get<Board>('task-board', next.id).revision, board.revision + 1);
+  assert.equal(followupDecision(store, next, 'approval', item.payload), 'review');
+  assert.deepEqual(store.get('input', item.id), item);
+});
+
+test('bare continuation bridges a legacy chain only when no new request intervened', (t) => {
+  for (const steering of [true, false]) {
+    const { store, prior, closed, next, inherit } = deferredFixture(t);
+    const second = { ...prior, id: 'second', createdAt: 2 };
+    const third = { ...second, id: 'third', status: 'completed' as const };
+    closed(prior, second, 'skip');
+    closed(second, third, 'review');
+    if (steering)
+      store.event('chat', second.id, 'user.message', { steering, text: 'Change topic' });
+    store.put('run', next);
+    inherit('继续完成', {}, third);
+    assert.equal(!!store.maybe('task-board', next.id), !steering);
+  }
+});
+
+test('missing, inconsistent or still open deferred chains cannot release a board', (t) => {
+  for (const breakage of [
+    'scope',
+    'receipt',
+    'missing',
+    'running',
+    'additional',
+    'foreign',
+    'pending',
+  ]) {
+    const { store, prior, chat, eligible, closed, defer } = deferredFixture(t);
+    const second = { ...prior, id: 'second', createdAt: 2 };
+    const held = closed(prior, second, 'review');
+    if (breakage === 'scope')
+      store.put('deferred-followup', {
+        ...store.get<any>('deferred-followup', second.id),
+        review: [],
+      });
+    if (breakage === 'receipt') store.remove('deferred-response', prior.id);
+    if (breakage === 'missing') store.remove('input', held.id);
+    if (breakage === 'running') store.put('run', { ...second, status: 'running' });
+    if (breakage === 'foreign') store.put('run', { ...second, conversationId: 'other' });
+    if (breakage === 'additional') defer(second, 'review');
+    if (breakage === 'pending') store.put('input', { ...held, id: 'another', status: 'pending' });
+    assert.equal(eligible(), false, breakage);
+    assert.equal(eligibleBoard(store, chat, prior), false, breakage);
   }
 });
 

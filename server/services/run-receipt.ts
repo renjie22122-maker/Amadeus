@@ -35,8 +35,28 @@ export function runReceipt(store: Store, conversationId: string, runId: string) 
         )
         .all(runId)
     : [];
+  const skipped = deliveryAvailable
+    ? store.db
+        .prepare(
+          "SELECT json_extract(data,'$.reason') AS reason FROM events WHERE run_id=? AND conversation_id=? AND type='chat.reply.skipped' ORDER BY id DESC LIMIT 1",
+        )
+        .get(runId, conversationId)?.reason
+    : null;
   return {
     schemaVersion: 1,
+    deliveryNote:
+      typeof skipped === 'string' &&
+      [
+        'notification-policy',
+        'no-reply',
+        'expired',
+        'incomplete',
+        'unprepared',
+        'superseded',
+        'internal-text',
+      ].includes(skipped)
+        ? skipped
+        : undefined,
     runId,
     conversationId,
     status: run.status,

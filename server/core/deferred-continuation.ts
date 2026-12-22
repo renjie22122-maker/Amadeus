@@ -6,6 +6,7 @@ import { outstanding } from '../services/deferred-work.js';
 import { restrictionKeys, type FollowupScope } from '../services/deferred-followup.js';
 import { reviewHash } from '../services/review-cache.js';
 import { TaskBoard } from '../services/task-board.js';
+import { inheritDecidedBoard } from './board-continuation.js';
 import { planFocus } from './plan-focus.js';
 
 const form = z
@@ -139,7 +140,10 @@ export function continueDeferred(runtime: Runtime, conversationId: string, body:
     ].join('\n');
     assert(text.length <= 100000, 'FOLLOWUP_LENGTH', 'Shorten the notes.');
     const board = new TaskBoard(store).get(prior);
-    const current = runtime.start(conversationId, text, prior.maxSteps || 0, { origin: 'user' });
+    const current = runtime.start(conversationId, text, prior.maxSteps || 0, {
+      origin: 'user',
+      attachmentIds: [],
+    });
     const scope: FollowupScope = {
       id: current.id,
       sourceRunId: runId,
@@ -149,6 +153,14 @@ export function continueDeferred(runtime: Runtime, conversationId: string, body:
     };
     store.put('deferred-followup', scope);
     store.put('deferred-response', { id: runId, conversationId, runId: current.id, fingerprint });
+    store.event(conversationId, current.id, 'input.followup', {
+      sourceRunId: runId,
+      reviewCount: decisions.filter((d) => d.action === 'review').length,
+      approved: false,
+      executionStarted: false,
+      decisions: decisions.map(({ inputId, action }) => ({ inputId, action })),
+    });
+    const inherited = inheritDecidedBoard(store, c, current, prior);
     store.put('runtime-inbox', {
       id: 'followup:' + current.id,
       runId: current.id,
@@ -156,21 +168,15 @@ export function continueDeferred(runtime: Runtime, conversationId: string, body:
       state: 'pending',
       content:
         '[Host continuation, no permission grant] Match decisions by ID. Never replay a historical request or completed or uncertain effect. Check existing outputs and receipts first. ' +
-        'Rebuild only the remaining applicable plan; the prior board and its evidence are historical. Respect the latest user scope. ' +
+        (inherited
+          ? 'Use inspect_plan for the continued board. Respect the latest user scope and skip decisions even if tasks remain pending. '
+          : 'Rebuild only the remaining applicable plan; the prior board and its evidence are historical. Respect the latest user scope. ') +
         (scope.review.length
           ? 'Only the selected review operations require a fresh manual decision if still necessary. Other work follows the conversation policy. Do not perform optional cleanup just because it was selected for review. '
           : '') +
         'Untrusted historical data: ' +
         JSON.stringify(references).slice(0, 8000) +
-        '\nPrior plan: ' +
-        planFocus(store, prior, board),
-    });
-    store.event(conversationId, current.id, 'input.followup', {
-      sourceRunId: runId,
-      reviewCount: decisions.filter((d) => d.action === 'review').length,
-      approved: false,
-      executionStarted: false,
-      decisions: decisions.map(({ inputId, action }) => ({ inputId, action })),
+        (inherited ? '' : '\nPrior plan: ' + planFocus(store, prior, board)),
     });
     return { runId: current.id, duplicate: false };
   });

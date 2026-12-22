@@ -25,6 +25,8 @@ type PathHint = { runId: string; eventId: number; path: string };
 export interface BoardEvidence {
   original?: BoardProof;
   later?: BoardProof;
+  // A separately checked artifact, not proof of the original dependency graph.
+  standalone?: BoardProof;
   scope?: string;
   reads: PathHint[];
   changes?: PathHint[];
@@ -59,6 +61,23 @@ function equivalent(source: BoardTask, candidate: BoardTask) {
     (!source.requireIndependent || candidate.requireIndependent === true) &&
     (!source.requireSemantic || candidate.requireSemantic === true) &&
     contract(source) === contract(candidate)
+  );
+}
+
+// A follow-up can verify one previously submitted deliverable on its own
+// board. Preserve every content requirement. The original prerequisites must
+// be checked against live versions separately, never taken from this board.
+function standalone(source: BoardTask, candidate: BoardTask) {
+  return (
+    source.id === candidate.id &&
+    source.title === candidate.title &&
+    !!source.dependsOn?.length &&
+    !source.verification &&
+    !source.externalInputs?.length &&
+    !candidate.dependsOn?.length &&
+    !candidate.requires?.length &&
+    !candidate.provides?.length &&
+    equivalent({ ...source, dependsOn: [], requires: [], provides: [] }, candidate)
   );
 }
 
@@ -337,6 +356,11 @@ export function collectBoardEvidence(store: Store, source: Run, board: Board) {
     result.set(task.id, { original, reads: [], references: [] });
   }
   if (scopes.size === 1) for (const item of result.values()) item.scope = [...scopes][0];
+  const binding = (id: string) => {
+    const record = store.maybe<{ key: string; conversationId: string }>('board-workspace', id);
+    return record?.conversationId === chat ? record.key : undefined;
+  };
+  const workspace = binding(board.id);
   const later = store.db.prepare(`
     SELECT r.id, json_extract(b.data,'$.revision') AS revision, t.value AS task
       FROM run_metadata r JOIN run_metadata src ON src.id=? AND src.conversation_id=r.conversation_id
@@ -369,6 +393,22 @@ export function collectBoardEvidence(store: Store, source: Run, board: Board) {
       if (!item.later && equivalent(task, candidate)) {
         const proof = read(String(row.id), Number(row.revision), candidate, false);
         if (proof && (!item.scope || item.scope === proof.stamp.scope)) item.later = proof;
+      } else if (
+        !item.later &&
+        !item.standalone &&
+        item.original?.eligibleForObservation &&
+        item.original.tool === 'run_command' &&
+        standalone(task, candidate) &&
+        workspace &&
+        binding(String(row.id)) === workspace
+      ) {
+        const proof = read(String(row.id), Number(row.revision), candidate, false);
+        if (
+          proof?.tool === 'run_command' &&
+          proof.verified &&
+          item.original.stamp.scope === proof.stamp.scope
+        )
+          item.standalone = proof;
       }
     }
   }

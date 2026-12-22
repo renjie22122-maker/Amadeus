@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { Conversation, Run } from '../../shared/types.js';
 import { assert } from '../foundation/errors.js';
 import { terminal } from '../foundation/lifecycle.js';
-import { outstanding } from '../services/deferred-work.js';
+import { boardDecisions } from '../services/board-decisions.js';
 import { taskGap } from '../services/delivery-evidence.js';
 import { matchesBoardWorkspace, previousPlans } from '../services/board-history.js';
 import { TaskBoard, type Board } from '../services/task-board.js';
@@ -14,6 +14,11 @@ import { planFocus } from './plan-focus.js';
 import type { Runtime } from './runtime.js';
 
 export function canContinueBoard(store: Store, conversation: Conversation, prior: Run) {
+  return !!continuation(store, conversation, prior);
+}
+
+function continuation(store: Store, conversation: Conversation, prior: Run, submitting?: string) {
+  const pending = store.pendingUserInbox(conversation.id);
   if (
     prior.conversationId !== conversation.id ||
     !canAdjustRun(conversation, prior) ||
@@ -21,13 +26,16 @@ export function canContinueBoard(store: Store, conversation: Conversation, prior
     !['interrupted', 'failed'].includes(prior.status) ||
     store.maybe('board-successor', prior.id) ||
     store.maybe('team-space', prior.id) ||
-    store.maybe('deferred-followup', prior.id) ||
-    store.maybe('deferred-response', prior.id) ||
     store.unknownEffects(conversation.id).length ||
-    store.pendingUserInbox(conversation.id).length ||
-    outstanding(store, prior).length
+    store.pendingInputs().some((item) => item.conversationId === conversation.id) ||
+    (pending.length &&
+      (!submitting ||
+        pending.length !== 1 ||
+        pending[0].runId !== submitting ||
+        pending[0].steering ||
+        pending[0].attachmentIds?.length))
   )
-    return false;
+    return;
   const board = new TaskBoard(store).get(prior);
   return (
     board.id === prior.id &&
@@ -35,7 +43,8 @@ export function canContinueBoard(store: Store, conversation: Conversation, prior
     !store
       .descendantRuns([prior.id])
       .some((r) => !terminal(r.status) || store.unknownEffects(r.conversationId).length) &&
-    !new TaskChallenges(store).list(prior).some((item) => item.status === 'open')
+    !new TaskChallenges(store).list(prior).some((item) => item.status === 'open') &&
+    boardDecisions(store, prior, submitting)
   );
 }
 
@@ -57,6 +66,14 @@ function boardRequest(text: string): { turn?: number } | undefined {
       cn,
     );
   const object = cn.slice(action?.[0].length ?? 0);
+  const numbered =
+    action &&
+    /^第([1-9]\d{0,5})轮(?:的?(?:剩余|未完成|没完成)?的?(?:任务|工作|计划))?$/u.exec(object);
+  if (numbered) return { turn: Number(numbered[1]) };
+  const turn = /^(?:please )?(?:continue|resume|finish|complete) turn ([1-9]\d{0,5})$/i.exec(
+    request,
+  );
+  if (turn) return { turn: Number(turn[1]) };
   const finish = /(?:都|全部|全都)?(?:做完|完成|补齐|处理完|执行完|完成掉)$/u.exec(object);
   if (action || finish) {
     const subject = object.slice(0, finish?.index ?? object.length);
@@ -137,9 +154,10 @@ function resumeIntent(message: string, options: StartOptions) {
   );
 }
 
-// Older clients could finish a resume with only a summary and no board. Look
-// through exactly one such empty control turn, never a new request or action.
-function sourceOfResume(store: Store, c: Conversation, latest?: Run) {
+// A status-only turn may name the desired plan without authorizing work.
+// Only a subsequent standalone resume can select it. Never bridge another
+// request, an attachment, user steering or any operation besides inspect_plan.
+function sourceOfResume(store: Store, c: Conversation, run: Run, latest?: Run) {
   if (
     !latest ||
     latest.conversationId !== c.id ||
@@ -149,6 +167,60 @@ function sourceOfResume(store: Store, c: Conversation, latest?: Run) {
   )
     return latest;
   const inputs = store.eventsForRun(latest.id, ['user.message']);
+  const input = inputs[0]?.data;
+  // Explicitly linked legacy submissions can span more than one turn. The
+  // forward receipts and every original restriction are checked again in
+  // continuation(). Never walk backwards through an ordinary conversation.
+  if (store.maybe('deferred-followup', latest.id)) {
+    let cursor = latest;
+    for (let depth = 0; depth < 64; depth++) {
+      const from = store.maybe<{ sourceRunId: string }>('deferred-followup', cursor.id);
+      if (!from?.sourceRunId) return;
+      const source = store.maybeRunHeader(from.sourceRunId);
+      const reply = store.maybe<{ runId: string }>('deferred-response', from.sourceRunId);
+      if (
+        !source ||
+        source.conversationId !== c.id ||
+        reply?.runId !== cursor.id ||
+        !canAdjustRun(c, source) ||
+        store
+          .eventsForRun(cursor.id, ['user.message'])
+          .some((e) => e.data.steering || e.data.attachments?.length)
+      )
+        return;
+      if (store.maybe('task-board', source.id)) return source;
+      cursor = source;
+    }
+    return;
+  }
+  if (
+    inputs.length === 1 &&
+    input.origin === 'user' &&
+    !input.steering &&
+    !input.attachments?.length &&
+    typeof input.text === 'string' &&
+    input.text.length <= 240
+  ) {
+    const status =
+      /^第\s*([1-9]\d{0,5})\s*轮(?:的)?(?:任务板|计划|任务)?(?:也|还)?(?:没|未)(?:全部|完全)?完成[啊吧]?[。！？!?]*$/u.exec(
+        input.text.normalize('NFKC').trim(),
+      );
+    const target = status ? { turn: Number(status[1]) } : boardRequest(input.text);
+    if (target) {
+      const operations = store.db
+        .prepare(
+          "SELECT type,json_extract(data,'$.name') AS name FROM events WHERE run_id=? AND type IN ('tool.started','tool.completed','input.deferred','file.changed','input.requested') LIMIT 9",
+        )
+        .all(latest.id);
+      if (
+        operations.length <= 8 &&
+        operations.some((e) => e.type === 'tool.completed') &&
+        operations.every((e) => e.name === 'inspect_plan' && String(e.type).startsWith('tool.'))
+      )
+        return resolveBoardRequest(store, c, run, target.turn);
+    }
+  }
+  // Older clients could also finish a resume with only a summary and no board.
   if (
     inputs.length !== 1 ||
     inputs[0].data.origin !== 'resume' ||
@@ -200,14 +272,15 @@ export function inheritBoard(
     ? store.maybeRunHeader(requested.runId)
     : byName
       ? resolveBoardRequest(store, c, run, byName.turn)
-      : sourceOfResume(store, c, latest);
+      : sourceOfResume(store, c, run, latest);
+  const restrictions = prior && continuation(store, c, prior);
   if (
     !prior ||
+    !restrictions ||
     c.id !== run.conversationId ||
     prior.id === run.id ||
     store.maybe('task-board', run.id) ||
-    !canAdjustRun(c, run) ||
-    !canContinueBoard(store, c, prior)
+    !canAdjustRun(c, run)
   ) {
     assert(!requested, 'PLAN_CHANGED', '任务状态已变化，请刷新后核对任务板。', 409);
     return;
@@ -219,7 +292,33 @@ export function inheritBoard(
     '任务板或当前对话已更新，请刷新后再继续。',
     409,
   );
+  if (restrictions.skipped.length || restrictions.review.length)
+    store.put('board-restrictions', {
+      id: run.id,
+      conversationId: c.id,
+      sourceRunId: prior.id,
+      ...restrictions,
+    });
+  copyBoard(store, c, run, prior, board);
+}
 
+// Called after recording a complete decision batch in the same transaction,
+// before the new run can start. Only the submitting turn may be queued here.
+export function inheritDecidedBoard(store: Store, c: Conversation, run: Run, prior: Run) {
+  if (run.conversationId !== c.id || !canAdjustRun(c, run)) return false;
+  const restrictions = continuation(store, c, prior, run.id);
+  if (!restrictions) return false;
+  store.put('deferred-followup', {
+    id: run.id,
+    conversationId: c.id,
+    sourceRunId: prior.id,
+    ...restrictions,
+  });
+  copyBoard(store, c, run, prior, new TaskBoard(store).get(prior));
+  return true;
+}
+
+function copyBoard(store: Store, c: Conversation, run: Run, prior: Run, board: Board) {
   // Carry the contract and reported progress. A new root cannot cite a previous
   // root's checks, authorizations, worker assignments or semantic assessments.
   const next: Board = {
@@ -252,6 +351,9 @@ export function inheritBoard(
     reportedDone: board.tasks.filter((t) => t.status === 'done').length,
   });
   store.put('board-successor', { id: prior.id, runId: run.id });
+  const workspace = store.maybe<{ key: string }>('board-workspace', prior.id);
+  if (workspace)
+    store.put('board-workspace', { id: run.id, conversationId: c.id, key: workspace.key });
   store.put('task-board', next);
   store.event(c.id, run.id, 'plan.continued', {
     ...link,

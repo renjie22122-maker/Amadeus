@@ -1,3 +1,4 @@
+import { nextChatDelivery, holdDependentParts } from './chat-outbox.js';
 import { ChatStickerMaintenance } from './chat-sticker-maintenance.js';
 import {
   saveNativeFavorite,
@@ -859,13 +860,7 @@ export class ChatTransports {
       }
       if (
         !s.sending &&
-        ((
-          this.channels.store.db
-            .prepare(
-              "SELECT state FROM chat_outbox WHERE connection_id=? AND state NOT IN ('sent','cancelled','uncertain-closed') ORDER BY created_at,rowid LIMIT 1",
-            )
-            .get(c.id) as any
-        )?.state === 'pending' ||
+        (nextChatDelivery(this.channels.store, c.id) ||
           !!this.channels.store.db
             .prepare(
               "SELECT 1 FROM chat_delivery WHERE connection_id=? AND state='cleanup-pending' LIMIT 1",
@@ -1535,7 +1530,47 @@ export class ChatTransports {
     this.channels.store.put('chat-qq-reply', { ...context, sequence: delivery.sequence });
     return delivery;
   }
-  private async send(c: ChatConnection, s: Session, row: any) {
+  // Keep a bounded opportunity for a delayed, positive platform receipt.
+  // No payload is sent here. Manual resolution or a new attempt invalidates it.
+  private awaitLateReceipt(c: ChatConnection, s: Session, id: string, echo: string) {
+    const expire = setTimeout(() => s.pending.delete(echo), 60000);
+    expire.unref();
+    s.pending.set(echo, {
+      reject: () => clearTimeout(expire),
+      resolve: (result) => {
+        clearTimeout(expire);
+        const platformId = result?.data?.message_id;
+        if (
+          !this.current(c, s) ||
+          result?.retcode !== 0 ||
+          result.status !== 'ok' ||
+          !(
+            (typeof platformId === 'string' && platformId.trim()) ||
+            (typeof platformId === 'number' && Number.isSafeInteger(platformId))
+          )
+        )
+          return;
+        const store = this.channels.store;
+        store.transaction(() => {
+          const updated = store.db
+            .prepare(
+              "UPDATE chat_outbox SET state='sent',text='' WHERE id=? AND connection_id=? AND state='uncertain' AND attempt_key=?",
+            )
+            .run(id, c.id, echo);
+          if (updated.changes !== 1) return;
+          deliveryReceipt(store, c, { id }, platformId);
+          const failure = store.maybe<{ deliveryId: string }>('chat-delivery-failure', c.id);
+          if (
+            failure?.deliveryId === id &&
+            store.maybe<{ status: string }>('chat-transport-state', c.id)?.status ===
+              'delivery-uncertain'
+          )
+            this.status(c, 'connected');
+        });
+      },
+    });
+  }
+  private async send(c: ChatConnection, s: Session, row: any, echo: string) {
     if (c.transport === 'telegram')
       return this.telegram(
         c,
@@ -1597,11 +1632,11 @@ export class ChatTransports {
       );
       if (!result.id) throw Error('QQ send unconfirmed');
     } else {
-      const echo = randomUUID();
       return await new Promise<any>((resolve, reject) => {
         const timer = setTimeout(() => {
           s.pending.delete(echo);
-          reject(Error('OneBot send timeout'));
+          if (c.transport.startsWith('onebot')) this.awaitLateReceipt(c, s, row.id, echo);
+          reject(Error('Bridge send timeout'));
         }, 15000);
         s.pending.set(echo, {
           resolve: (result) => {
@@ -1671,13 +1706,8 @@ export class ChatTransports {
       }
       return;
     }
-    // Stop at an uncertain delivery to preserve the ordering of multipart responses.
-    const row = this.channels.store.db
-      .prepare(
-        "SELECT * FROM chat_outbox WHERE connection_id=? AND state NOT IN ('sent','cancelled','uncertain-closed') ORDER BY created_at,rowid LIMIT 1",
-      )
-      .get(c.id) as any;
-    if (!row || row.state !== 'pending' || row.retry_at > Date.now()) return;
+    const row = nextChatDelivery(this.channels.store, c.id);
+    if (!row) return;
     const ticketCode =
       /^approval(?:-allow|-deny|-scope|-remember|-details)?:[a-f0-9-]{36}:([a-f0-9]{24}):/.exec(
         row.id,
@@ -1710,15 +1740,20 @@ export class ChatTransports {
       }
     }
     if (row.reference && this.mediaActive >= 2) return;
+    const attemptKey = randomUUID();
+    const claimed = this.channels.store.db
+      .prepare(
+        "UPDATE chat_outbox SET state='sending',attempt_key=? WHERE id=? AND connection_id=? AND state='pending'",
+      )
+      .run(attemptKey, row.id, c.id);
+    if (claimed.changes !== 1) return;
     if (row.reference) this.mediaActive++;
-
-    this.channels.store.db.prepare("UPDATE chat_outbox SET state='sending' WHERE id=?").run(row.id);
     try {
       if (row.reference) {
         await this.sendMedia(c, s, row);
         recordStickerUse(this.channels.store, c, row.reference, row.id);
       } else {
-        const result = await this.send(c, s, row);
+        const result = await this.send(c, s, row, attemptKey);
         deliveryReceipt(this.channels.store, c, row, result?.message_id);
       }
       if (!this.closed)
@@ -1753,9 +1788,12 @@ export class ChatTransports {
         retryAt: delay === undefined ? undefined : Date.now() + delay,
       });
       if (!this.closed)
-        this.channels.store.db
-          .prepare('UPDATE chat_outbox SET state=?,attempts=?,retry_at=? WHERE id=?')
-          .run(state, attempt, delay === undefined ? 0 : Date.now() + delay, row.id);
+        this.channels.store.transaction(() => {
+          this.channels.store.db
+            .prepare('UPDATE chat_outbox SET state=?,attempts=?,retry_at=? WHERE id=?')
+            .run(state, attempt, delay === undefined ? 0 : Date.now() + delay, row.id);
+          if (state !== 'pending') holdDependentParts(this.channels.store, c.id);
+        });
       this.status(
         c,
         state === 'pending'

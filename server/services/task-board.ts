@@ -178,8 +178,15 @@ function finishedReceipt(data: { name: string; output: string }) {
   return true;
 }
 
+export function successfulReceipt(data: { name: string; output: string }) {
+  return resultSucceeded(data) && finishedReceipt(data);
+}
+
+export const taskReceiptGuidance =
+  'Use inspect_plan for recent event IDs. Pass taskId for matching artifact observations and page with beforeEventId. Never search host logs, user directories or environment variables for receipts.';
 const receiptHelp =
-  'Use inspect_plan for the latest revision and actual tool-result event IDs. If missing, check the finished outputs, inspect_plan again, then update_task with the relevant successful event IDs.';
+  taskReceiptGuidance +
+  ' If missing, inspect the finished outputs, then update_task with the latest revision and relevant successful event IDs.';
 
 export class TaskBoard {
   constructor(private store: Store) {}
@@ -403,9 +410,7 @@ export class TaskBoard {
               'team_discuss',
               'handoff_team_role',
               'end_team_participation',
-            ].includes(data.name) &&
-              resultSucceeded(data) &&
-              finishedReceipt(data),
+            ].includes(data.name) && successfulReceipt(data),
             'TASK_EVIDENCE',
             'A failed tool, plan update, scheduling or unfinished job is not completion evidence. Follow any pending external receipt without resubmitting. ' +
               receiptHelp +
@@ -415,7 +420,7 @@ export class TaskBoard {
             assert(
               data.verification?.passed === true,
               'TASK_CHECK_REQUIRED',
-              'Verification tasks need a successful observed check, not merely a tool result.',
+              'Verification tasks need a successful observed check. ' + taskReceiptGuidance,
             );
           assert(
             rootRun(this.store, this.store.get<Run>('run', row.run_id)) === board.id,

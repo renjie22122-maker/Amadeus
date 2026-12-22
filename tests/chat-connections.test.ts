@@ -1,3 +1,4 @@
+import { nextChatDelivery, decideDelivery } from '../server/services/chat-outbox.js';
 import { runReceipt } from '../server/services/run-receipt.js';
 import { onebotSendError, ChatSendRejected } from '../server/services/chat-send-error.js';
 import Fastify from 'fastify';
@@ -1374,6 +1375,172 @@ for (const resolution of ['expired', 'answered']) {
     );
   });
 }
+test('an unconfirmed part isolates its reply, including attachments, while later runs deliver once', async (t) => {
+  const { store, channel, c } = fixture(t);
+  const transport: any = new ChatTransports(channel);
+  transport.current = () => true;
+  const calls: string[] = [];
+  transport.send = async (_c: any, _s: any, row: any) => {
+    calls.push(row.text);
+    if (row.text === 'lost acknowledgement') throw Error('Bridge timeout');
+    return { message_id: 'received' };
+  };
+  channel.reply(c, 'first', 'lost acknowledgement', undefined, 'old');
+  channel.reply(c, 'second', 'unfinished part', undefined, 'old');
+  store.db
+    .prepare(
+      "INSERT INTO chat_outbox(id,connection_id,state,text,created_at,reference,run_id) VALUES(?,?,'pending','',?,?,?)",
+    )
+    .run('file', c.id, Date.now(), 'private-reference', 'old');
+  channel.reply(c, 'other', 'fresh', undefined, 'new');
+  await assert.rejects(() => transport.deliver(c, {}), /uncertain/);
+  await transport.deliver(c, {});
+  await transport.deliver(c, {});
+  assert.deepEqual(calls, ['lost acknowledgement', 'fresh']);
+  assert.deepEqual(
+    store.db
+      .prepare('SELECT state FROM chat_outbox ORDER BY rowid')
+      .all()
+      .map((r) => r.state),
+    ['uncertain', 'held', 'held', 'sent'],
+  );
+  const app = Fastify();
+  t.after(() => app.close());
+  chatConnectionRoutes(app, channel);
+  const url = '/api/chat-connections/' + c.id + '/deliver';
+  const list = async () => (await app.inject({ method: 'GET', url: url + 'ies' })).json();
+  const decide = async (id: string, decision: string) =>
+    app.inject({ method: 'POST', url: url + 'y', payload: { id, decision } });
+  const rows = await list();
+  assert.deepEqual(
+    rows.map((r: any) => r.blocked),
+    [0, 1, 1],
+  );
+  assert(!JSON.stringify(rows).includes('private-reference'));
+  assert.equal((await decide('second:0', 'retry')).statusCode, 409);
+  assert.equal((await decide('first:0', 'dismiss')).statusCode, 200);
+  await transport.deliver(c, {});
+  assert.equal(calls.length, 2, 'dismissing does not release a partial reply');
+  assert.equal((await decide('second:0', 'retry')).statusCode, 200);
+  assert.equal((await decide('second:0', 'retry')).statusCode, 409);
+  await transport.deliver(c, {});
+  assert.deepEqual(calls, ['lost acknowledgement', 'fresh', 'unfinished part']);
+  assert.deepEqual(
+    (await list()).map((r: any) => r.id),
+    ['file'],
+  );
+  channel.reply(c, 'late', 'late part', undefined, 'old');
+  assert.equal(
+    store.db.prepare("select state from chat_outbox where id='late:0'").get()?.state,
+    'held',
+  );
+  assert.equal(nextChatDelivery(store, c.id), undefined);
+});
+
+test('a delayed bridge receipt is bound to its attempt and never replays the message', async (t) => {
+  const { store, channel, c } = fixture(t);
+  c.transport = 'onebot11';
+  store.put('chat-connection', c);
+  const transport: any = new ChatTransports(channel);
+  const requests: string[] = [];
+  const session = {
+    pending: new Map(),
+    abort: new AbortController(),
+    socket: { send: (s: string) => requests.push(JSON.parse(s).echo) },
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const send = async (key: string) => {
+    channel.reply(c, key, 'payload', undefined, key);
+    const result = transport.deliver(c, session);
+    t.mock.timers.tick(15000);
+    await assert.rejects(result, /Delivery uncertain/);
+    const echo = requests.at(-1)!;
+    return () => {
+      const f = session.pending.get(echo);
+      session.pending.delete(echo);
+      f?.resolve({ retcode: 0, status: 'ok', data: { message_id: 12 } });
+    };
+  };
+  const late = await send('accepted');
+  late();
+  assert.equal(
+    store.db.prepare("select state from chat_outbox where id='accepted:0'").get()?.state,
+    'sent',
+  );
+  assert.equal(
+    store.db.prepare("select message_id from chat_delivery where id='accepted:0'").get()
+      ?.message_id,
+    '12',
+  );
+  const dismissed = await send('dismissed');
+  assert.ok(decideDelivery(store, c.id, 'dismissed:0', false));
+  dismissed();
+  assert.equal(
+    store.db.prepare("select state from chat_outbox where id='dismissed:0'").get()?.state,
+    'cancelled',
+  );
+  const expired = await send('expired');
+  t.mock.timers.tick(60000);
+  expired();
+  assert.equal(
+    store.db.prepare("select state from chat_outbox where id='expired:0'").get()?.state,
+    'uncertain',
+  );
+  assert.equal(requests.length, 3);
+  assert.equal(session.pending.size, 0);
+});
+test('upgrade holds the legacy backlog exactly once, including tied timestamps, never other connections', (t) => {
+  const { store, channel, c, dir, runtime } = fixture(t);
+  store.remove('chat-outbox-policy', 'independent-runs');
+  const insert = store.db.prepare(
+    "INSERT INTO chat_outbox(id,connection_id,state,text,created_at,run_id) VALUES(?,?,?,'payload',1,?)",
+  );
+  insert.run('failure', c.id, 'failed', 'old');
+  insert.run('later', c.id, 'pending', 'later');
+  insert.run('other', 'other', 'pending', 'later');
+  new ChatConnections(store, runtime, dir);
+  const states = () =>
+    store.db
+      .prepare('select state from chat_outbox order by rowid')
+      .all()
+      .map((r) => r.state);
+  assert.deepEqual(states(), ['failed', 'held', 'pending']);
+  channel.reply(c, 'fresh', 'current', undefined, 'fresh');
+  new ChatConnections(store, runtime, dir);
+  assert.deepEqual(states(), ['failed', 'held', 'pending', 'pending']);
+  assert.equal(nextChatDelivery(store, c.id)?.id, 'fresh:0');
+  assert.equal(nextChatDelivery(store, 'other')?.id, 'other');
+  assert.equal(
+    store.db.prepare("select text from chat_outbox where id='later'").get()!.text,
+    'payload',
+  );
+});
+
+test('retry delays and live in-flight sends cannot be bypassed by another part', (t) => {
+  const { store, channel, c } = fixture(t);
+  channel.reply(c, 'a', 'one', undefined, 'run');
+  channel.reply(c, 'b', 'two', undefined, 'run');
+  channel.reply(c, 'notice', 'notice');
+  store.db.exec("UPDATE chat_outbox SET retry_at=500 WHERE id='a:0'");
+  assert.equal(nextChatDelivery(store, c.id, 499)?.id, 'notice:0');
+  assert.equal(nextChatDelivery(store, c.id, 500)?.id, 'a:0');
+  store.db.exec("UPDATE chat_outbox SET state='sending' WHERE id='a:0'");
+  assert.equal(nextChatDelivery(store, c.id, 510), undefined);
+});
+
+test('run receipt distinguishes model silence from a suppressed internal status', (t) => {
+  for (const [text, reason] of [
+    ['[NO_REPLY]', 'no-reply'],
+    ['回复已排好，等发送结果', 'internal-text'],
+  ]) {
+    const { store, channel } = completedRemoteReply(t, {}, text);
+    store.remove('chat-reply-plan', 'delivery-run');
+    channel.tick();
+    const receipt = runReceipt(store, 'chat', 'delivery-run');
+    assert.equal(receipt.deliveryNote, reason);
+    assert.deepEqual(receipt.delivery, []);
+  }
+});
 test('uncertain delivery records bounded cause without provider content or automatic replay', async (t) => {
   const { store, channel, c } = fixture(t);
   store.db

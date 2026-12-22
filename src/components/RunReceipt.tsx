@@ -39,8 +39,18 @@ export function RunReceipt({
     return () => ctrl.abort();
   }, [open, path, tick]);
   const ms = (v: unknown) => (typeof v === 'number' ? `${v} ms` : '—');
+  const notes: Record<string, string> = {
+    'no-reply': label('The model chose silence', '模型选择静默'),
+    'notification-policy': label('Silent notification policy', '按通知设置静默'),
+    expired: label('Observation expired', '群聊观察已失效'),
+    incomplete: label('Observation incomplete', '群聊观察未完成'),
+    unprepared: label('No explicit outgoing message', '后台观察未准备对外回复'),
+    superseded: label('Conversation moved on', '新消息已取代本次观察'),
+    'internal-text': label('Internal status omitted', '已过滤内部状态文字'),
+  };
   const states: Record<string, string> = {
     pending: '排队',
+    held: '暂存未发，等待核对',
     sending: '发送中',
     sent: '通道已发送',
     failed: '失败',
@@ -121,6 +131,7 @@ export function RunReceipt({
                     ? label('No linked records', '无关联记录')
                     : label('Chat adapter unavailable', '外部聊天投递不可用')}
               </p>
+              {data.deliveryNote && notes[data.deliveryNote] && <p>{notes[data.deliveryNote]}</p>}
               <small>
                 {label(
                   'A platform ID is not a read receipt. Missing measurements and legacy records stay unknown.',

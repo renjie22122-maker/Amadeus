@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 const executionEpoch = randomUUID();
 import type { Run, ToolResult } from '../../shared/types.js';
-import { Store } from '../storage/store.js';
+import { Store, runSynchronous } from '../storage/store.js';
 import { terminal } from '../foundation/lifecycle.js';
 import { TaskBoard } from './task-board.js';
 export interface CoordinationReceipt {
@@ -48,9 +48,7 @@ export function commitCoordination(
   fn: () => ToolResult,
 ): ToolResult {
   return store.transaction(() => {
-    const result = fn();
-    if (result && typeof (result as any).then === 'function')
-      throw new Error('Atomic coordination cannot await.');
+    const result = runSynchronous(fn, 'Atomic coordination cannot await.');
     store.put('coordination-receipt', { ...receipt, state: 'completed', result: result.content });
     return result;
   });

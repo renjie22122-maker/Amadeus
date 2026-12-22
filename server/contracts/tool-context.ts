@@ -42,6 +42,8 @@ export interface TeamPort {
   message(parent: Run, key: string, message: string): void;
 }
 export interface ToolContext {
+  /** Host-only snapshot for a direct read of a declared task artifact. */
+  artifactRead?: { path: string; hash?: string };
   sourcePolicy?: SourcePolicy;
   disabledHookIds?: string[];
   hookBudget?: { remaining: number };
