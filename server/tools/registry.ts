@@ -29,6 +29,7 @@ import { installDocumentTools } from './document-tools.js';
 import { installWorkChains, pythonSource } from './work-chains.js';
 import { installKnowledgeTools } from './knowledge-tools.js';
 import { installMcp } from './mcp-tools.js';
+import { installNativeComputer } from './native-computer.js';
 import { installAcceptance } from './acceptance.js';
 import { memoryStatus } from '../services/retrieval-status.js';
 import { Embeddings } from '../services/embedding.js';
@@ -1541,6 +1542,7 @@ export function tools() {
     },
   });
   installMcp(registry);
+  installNativeComputer(registry);
   installMedia(registry);
   installVideoTools(registry);
   installPlanning(registry);

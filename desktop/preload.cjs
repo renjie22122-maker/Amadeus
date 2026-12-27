@@ -19,7 +19,23 @@ contextBridge.exposeInMainWorld(
           },
         }
       : {}),
+    setAssistantOpen(open) {
+      if (
+        window !== window.top ||
+        typeof open !== 'boolean' ||
+        document.hidden ||
+        (open && !navigator.userActivation?.isActive)
+      )
+        return Promise.resolve(false);
+      return ipcRenderer.invoke('amadeus:assistant-open', open);
+    },
+    showDot() {
+      if (window !== window.top || !navigator.userActivation?.isActive || document.hidden)
+        return Promise.resolve(false);
+      return ipcRenderer.invoke('amadeus:show-dot');
+    },
     setDotCollapsed(value) {
+      if (window !== window.top || typeof value !== 'boolean') return Promise.resolve(false);
       return ipcRenderer.invoke('amadeus:dot-collapse', value);
     },
     revealAttachment(id) {
@@ -31,8 +47,14 @@ contextBridge.exposeInMainWorld(
     captureContext() {
       return ipcRenderer.invoke('amadeus:capture-context');
     },
-    openAgent() {
-      ipcRenderer.send('amadeus:open-agent');
+    openAgent(conversationId) {
+      if (window !== window.top || document.hidden) return;
+      if (
+        conversationId !== undefined &&
+        (typeof conversationId !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(conversationId))
+      )
+        return;
+      ipcRenderer.send('amadeus:open-agent', conversationId);
     },
     openMenu(label) {
       if (['File', 'Edit', 'View', 'Go', 'Help'].includes(label))
@@ -44,6 +66,8 @@ contextBridge.exposeInMainWorld(
         if (typeof command === 'string') callback(command);
       };
       ipcRenderer.on('amadeus:command', listener);
+      if (window === window.top && window.location?.search === '?surface=dot')
+        ipcRenderer.send('amadeus:dot-ready');
       return () => ipcRenderer.removeListener('amadeus:command', listener);
     },
   }),

@@ -248,3 +248,145 @@ test('cancellation interrupts a pending helper without waiting for a frame', asy
   controller.abort();
   await assert.rejects(pending, /abort/i);
 });
+
+test('foreground guides map both image corners and own a private, session-local dismissal', async () => {
+  const image = await frame(),
+    calls: any[] = [];
+  let closed = 0;
+  const run = createDesktopSession(
+    async (a) => {
+      calls.push(a);
+      if (a.action === 'screenshot') return image;
+      assert.equal(a.action, 'point');
+      return { geometryMatched: true, overlayShown: true, dismiss: async () => Boolean(++closed) };
+    },
+    () => 1200,
+  );
+  const shot = await run({
+    action: 'screenshot',
+    windowId: '7',
+    region: { x: 12, y: 2, width: 32, height: 24 },
+    scale: 2,
+  });
+  const point = {
+    action: 'point',
+    windowId: '7',
+    screenshotId: shot.screenshotId,
+    x: 20,
+    y: 20,
+    overlay: true,
+    label: '提示',
+    toX: 50,
+    toY: 41,
+  };
+  for (const invalid of [
+    { windowId: '8' },
+    { toX: 64 },
+    { toY: 48 },
+    { toY: undefined },
+    { toX: 21 },
+    { label: 'A\u202eB' },
+    { label: 'x'.repeat(49) },
+    { overlay: false },
+    { clear: true },
+    { action: 'click_image' },
+  ])
+    await assert.rejects(run({ ...point, ...invalid }));
+  assert.equal(calls.length, 1);
+  const result = await run(point);
+  assert.equal(result.overlayShown, true);
+  assert.equal(result.inputDispatched, false);
+  assert.equal(result.dismiss, undefined);
+  assert.equal(result.label, undefined);
+  assert.deepEqual(calls[1], {
+    action: 'point',
+    windowId: '7',
+    overlay: true,
+    label: '提示',
+    x: -28,
+    y: 112,
+    toX: -13,
+    toY: 122,
+    expectedCapture: {
+      x: -50,
+      y: 100,
+      width: 64,
+      height: 40,
+      backend: 'windows-graphics-capture',
+      processId: 23,
+    },
+    expiresAt: 61200,
+  });
+  const clear = { action: 'point', windowId: '7', clear: true };
+  assert.equal((await fixture([image]).run(clear)).cleared, false);
+  assert.equal((await run({ ...clear, windowId: '8' })).cleared, false);
+  assert.equal(closed, 0);
+  await run(point);
+  assert.equal(closed, 1);
+  assert.equal((await run(clear)).cleared, true);
+  assert.equal(closed, 2);
+  assert.equal((await run(clear)).cleared, false);
+});
+
+test('guidance fails closed on stale or covered target, late confirmation, or cancellation', async () => {
+  const image = await frame();
+  for (const kind of ['covered', 'stale', 'cancelled', 'unconfirmed']) {
+    let time = 0,
+      closed = false;
+    const controller = new AbortController();
+    const run = createDesktopSession(
+      async (a) => {
+        if (a.action === 'screenshot') return image;
+        if (kind === 'covered') throw Error('DESKTOP_POINT: covered');
+        if (kind === 'stale') time = 60000;
+        if (kind === 'cancelled') controller.abort();
+        return {
+          geometryMatched: true,
+          overlayShown: kind !== 'unconfirmed',
+          dismiss: async () => (closed = true),
+        };
+      },
+      () => time,
+    );
+    const shot = await run({ action: 'screenshot', windowId: '7' });
+    await assert.rejects(
+      run(
+        {
+          action: 'point',
+          windowId: '7',
+          screenshotId: shot.screenshotId,
+          x: 4,
+          y: 6,
+          overlay: true,
+        },
+        controller.signal,
+      ),
+      /covered|STALE|abort/i,
+    );
+    assert.equal(closed, kind !== 'covered');
+  }
+});
+
+test('a pointer takeover pauses inputs, discards stale controls and requires a fresh observation', async () => {
+  const image = await frame(),
+    calls: any[] = [];
+  const run = createDesktopSession(async (a) => {
+    calls.push(a);
+    if (a.action === 'screenshot') return image;
+    if (a.action === 'inspect') return { controls: [] };
+    if (a.expectedPointer) throw Error('DESKTOP_POINTER_CHANGED: user moved');
+    return { inputDispatched: true, inputPointer: { x: -12, y: 5 } };
+  });
+  const input = { action: 'key', windowId: '7', key: 'TAB' };
+  assert.deepEqual(await run(input), { inputDispatched: true });
+  await assert.rejects(run(input), /DESKTOP_POINTER_CHANGED/);
+  assert.deepEqual(calls[1].expectedPointer, { x: -12, y: 5 });
+  await assert.rejects(run(input), /DESKTOP_POINTER_CHANGED/);
+  assert.equal(calls.length, 2);
+  await run({ action: 'inspect', windowId: '7' });
+  await run(input);
+  assert.equal(calls.at(-1).expectedPointer, undefined);
+  await run({ action: 'screenshot', windowId: '7' });
+  await run(input);
+  assert.equal(calls.at(-1).expectedPointer, undefined);
+});

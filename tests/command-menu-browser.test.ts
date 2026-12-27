@@ -1,8 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
+import { choicesFor, parseCommand } from '../src/commands.js';
 import { composerFixture } from './composer-fixture.js';
 import { observationMetadata } from '../server/services/interaction-observation.js';
+
+test('commands have unique searchable names and preserve local arguments', () => {
+  const rows = choicesFor('', false);
+  assert.equal(new Set(rows.map((r) => r.id)).size, rows.length);
+  for (const row of rows) assert.equal(parseCommand('/' + row.id)?.id, row.id);
+  assert.deepEqual(parseCommand('/side 对照两种方法'), { id: 'side', task: '对照两种方法' });
+  assert.deepEqual(parseCommand('/prompts:本地'), { id: 'prompts', task: '本地' });
+  assert.equal(parseCommand('/new/file.txt'), undefined);
+  assert.equal(parseCommand(' /approve'), undefined);
+});
 
 test('marker events omit raw window contents, malformed positions and oversized metadata', () => {
   const frame = { width: 200, height: 130, screenshotId: '6d399389-4787-4458-99b3-e41e98d96208' };
@@ -41,7 +52,7 @@ test('command menu separates local navigation, draft editing and deliberate mode
   const list = page.getByRole('listbox', { name: '指令' });
   await input.fill('/');
   await expect(list).toBeVisible();
-  await expect(list.getByRole('option')).toHaveCount(24);
+  await expect(list.getByRole('option')).toHaveCount(choicesFor('', true).length + 1);
   await input.press('ArrowDown');
   await expect(list.getByRole('option', { selected: true })).toContainText('/computer');
   await input.press('Escape');
@@ -59,8 +70,8 @@ test('command menu separates local navigation, draft editing and deliberate mode
   await input.fill('/guide 解释窗口');
   await expect(page.getByRole('button', { name: 'send', exact: true })).toBeDisabled();
   await input.press('Enter');
-  await page.getByRole('button', { name: /打开 MCP 设置/ }).click();
-  assert.deepEqual(await page.evaluate('window.commands'), ['computer', 'mcp']);
+  await page.getByRole('button', { name: /启用电脑助手/ }).click();
+  assert.deepEqual(await page.evaluate('window.commands'), ['computer', 'computer']);
   await expect(input).toHaveValue('/guide 解释窗口');
   await input.fill('保留草稿');
   await input.press('Control+/');
@@ -79,6 +90,18 @@ test('command menu separates local navigation, draft editing and deliberate mode
     '/etc/path',
   ]);
   assert.deepEqual(await page.evaluate('window.modes'), ['swarm', 'skill', null]);
+  for (const [text, expected] of [
+    ['/side check the result', 'side'],
+    ['/rename 新标题', 'rename'],
+    ['/ide-context', 'ide-context'],
+    ['/prompts:brief', 'prompts'],
+    ['/compact', 'compact'],
+  ]) {
+    await input.fill(text);
+    await input.press('Enter');
+    await expect.poll(() => page.evaluate('window.commands.at(-1)')).toBe(expected);
+  }
+  assert.equal(await page.evaluate('window.sent.length'), 3);
   await page.evaluate('window.setup()');
   await page.getByRole('button', { name: '添加 Windows 桌面' }).click();
   await expect(page.getByRole('checkbox')).toBeFocused();

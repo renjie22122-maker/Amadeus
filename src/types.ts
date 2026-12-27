@@ -33,6 +33,7 @@ export interface UiState {
   }[];
   settings: Omit<Settings, 'profiles' | 'embedding'> & {
     editVersion?: string;
+    desktopAvailable?: boolean;
     profiles: PublicProfile[];
     embedding: Omit<Settings['embedding'], 'apiKey'> & { hasKey: boolean };
   };

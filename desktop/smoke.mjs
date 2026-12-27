@@ -145,12 +145,14 @@ try {
   const env = {
     ...process.env,
     AMADEUS_NODE_BINARY: process.execPath,
+    AMADEUS_DISABLE_GLOBAL_SHORTCUTS: '1',
     AMADEUS_DESKTOP_USER_DATA: join(directory, 'shell'),
     AGENTDEMO_DATA_DIR: data,
   };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.AMADEUS_BACKEND_URL;
   delete env.AMADEUS_SHOW_DOT;
+  delete env.AMADEUS_DOT;
   if (packaged) delete env.AMADEUS_NODE_BINARY;
   const launch = async () => {
     desktop = await electron.launch({ executablePath, args, env, timeout: 90000 });
@@ -283,6 +285,62 @@ try {
     delete navigator.clipboard.writeText;
     delete window.copiedText;
   });
+  enter('floating assistant and emergency takeover menu');
+  const assistantMenu = (label) =>
+    desktop.evaluate(
+      ({ Menu }, prefix) =>
+        Menu.getApplicationMenu()
+          .items.find((item) => item.label === 'View')
+          .submenu.items.find((item) => item.label.startsWith(prefix))
+          .click(),
+      label,
+    );
+  await page.evaluate(() => {
+    window.removeAssistantListener = window.amadeusDesktop.onCommand((name) => {
+      if (name === 'computer-stop' || name === 'computer-stopped') window.stopCommand = name;
+    });
+  });
+  await assistantMenu('切换置顶电脑助手');
+  await page.locator('.assistant-restore').waitFor({ state: 'attached' });
+  await page.locator('.operation-console').waitFor();
+  if (process.platform === 'win32') {
+    const panel = page.locator('.desktop-assistant');
+    await panel.waitFor();
+    await panel.locator('.assistant-heading button[aria-expanded]').click();
+    await panel.locator('form select').selectOption('careful');
+    await panel.locator('form button[type=submit]').click();
+    await panel.locator('.assistant-heading .on').waitFor();
+    assert.equal(
+      await page.evaluate(
+        async () => (await (await fetch('/api/settings')).json()).desktopAssistant.speed,
+      ),
+      'careful',
+    );
+  }
+  assert.equal(
+    await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isAlwaysOnTop()),
+    true,
+  );
+  // This isolated backend has no computer tasks. Exercise actual stop routing
+  // via the menu without registering shortcuts, sending input or taking a screenshot.
+  await assistantMenu('紧急停止当前电脑操作');
+  await page.waitForFunction(() => window.stopCommand);
+  assert.equal(await page.evaluate(() => window.stopCommand), 'computer-stopped');
+  await page.evaluate(() => {
+    window.removeAssistantListener();
+    delete window.removeAssistantListener;
+    delete window.stopCommand;
+  });
+  await assistantMenu('切换置顶电脑助手');
+  await page.locator('.assistant-restore').waitFor({ state: 'detached' });
+  assert.deepEqual(
+    await desktop.evaluate(({ BrowserWindow }) => {
+      const owner = BrowserWindow.getAllWindows()[0];
+      return [owner.isAlwaysOnTop(), ...owner.getMinimumSize()];
+    }),
+    [false, 800, 560],
+  );
+  if (!(await chat.isVisible())) await assistantMenu('Toggle sidebar');
   await desktop.evaluate(({ Menu }) =>
     Menu.getApplicationMenu()
       .items.flatMap((item) => item.submenu?.items || [])
@@ -314,7 +372,9 @@ try {
     'openWritingApps',
     'platform',
     'revealAttachment',
+    'setAssistantOpen',
     'setDotCollapsed',
+    'showDot',
     ...(process.platform === 'win32'
       ? ['startWindowPreview', 'stopWindowPreview', 'windowFrame']
       : []),
@@ -372,6 +432,30 @@ try {
     .filter({ hasText: /Site map|功能导航/ })
     .waitFor();
   await page.screenshot({ path: '.diagnostics/desktop-navigation.png' });
+  enter('security overview and local SARIF summary');
+  await page.route('**/api/security/protection', (route) =>
+    route.fulfill({ json: { status: 'unavailable' } }),
+  );
+  await desktop.evaluate(({ Menu }) =>
+    Menu.getApplicationMenu()
+      .items.find((item) => item.label === 'Go')
+      .submenu.items.find((item) => item.label === 'Security integrations')
+      .click(),
+  );
+  await page.locator('.security-center .protection-grid > section').nth(3).waitFor();
+  await page
+    .locator('.security-center input[type=file]')
+    .setInputFiles({
+      name: 'example.sarif',
+      mimeType: 'application/json',
+      buffer: Buffer.from(
+        JSON.stringify({
+          version: '2.1.0',
+          runs: [{ tool: { driver: { name: 'Sample' } }, results: [{ level: 'warning' }] }],
+        }),
+      ),
+    });
+  await page.locator('.security-center [aria-live]').filter({ hasText: 'warning 1' }).waitFor();
   await page.keyboard.press('Control+k');
   await page.waitForFunction(
     () => document.querySelector('.sidebar .search input') === document.activeElement,
@@ -403,7 +487,7 @@ try {
     desktop.windows().find((candidate) => candidate !== page) ||
     (await desktop.waitForEvent('window', { timeout: 30000 }));
   const tab = dotPage.getByRole('button', { name: '展开 Amadeus Dot' });
-  await tab.click();
+  await dotPage.locator('.personal-dot:not([hidden])').waitFor();
   await dotPage.getByRole('button', { name: '收起到屏幕边缘' }).click();
   await tab.click();
   await dotPage.locator('.personal-dot:not([hidden])').waitFor();
@@ -445,8 +529,10 @@ try {
   await dotPage.getByRole('button', { name: '采纳到原文' }).click();
   assert.equal(await source.inputValue(), 'Revised paragraph.');
   await dotPage.getByRole('button', { name: '撤销上次采纳' }).click();
-  await dotPage.getByRole('button', { name: '收起到屏幕边缘' }).click();
-  await tab.click();
+  await assistantMenu('展开或收起 Amadeus Dot');
+  await tab.waitFor();
+  await assistantMenu('展开或收起 Amadeus Dot');
+  await source.waitFor();
   assert.equal(await source.inputValue(), 'First paragraph.');
   await dotPage.getByRole('button', { name: '聊天', exact: true }).click();
   await dotPage.getByRole('button', { name: '打开助手与后台任务' }).click();

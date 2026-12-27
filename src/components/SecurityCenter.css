@@ -1,0 +1,65 @@
+.security-center {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  padding-bottom: 20px;
+}
+.security-center header,
+.security-grant {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.security-center button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.security-center .panel {
+  margin: 0;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.security-center .panel h2 {
+  gap: 9px;
+  align-items: center;
+  font-size: 1rem;
+}
+.security-center .panel p,
+.security-center small {
+  color: var(--muted);
+  font-size: 0.86rem;
+  line-height: 1.55;
+}
+.security-center .protection-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  gap: 14px;
+}
+.security-center dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 9px;
+  font-size: 0.9rem;
+}
+.security-center dd {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  margin: 0;
+}
+.security-center input {
+  max-width: 100%;
+}
+.security-center [role='alert'] {
+  color: var(--danger);
+}
+.security-grant {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+  font-size: 0.86rem;
+}
+.security-grant span {
+  flex: 1 1 220px;
+}

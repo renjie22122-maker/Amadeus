@@ -367,6 +367,171 @@ test('desktop dot reads only its bound conversation and voice cannot stop anothe
   assert.notEqual((await app.inject('/api/personal/dot')).statusCode, 200);
 });
 
+test('folded Dot projects counts from only its active root without loading history or approval bodies', async (t) => {
+  const { service, store, runtime } = fixture(t),
+    app = Fastify();
+  personalAgentRoutes(app, service);
+  t.after(() => app.close());
+  store.put('run', {
+    id: 'active',
+    conversationId: 'c',
+    status: 'waiting_approval',
+    commandMode: 'computer',
+    createdAt: 100,
+    modelCalls: 8,
+    error: 'secret',
+    checkpoints: [{ content: 'secret' }],
+  });
+  store.put('run', {
+    id: 'newer-completed',
+    conversationId: 'c',
+    status: 'completed',
+    createdAt: 200,
+  });
+  store.put('run', {
+    id: 'child',
+    parentRunId: 'active',
+    conversationId: 'c',
+    status: 'running',
+    createdAt: 300,
+  });
+  store.put('run', { id: 'other', conversationId: 'other', status: 'running', createdAt: 400 });
+  store.event('c', 'active', 'user.message', { text: 'secret chat' });
+  store.event('other', 'other', 'interaction.takeover', { source: 'pointer' });
+  for (const [id, kind, status, runId] of [
+    ['a', 'approval', 'pending', 'active'],
+    ['q', 'question', 'pending', 'active'],
+    ['old', 'approval', 'pending', 'newer-completed'],
+    ['closed', 'approval', 'answered', 'active'],
+    ['outside', 'approval', 'pending', 'other'],
+  ])
+    store.put('input', {
+      id,
+      kind,
+      status,
+      conversationId: id === 'outside' ? 'other' : 'c',
+      runId,
+      payload: { command: 'secret command' },
+    });
+  store.put('task-board', {
+    id: 'active',
+    tasks: [
+      { status: 'done', title: 'secret board' },
+      { status: 'done', verification: { status: 'stale' } },
+      { status: 'blocked' },
+      { status: 'pending' },
+    ],
+  });
+  const folded = '/api/personal/dot/status';
+  const full = (await app.inject('/api/personal/dot')).json();
+  assert.equal(full.profileId, 'p');
+  assert.equal(full.modelName, 'Model');
+  assert.equal(full.permission, 'ask');
+  assert.equal(full.computerEnabled, false);
+  assert.equal(full.latestRunId, 'active');
+  assert.equal(full.events[0].text, 'secret chat');
+  const forbid = (): never => {
+    throw Error('unexpected full read');
+  };
+  runtime.active = runtime.config.get = forbid;
+  store.pendingInputs = store.runMetadata = store.selectedEvents = store.conversations = forbid;
+  service.snapshot = forbid;
+  assert.deepEqual((await app.inject(folded)).json(), {
+    active: true,
+    bound: true,
+    pending: 2,
+    approvals: 1,
+    takeover: false,
+    run: {
+      id: 'active',
+      status: 'waiting_approval',
+      commandMode: 'computer',
+      startedAt: 100,
+      step: 8,
+    },
+    board: { done: 1, total: 4, blocked: 1 },
+  });
+  store.event('c', 'active', 'interaction.takeover', { source: 'pointer' });
+  assert.equal((await app.inject(folded)).json().takeover, true);
+  assert.equal((await app.inject({ url: folded, remoteAddress: '192.0.2.1' })).statusCode, 403);
+});
+
+test('Dot polling does not create a conversation or fall through a stale binding', async (t) => {
+  const { service, store } = fixture(t),
+    app = Fastify();
+  personalAgentRoutes(app, service);
+  t.after(() => app.close());
+  const folded = '/api/personal/dot/status';
+  store.put('personal-dot-binding', { id: 'local', conversationId: 'not-found' });
+  assert.equal((await app.inject(folded)).json().bound, false);
+  assert.equal((await app.inject('/api/personal/dot')).json().identity, null);
+  store.remove('personal-dot-binding', 'local');
+  store.remove('personal-identity', 'primary');
+  assert.equal((await app.inject(folded)).json().bound, false);
+  assert.equal(store.conversations().length, 1);
+  assert.equal(store.runMetadata().length, 0);
+});
+
+test('Dot submission and takeover are pinned to the selected destination and live run', async (t) => {
+  const { service, store, runtime } = fixture(t),
+    app = Fastify();
+  personalAgentRoutes(app, service);
+  t.after(() => app.close());
+  const sent: any[] = [],
+    stopped: string[] = [];
+  runtime.submitMessage = (id: string, text: string, options: any) => {
+    sent.push({ id, text, options });
+    return { queued: true };
+  };
+  runtime.stop = (id: string) => stopped.push(id);
+  const key = '00000000-0000-4000-b000-000000000001';
+  const message = () =>
+    app.inject({
+      method: 'POST',
+      url: '/api/personal/dot/c/message',
+      payload: {
+        text: '/guide Help',
+        commandMode: 'guide',
+        attachmentIds: ['a'],
+        clientMessageId: key,
+      },
+    });
+  const stop = (id: string) =>
+    app.inject({
+      method: 'POST',
+      url: '/api/personal/dot/c/runs/' + id + '/takeover',
+      payload: {},
+    });
+  store.put('run', { id: 'live', conversationId: 'c', status: 'running', createdAt: 100 });
+  store.put('run', { id: 'past', conversationId: 'c', status: 'completed', createdAt: 50 });
+  assert.equal((await message()).statusCode, 200);
+  assert.equal(sent[0].id, 'c');
+  assert.equal(sent[0].options.clientMessageId, key);
+  assert.equal(sent[0].options.commandMode, 'guide');
+  assert.equal((await stop('past')).statusCode, 409);
+  assert.equal((await stop('other')).statusCode, 409);
+  store.put('conversation', { id: 'other', title: 'Other' });
+  store.put('personal-dot-binding', { id: 'local', conversationId: 'other' });
+  assert.equal((await message()).statusCode, 409);
+  assert.equal((await stop('live')).statusCode, 409);
+  assert.equal(
+    (
+      await app.inject({
+        method: 'POST',
+        url: '/api/personal/voice-turn',
+        payload: { text: 'old' },
+      })
+    ).statusCode,
+    409,
+  );
+  assert.equal(sent.length, 1);
+  assert.deepEqual(stopped, []);
+  store.remove('personal-dot-binding', 'local');
+  assert.equal((await stop('live')).statusCode, 200);
+  assert.deepEqual(stopped, ['live']);
+  assert.equal((await app.inject('/api/personal/dot/status')).json().takeover, true);
+});
+
 test('goal checkpoints survive reconstruction, require evidence and never complete schedules', (t) => {
   const f = fixture(t),
     goal = f.service.createGoal({

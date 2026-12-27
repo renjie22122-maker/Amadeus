@@ -1,4 +1,7 @@
 import { runReceipt } from '../services/run-receipt.js';
+import { dotStatusReader } from '../services/dot-status.js';
+import { submission } from './message-routes.js';
+import { checkCommand } from '../services/command-mode.js';
 import { writingTools, type WritingMode } from '../../shared/dot-writing.js';
 import { providerFor } from '../providers/registry.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -374,19 +377,34 @@ export function personalAgentRoutes(
     if (service.store.maybe<any>('personal-gateway', 'listener')?.enabled)
       await start().catch(() => {});
   });
+  // The native companion gateway never has access to desktop controls. Even a
+  // correctly authenticated browser must be local to use the floating surface.
+  app.addHook('onRequest', async (req) => {
+    if (/^\/api\/personal\/(?:dot|voice-turn)(?:\/|$)/.test(req.routeOptions.url || ''))
+      assert(
+        ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.raw.socket.remoteAddress || ''),
+        'LOCAL_ONLY',
+        'Dot requires a local connection.',
+        403,
+      );
+  });
+  const statusFor = dotStatusReader(service.store);
   const dotIdentity = () => {
     const primary = service.identity();
     const binding = service.store.maybe<{ id: string; conversationId: string }>(
       'personal-dot-binding',
       'local',
     );
-    if (!binding) return primary;
+    const selected = binding?.conversationId || primary?.conversationId;
+    if (!selected) return null;
     try {
-      const c = service.available(binding.conversationId);
-      if (c.remoteChatOnly || c.remoteMemoryOnly) return null;
+      const c = service.available(selected);
+      if (c.remoteChatOnly || c.remoteMemoryOnly || c.remoteSharedKnowledge) return null;
       return { name: primary?.name || 'Amadeus', conversationId: c.id };
-    } catch {
-      return null;
+    } catch (error) {
+      if (binding && error instanceof AppError && ['NOT_FOUND', 'SCOPE'].includes(error.code))
+        return null;
+      throw error;
     }
   };
   function writingProfileKey(p: { id: string; model: string; baseUrl: string; transport: string }) {
@@ -570,8 +588,14 @@ export function personalAgentRoutes(
       .filter((p) => !p.removedAt)
       .map(({ id, name }) => ({ id, name })),
   );
-  app.get('/api/personal/dot/conversations', async () =>
-    service.store
+  app.get('/api/personal/dot/conversations', async () => {
+    const projects = new Set(
+      service.store
+        .list<{ id: string; removedAt?: number }>('project')
+        .filter((p) => !p.removedAt)
+        .map((p) => p.id),
+    );
+    return service.store
       .conversations()
       .filter(
         (c) =>
@@ -580,14 +604,19 @@ export function personalAgentRoutes(
           !c.isolationId &&
           !c.remoteChatOnly &&
           !c.remoteMemoryOnly &&
-          (!c.projectId || !service.store.maybe<any>('project', c.projectId)?.removedAt),
+          !c.remoteSharedKnowledge &&
+          (!c.projectId || projects.has(c.projectId)),
       )
-      .map(({ id, title }) => ({ id, title })),
-  );
+      .map(({ id, title }) => ({ id, title }));
+  });
   app.post('/api/personal/dot/binding', async (req) => {
     const { conversationId } = z.object({ conversationId: z.string().uuid() }).parse(req.body);
     const c = service.available(conversationId);
-    assert(!c.remoteChatOnly && !c.remoteMemoryOnly, 'SCOPE', 'Choose a local conversation.');
+    assert(
+      !c.remoteChatOnly && !c.remoteMemoryOnly && !c.remoteSharedKnowledge,
+      'SCOPE',
+      'Choose a local conversation.',
+    );
     service.store.put('personal-dot-binding', { id: 'local', conversationId });
     return { ok: true };
   });
@@ -619,7 +648,13 @@ export function personalAgentRoutes(
     const identity = dotIdentity();
     assert(identity, 'IDENTITY_REQUIRED', 'Configure the personal conversation first.', 409);
     const c = service.available(identity.conversationId);
-    assert(!conversationId || conversationId === c.id, 'SCOPE', 'Conversation changed.', 409);
+    assert(
+      conversationId === c.id ||
+        (!conversationId && !service.store.maybe('personal-dot-binding', 'local')),
+      'SCOPE',
+      'Conversation changed.',
+      409,
+    );
     assert(!service.runtime.active(c.id), 'CHAT_BUSY', 'Conversation is busy.', 409);
     const runId = randomUUID();
     service.store.put('personal-browser-voice', { id: runId, conversationId: c.id });
@@ -657,20 +692,97 @@ export function personalAgentRoutes(
       return runReceipt(service.store, req.params.conversationId, req.params.runId);
     },
   );
+  app.get('/api/personal/dot/status', async () => {
+    try {
+      return statusFor(dotIdentity()?.conversationId);
+    } catch (error) {
+      if (error instanceof AppError && ['NOT_FOUND', 'SCOPE'].includes(error.code))
+        return statusFor();
+      throw error;
+    }
+  });
+  function boundConversation(id: string) {
+    assert(
+      id === dotIdentity()?.conversationId,
+      'DOT_CHANGED',
+      'Dot conversation changed. Check the recipient before resending.',
+      409,
+    );
+    return id;
+  }
+  app.post<{ Params: { conversationId: string } }>(
+    '/api/personal/dot/:conversationId/message',
+    async (req) => {
+      const { text, ...options } = submission.strict().parse(req.body);
+      assert(options.origin === 'user', 'DOT_ORIGIN', 'Dot only accepts a new user message.');
+      // Keep the normal deduplication, authorization and queue path. Do not look up a
+      // new destination after an upload or a retry from a previously open surface.
+      return service.runtime.submitMessage(
+        boundConversation(req.params.conversationId),
+        text,
+        options,
+      );
+    },
+  );
+  app.post<{ Params: { conversationId: string; runId: string } }>(
+    '/api/personal/dot/:conversationId/runs/:runId/takeover',
+    async (req) => {
+      const id = boundConversation(req.params.conversationId);
+      const status = statusFor(id);
+      assert(
+        status.active && status.run?.id === req.params.runId,
+        'DOT_RUN_CHANGED',
+        'The active task changed. Refresh before stopping.',
+        409,
+      );
+      service.runtime.stop(status.run.id);
+      service.store.event(id, status.run.id, 'interaction.takeover', { source: 'dot' });
+      return { ok: true, stopped: 1 };
+    },
+  );
   app.get('/api/personal/dot', async () => {
     const identity = dotIdentity();
-    if (!identity) return { identity: null, events: [], active: false };
+    if (!identity)
+      return {
+        ...statusFor(),
+        identity: null,
+        events: [],
+        profileId: null,
+        modelName: null,
+        computerEnabled: false,
+        permission: null,
+        latestRunId: null,
+      };
     const c = service.available(identity.conversationId);
+    const status = statusFor(c.id);
+    const settings = service.runtime.config.get();
+    const profileId = c.profileId || settings.defaultProfileId;
+    const profile = settings.profiles.find((p) => p.id === profileId);
+    let computerEnabled = false;
+    if (profile) {
+      try {
+        checkCommand(
+          'computer',
+          '/computer status',
+          c,
+          settings.mcp || [],
+          settings.maxAgentDepth,
+          process.platform === 'win32' && settings.desktopAssistant?.enabled,
+        );
+        computerEnabled = true;
+      } catch (error) {
+        if (!(error instanceof AppError)) throw error;
+      }
+    }
     return {
+      ...status,
       identity,
       title: c.title,
-      latestRunId:
-        service.store.db
-          .prepare(
-            'SELECT id FROM run_metadata WHERE conversation_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1',
-          )
-          .get(c.id)?.id ?? null,
-      active: Boolean(service.runtime.active(c.id)),
+      latestRunId: status.run?.id ?? null,
+      profileId: profileId || null,
+      modelName: profile?.name || profile?.model || null,
+      computerEnabled,
+      permission: c.permission,
       events: service.store
         .selectedEvents(c.id, ['user.message', 'assistant.message'], 8)
         .map((e) => ({ id: e.id, type: e.type, text: String(e.data.text || '').slice(-6000) })),

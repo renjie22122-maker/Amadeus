@@ -45,8 +45,8 @@ export const workspaceNavigation = [
     id: 'security',
     en: 'Security integrations',
     zh: '安全集成',
-    description: 'Capabilities and external service requirements',
-    detail: '了解安全服务接入条件与当前能力',
+    description: 'Local protection, execution permissions, connected devices and reports',
+    detail: '本机防护、执行权限、外部连接和安全报告',
   },
   {
     id: 'siteMap',

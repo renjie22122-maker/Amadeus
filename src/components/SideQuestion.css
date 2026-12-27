@@ -1,0 +1,61 @@
+dialog.modal-backdrop:has(.side-question) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  padding: clamp(8px, 3vw, 28px);
+}
+dialog.modal-backdrop .modal.side-question {
+  width: min(610px, 100%);
+  display: flex;
+  flex-direction: column;
+  padding: clamp(12px, 4vw, 22px);
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.side-question-head,
+.side-question-actions,
+.side-question .side-question-actions label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.side-question-head button {
+  margin-left: auto;
+}
+.side-question p,
+.side-question-actions label,
+.side-question-thread button {
+  color: var(--muted);
+  line-height: 1.55;
+  font-size: 0.82rem;
+  margin: 0;
+}
+.side-question form {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.side-question-actions {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.side-question-thread {
+  overflow: auto;
+  min-height: 5rem;
+  max-height: 42dvh;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.side-question-sent {
+  background: var(--surface2);
+  border-radius: 10px;
+  padding: 8px 12px;
+  margin: 0 0 10px auto;
+  width: fit-content;
+  max-width: 90%;
+}
+.side-question-thread button {
+  padding: 4px 6px;
+  margin-bottom: 10px;
+}

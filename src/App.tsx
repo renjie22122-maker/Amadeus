@@ -41,6 +41,12 @@ import { ConversationStatus } from './components/ConversationStatus';
 import { DeferredFollowup, focusDeferredFollowup } from './components/DeferredFollowup';
 import { SwarmPanel } from './components/SwarmPanel';
 import type { CommandId } from './commands';
+import {
+  CommandActions,
+  lastReply,
+  readPresets,
+  type LocalCommand,
+} from './components/CommandActions';
 import { primaryPlan } from './task-board-view';
 import { TaskBoardPanel, inspectTaskBoard } from './components/TaskBoardPanel';
 import { DisplaySettings } from './components/DisplaySettings';
@@ -77,7 +83,7 @@ const Library = lazy(() => import('./pages/Library').then((m) => ({ default: m.L
 const SettingsPage = lazy(() =>
   import('./pages/Settings').then((m) => ({ default: m.SettingsPage })),
 );
-import type { ConversationDetail, RunView } from './types';
+import type { ConversationDetail, RunView, UiState } from './types';
 const ended = (s: string) => ['completed', 'failed', 'interrupted'].includes(s);
 export function App() {
   const [snapshot, setDetail] = useState<ConversationDetail | null>(null);
@@ -119,9 +125,20 @@ export function App() {
     [menu, setMenu] = useState<string | null>(null),
     [drag, setDrag] = useState(false);
   const [swarmId, setSwarmId] = useState<string>();
+  const [localCommand, setLocalCommand] = useState<LocalCommand>();
+  const [displayOptions, displayOptionsChanged] = useState(() => ({
+    pet: localStorage.getItem('amadeus.pet') === '1',
+    title: localStorage.getItem('amadeus.title') === '1',
+    statusline: localStorage.getItem('amadeus.statusline') === '1',
+  }));
+  function displayOption(key: keyof typeof displayOptions, value: boolean) {
+    localStorage.setItem('amadeus.' + key, value ? '1' : '0');
+    displayOptionsChanged((o) => ({ ...o, [key]: value }));
+  }
   const [settingsEntry, setSettingsEntry] = useState<'models' | 'mcp'>('models');
   useEffect(() => {
     setSwarmId(undefined);
+    setLocalCommand(undefined);
   }, [selected, page]);
   useEffect(() => {
     if (page !== 'settings') setSettingsEntry('models');
@@ -164,8 +181,11 @@ export function App() {
   const agentName = state?.settings.agentName || 'Amadeus';
   const t = (key: string) => (key === 'Amadeus' ? agentName : translate(key));
   useEffect(() => {
-    document.title = agentName;
-  }, [agentName]);
+    document.title =
+      displayOptions.title && detail?.conversation.title && page === 'chat'
+        ? detail.conversation.title + ' · ' + agentName
+        : agentName;
+  }, [agentName, displayOptions.title, detail?.conversation.title, page]);
   const authenticated = useRef(false);
   const { streams, setStreams, reconcileStreams, connection, reconnect, inference } = useLiveEvents(
     {
@@ -327,6 +347,27 @@ export function App() {
     commitAttachments,
   });
   const { draft, setDraft, send } = composer;
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const desktopBridge = (
+    window as Window & {
+      amadeusDesktop?: {
+        setAssistantOpen?: (open: boolean) => Promise<boolean>;
+        showDot?: () => Promise<boolean>;
+      };
+    }
+  ).amadeusDesktop;
+  async function changeAssistant(open: boolean) {
+    try {
+      if (await desktopBridge?.setAssistantOpen?.(open)) return;
+    } catch {
+      /* full screen or no longer in the foreground */
+    }
+    notify(
+      language === 'zh'
+        ? '请先退出全屏或关闭对话框。'
+        : 'Close dialogs or leave full screen first.',
+    );
+  }
   function composeTask(mode: 'swarm' | 'computer' | 'guide' | 'browser') {
     setSwarmId(undefined);
     setDraft(
@@ -334,8 +375,84 @@ export function App() {
     );
     requestAnimationFrame(() => draftRef.current?.focus());
   }
-  function command(id: CommandId) {
+  function command(id: CommandId, argument = '') {
     const zh = language === 'zh';
+    if (id === 'app') id = 'computer';
+    if (id === 'subagents') id = 'agents';
+    if (id === 'memories') id = 'memory';
+    if (id === 'config') id = 'settings';
+    if (id === 'hooks') id = 'mcp';
+    if (id === 'import') id = 'skills';
+    if (id === 'clear') id = 'new';
+    if (id === 'setup-default-sandbox') id = 'permissions';
+    if (id === 'queue') id = 'automation';
+    if (id === 'apps' || id === 'plugins') {
+      setPage('plugins');
+      return;
+    }
+    if (id === 'dot' && desktopBridge?.showDot) {
+      void action(async () => {
+        if (!(await desktopBridge.showDot!()))
+          notify(
+            zh ? '无法唤起悬浮助手，请从桌面菜单重试。' : 'Use the desktop View menu to open Dot.',
+          );
+      });
+      return;
+    }
+    if (id === 'rc' || id === 'dot') {
+      setPage('personal');
+      return;
+    }
+    if (id === 'daybreak' || id === 'security') {
+      setPage('security');
+      return;
+    }
+    if (id === 'experimental') {
+      setPage('siteMap');
+      return;
+    }
+    if (id === 'chat') {
+      void action(() => newChat());
+      return;
+    }
+    if (id === 'persistent') {
+      setDraft((old) => '/goal ' + (argument || old));
+      requestAnimationFrame(() => draftRef.current?.focus());
+      return;
+    }
+    if (id === 'theme') {
+      setTheme(
+        ['dark', 'light'].includes(argument) ? argument : theme === 'dark' ? 'light' : 'dark',
+      );
+      return;
+    }
+    if (id === 'pet') {
+      displayOption('pet', !displayOptions.pet);
+      return;
+    }
+    if (id === 'vim') {
+      const on = localStorage.getItem('amadeus.vim') !== '1';
+      localStorage.setItem('amadeus.vim', on ? '1' : '0');
+      document.dispatchEvent(new Event('amadeus:vim'));
+      notify(
+        on
+          ? zh
+            ? '已开启 · Esc 导航，hjkl 移动，i 插入'
+            : 'Esc to navigate, hjkl to move, i to insert'
+          : zh
+            ? '已关闭模态编辑'
+            : 'Modal editing off',
+      );
+      return;
+    }
+    if (id === 'run' || id === 'prompts') {
+      const prompts = readPresets();
+      if (Object.hasOwn(prompts, argument)) {
+        setDraft(prompts[argument]);
+        requestAnimationFrame(() => draftRef.current?.focus());
+        return;
+      }
+    }
     if (id === 'computer') {
       document.dispatchEvent(new Event('amadeus:operations'));
       return;
@@ -362,17 +479,79 @@ export function App() {
       void action(() => newChat(project?.id));
       return;
     }
-    if (id === 'model' || id === 'permissions') {
+    if (id === 'model' || id === 'permissions' || id === 'reasoning') {
       const trigger = document.querySelector<HTMLButtonElement>(
         '[data-command-control="' + id + '"]',
       );
       if (trigger && !trigger.disabled) trigger.click();
       else if (id === 'model') setPage('settings');
+      else if (id === 'reasoning')
+        notify(zh ? '当前模型没有可调整的推理档位。' : 'No adjustable reasoning levels.');
       else notify(zh ? '打开对话后才能调整权限。' : 'Open a chat to change permissions.');
+      return;
+    }
+    if (
+      ![
+        'pin',
+        'archive',
+        'approve',
+        'delete',
+        'board',
+        'fork',
+        'context',
+        'files',
+        'copy',
+      ].includes(id)
+    ) {
+      setLocalCommand({ id, argument, scope: selected });
       return;
     }
     if (!detail || detail.conversation.id !== selected) {
       notify(zh ? '请先打开对话。' : 'Open a chat first.');
+      return;
+    }
+    if (id === 'pin' || id === 'archive') {
+      const current = detail.conversation;
+      const patch = id === 'pin' ? { pinned: !current.pinned } : { archived: !current.archived };
+      if (id === 'archive' && running) {
+        notify(zh ? '任务结束后可归档。' : 'Finish this turn before archiving.');
+        return;
+      }
+      void action(async () => {
+        await api('/conversations/' + current.id, patch, 'PATCH');
+        await refresh();
+        notify(
+          id === 'pin'
+            ? zh
+              ? '已更新置顶状态'
+              : 'Pin updated'
+            : zh
+              ? '已更新归档状态'
+              : 'Archive updated',
+        );
+      });
+      return;
+    }
+    if (id === 'approve') {
+      const pending = detail.inputs?.find((x) => x.kind === 'approval' && x.status === 'pending');
+      if (pending) jump(detail.conversation.id, pending.id);
+      else if (heldInputs.length) openFollowup(heldInputs[0].id);
+      else notify(zh ? '当前没有可复核的审批。' : 'No request is awaiting review.');
+      return;
+    }
+    if (id === 'delete') {
+      setDeleteTarget(detail.conversation);
+      setDeleteTitle('');
+      return;
+    }
+    if (id === 'copy') {
+      const reply = lastReply(detail);
+      if (!reply) notify(zh ? '没有可复制的完整答复。' : 'No complete answer yet.');
+      else
+        void action(async () => {
+          if (await copy(String(reply.data.text || reply.data.content)))
+            notify(zh ? '已复制答复' : 'Answer copied');
+        });
       return;
     }
     if (id === 'board') {
@@ -869,6 +1048,62 @@ export function App() {
   const desktopCommand = useRef<(id: string) => void>(() => {});
   useEffect(() => {
     desktopCommand.current = (id) => {
+      if (id.startsWith('open-conversation:')) {
+        const target = id.slice('open-conversation:'.length);
+        const open = () => {
+          if (state?.conversations.some((c) => c.id === target && !c.archived)) {
+            navigate('chat', target);
+            return true;
+          }
+          return false;
+        };
+        if (!open())
+          void action(async () => {
+            const { conversations } = await api<UiState>('/state?view=shell');
+            if (
+              conversations.some((c) => c.id === target && !c.archived) &&
+              selectedRef.current === selected &&
+              pageRef.current === page
+            ) {
+              navigate('chat', target);
+              await refresh();
+            } else notify(language === 'zh' ? '未找到可打开的对话。' : 'Conversation unavailable.');
+          });
+        return;
+      }
+      if (id === 'computer-stopped') {
+        notify(
+          language === 'zh'
+            ? '已处理接管请求，请核对已执行的操作。'
+            : 'Takeover requested. Check actions already performed.',
+        );
+        void action(() => refresh());
+        return;
+      }
+      if (id === 'computer-stop') {
+        void action(async () => {
+          const { stopped } = await api<{ stopped: number }>('/desktop/takeover', {});
+          notify(
+            language === 'zh'
+              ? '已请求停止电脑任务 · ' + stopped
+              : 'Desktop stop requests · ' + stopped,
+          );
+          await refresh();
+        });
+        return;
+      }
+      if (id === 'computer-assistant-open' || id === 'computer-assistant-close') {
+        const open = id === 'computer-assistant-open';
+        setAssistantOpen(open);
+        if (open && page === 'chat') {
+          setSidebar(false);
+          command('computer');
+        } else if (open)
+          notify(
+            language === 'zh' ? '请回到对话打开操作视图。' : 'Return to chat to open Operations.',
+          );
+        return;
+      }
       if (id === 'sidebar') setSidebar((value) => !value);
       else if (id === 'search') {
         setSidebar(true);
@@ -943,7 +1178,34 @@ export function App() {
         </div>
       )}
       <div className="live-toolbar" inert={drawerOpen}>
+        {assistantOpen && (
+          <button
+            type="button"
+            className="assistant-restore"
+            title="Ctrl+Alt+Shift+A"
+            onClick={() => void changeAssistant(false)}
+          >
+            {language === 'zh' ? '还原窗口' : 'Restore'}
+          </button>
+        )}
         <DisplaySettings zh={language === 'zh'} />
+        {displayOptions.pet && (
+          <button
+            type="button"
+            className="activity-pet"
+            onClick={() => displayOption('pet', false)}
+            title={language === 'zh' ? '点击隐藏伙伴' : 'Hide companion'}
+          >
+            {running ? '(•̀ᴗ•́)و' : '(ᵕᴗᵕ)'}
+          </button>
+        )}
+        {displayOptions.statusline && (
+          <span className="status-detail">
+            {profile?.name} ·{' '}
+            {((totalUsage?.inputTokens || 0) + (totalUsage?.outputTokens || 0)).toLocaleString()}{' '}
+            tokens
+          </span>
+        )}
         <span role="status">
           {language === 'zh'
             ? { Connected: '已连接', Connecting: '连接中' }[connection] || connection
@@ -1208,6 +1470,37 @@ export function App() {
               onSettings: () => command('mcp'),
               workers: descendants.filter((r) => r.id !== run?.id && !ended(r.status)).length,
               adapters: state.settings.mcp || [],
+              desktop: state.settings.desktopAvailable
+                ? {
+                    preferences: state.settings.desktopAssistant,
+                    version: state.settings.editVersion,
+                    compact: assistantOpen,
+                    pinned: desktopBridge?.setAssistantOpen ? changeAssistant : undefined,
+                    conversationId: conversation?.id,
+                    transcriptionId: state.settings.media?.transcriptionId,
+                    canDraft:
+                      !!conversation &&
+                      !conversation.archived &&
+                      !conversation.isolationId &&
+                      !conversation.remoteChatOnly &&
+                      !conversation.remoteMemoryOnly &&
+                      !composer.sending,
+                    vision: !!state.settings.profiles.find(
+                      (p) =>
+                        p.id ===
+                        (run && running
+                          ? run.profileId
+                          : conversation?.profileId || state.settings.defaultProfileId),
+                    )?.vision,
+                    append: (text) => setDraft((d) => d + (d ? '\n' : '') + text),
+                    save: async (desktopAssistant, version) => {
+                      await api('/settings', { desktopAssistant }, 'PATCH', {
+                        'If-Match': '"' + version + '"',
+                      });
+                      await refresh();
+                    },
+                  }
+                : undefined,
               run,
               active: !!running,
               canAttach:
@@ -1741,6 +2034,24 @@ export function App() {
           t={t}
           onClose={() => setSwarmId(undefined)}
           onCompose={() => composeTask('swarm')}
+        />
+      )}
+      {localCommand && localCommand.scope === selected && page === 'chat' && (
+        <CommandActions
+          key={selected || 'blank'}
+          command={localCommand}
+          state={state}
+          detail={detail}
+          zh={language === 'zh'}
+          dismiss={() => setLocalCommand(undefined)}
+          display={displayOption}
+          refresh={refresh}
+          draft={(text) => {
+            setDraft((d) => d + (d ? ' ' : '') + text);
+            requestAnimationFrame(() => draftRef.current?.focus());
+          }}
+          navigate={(id) => navigate('chat', id)}
+          start={(id) => newChat(id)}
         />
       )}
       {deleteTarget && (

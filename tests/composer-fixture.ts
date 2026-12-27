@@ -24,6 +24,7 @@ export async function composerFixture(t: TestContext) {
       import {createRoot} from 'react-dom/client';
       import {useRef,useState} from 'react';
       import {Composer} from './src/components/Composer';
+      import {translator} from './src/i18n';
       import {BuiltinAdapters} from './src/components/ToolEcosystemSettings';
       import {PersonalDot} from './src/components/PersonalDot';
       const model={id:'model',model:'Mock',transport:'openai-chat',name:'Mock',efforts:['auto']};
@@ -32,16 +33,21 @@ export async function composerFixture(t: TestContext) {
       localStorage.setItem('amadeus-next-prompt','on');
       window.amadeusDesktop={setDotCollapsed:async()=>true};
       window.sent=[];window.commands=[];window.modes=[];
-      function App(){
+      function App({layout}){
         const [draft,setDraft]=useState('');
-        return <Composer ready zh t={k=>k} draft={draft} setDraft={setDraft}
+        const running=!!layout?.running;
+        const zh=layout?.language!=='en';
+        const profile=layout?{...model,name:layout.name}:model;
+        return <Composer ready zh={zh} t={layout?translator(zh?'zh':'en'):k=>k} draft={draft} setDraft={setDraft}
           draftRef={useRef(null)} upload={useRef(null)}
-          state={state} conversation={conversation} profile={model}
-          run={{id:'run',status:'completed',conversationId:'chat'}}
+          state={{...state,settings:{...state.settings,profiles:[profile]}}} conversation={conversation} profile={profile}
+          running={running} detail={layout?.member?{conversation,teamSpace:{id:'team'},attachments:[]}:undefined}
+          run={{id:'run',status:running?'running':'completed',conversationId:'chat'}}
           onCommand={id=>window.commands.push(id)} send={async(_,mode)=>{window.modes.push(mode??null);window.sent.push(draft)}} action={fn=>fn()} />;
       }
       const root=createRoot(document.getElementById('root'));
       root.render(<App/>);
+      window.renderComposer=layout=>root.render(<App layout={layout}/>);
       window.dot=()=>root.render(<PersonalDot/>);
       function Setup(){
         const [value,setValue]=useState({mcp:[]});
@@ -89,7 +95,12 @@ export async function composerFixture(t: TestContext) {
     return route.abort();
   });
   await page.goto('https://fixture.invalid/');
-  await page.addStyleTag({ content: uiStyles() + readFileSync('src/desktop.css', 'utf8') });
+  await page.addStyleTag({
+    content:
+      uiStyles() +
+      readFileSync('src/desktop.css', 'utf8') +
+      readFileSync('src/chat-ux.css', 'utf8'),
+  });
   for (const file of bundle.outputFiles) {
     if (file.path.endsWith('.css')) await page.addStyleTag({ content: file.text });
     else await page.addScriptTag({ content: file.text });

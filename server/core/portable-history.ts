@@ -97,6 +97,7 @@ export function reduceHistory(
   allowance: number,
   resolve: SourceResolver,
   switched = false,
+  options?: { preserveHandoffs?: boolean; stagedSpills?: Map<string, string> },
 ): ModelMessage[] | undefined {
   const messages = run.checkpoints;
   if (boundary <= 1 || boundary > messages.length || messages[boundary]?.role === 'tool') return;
@@ -122,7 +123,8 @@ export function reduceHistory(
     const id = createHash('sha256')
       .update(run.conversationId + '|sources|' + text)
       .digest('hex');
-    store.put('spill', { id, conversationId: run.conversationId, text });
+    if (options?.stagedSpills) options.stagedSpills.set(id, text);
+    else store.put('spill', { id, conversationId: run.conversationId, text });
     return id;
   };
   const sources = requestSources(older, resolve);
@@ -133,7 +135,9 @@ export function reduceHistory(
     (m) => m.role === 'assistant' && !m.calls?.length && m.content.trim(),
   );
   const overview = notes.map((m) => m.content).join('\n');
-  const retainNotes = notes.length <= 3 && messageUnits(notes) <= Math.max(2048, target * 0.35);
+  const retainNotes =
+    options?.preserveHandoffs ||
+    (notes.length <= 3 && messageUnits(notes) <= Math.max(2048, target * 0.35));
   const archive =
     (!retainNotes && notes.length) || replies.length
       ? save(
@@ -171,6 +175,6 @@ export function reduceHistory(
     ],
     messages,
   );
-  assertSourceRetention(messages, next, resolve);
+  assertSourceRetention(messages, next, (id) => options?.stagedSpills?.get(id) ?? resolve(id));
   return next;
 }

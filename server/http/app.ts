@@ -1,8 +1,13 @@
 import { projectRoutes } from './project-routes.js';
+import { terminal } from '../foundation/lifecycle.js';
 import { defaultReasoning } from '../../shared/model-metadata.js';
 import { updateInference, type InferenceFrame } from '../../shared/inference-progress.js';
 import { canAdjustRun, liveControls } from '../core/live-settings.js';
 import { messageRoutes } from './message-routes.js';
+import { securityRoutes } from './security.js';
+import { sideQuestionRoutes } from './side-question.js';
+import { compactRoutes } from './compact.js';
+import { workspaceCommandRoutes } from './workspace-commands.js';
 import { decodePreview } from '../services/text-decoding.js';
 import { settingsRoutes } from './settings-routes.js';
 import { textPreviewName } from '../../shared/attachment-preview.js';
@@ -535,10 +540,65 @@ export async function createApp(options: { directory: string; dist?: string; run
     return result;
   });
   messageRoutes(app, runtime);
+  securityRoutes(app, runtime);
+  sideQuestionRoutes(app, runtime);
+  compactRoutes(app, runtime);
+  workspaceCommandRoutes(app, store, runtime, directory);
+  app.get<{ Params: { id: string } }>('/api/conversations/:id/commands', async (req) => {
+    const chat = store.get<Conversation>('conversation', req.params.id);
+    return runtime.background
+      .list(chat.id)
+      .map(({ id, command, status, updatedAt }) => ({
+        id,
+        command: command.slice(0, 500),
+        status,
+        updatedAt,
+      }))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  });
+  app.post<{ Params: { id: string } }>('/api/conversations/:id/commands/cancel', async (req) => {
+    const chat = store.get<Conversation>('conversation', req.params.id);
+    const { ids } = z
+      .object({ ids: z.array(z.string().min(1)).min(1).max(50) })
+      .strict()
+      .parse(req.body);
+    const jobs = runtime.background.list(chat.id);
+    const targets = [...new Set(ids)];
+    assert(
+      targets.every((id) =>
+        jobs.some(
+          (j) => j.id === id && (j.status === 'running' || j.status === 'waiting_approval'),
+        ),
+      ),
+      'COMMAND_CHANGED',
+      'Refresh the list before stopping commands.',
+      409,
+    );
+    return Promise.all(
+      targets.map(async (id) => {
+        const job = await runtime.background.cancel(chat.id, id);
+        return { id, status: job.status };
+      }),
+    );
+  });
   app.get<{ Params: { conversationId: string; runId: string } }>(
     '/api/conversations/:conversationId/runs/:runId/receipt',
     async (req) => runReceipt(store, req.params.conversationId, req.params.runId),
   );
+  // Emergency takeover must still reach the desktop after the user switches chats.
+  app.post('/api/desktop/takeover', async () => {
+    const active = store
+      .runMetadata()
+      .filter(
+        (r) =>
+          !terminal(r.status) &&
+          r.depth === 0 &&
+          !r.parentRunId &&
+          (r.commandMode === 'computer' || r.commandMode === 'guide'),
+      );
+    for (const r of active) runtime.stop(r.id, false);
+    return { stopped: active.length };
+  });
   app.post<{ Params: { id: string } }>('/api/runs/:id/stop', async (req) => {
     runtime.stop(req.params.id);
     return { ok: true };

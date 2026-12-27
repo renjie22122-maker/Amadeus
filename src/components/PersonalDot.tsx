@@ -1,176 +1,321 @@
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  ArrowUpRight,
+  ChevronRight,
+  MessageCircle,
+  MessagesSquare,
+  PanelRightClose,
+  Plus,
+  Search,
+  Sparkles,
+  Square,
+  X,
+} from 'lucide-react';
 import { RunReceipt } from './RunReceipt';
-import { InlineEditor, completionSuffix } from './InlineEditor';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { DotWritingPanel } from './DotWritingPanel';
+import { DotComposer } from './DotComposer';
+import { writingTools, type WritingMode } from '../../shared/dot-writing';
+import { api, bootstrap } from '../api';
+
 const BrowserVoiceChat = lazy(() =>
   import('./BrowserVoiceChat').then((m) => ({ default: m.BrowserVoiceChat })),
 );
-import { DotWritingPanel } from './DotWritingPanel';
-import { writingTools, type WritingMode } from '../../shared/dot-writing';
-import { api, bootstrap } from '../api';
-import { createSubmission, readPending, type PendingMessage } from '../message-submission';
-
-const pendingKey = (id: string) => 'amadeus.pending.dot.' + id;
-export function PersonalDot() {
-  const [snapshot, setSnapshot] = useState<any>(),
+type Desktop = {
+  platform?: string;
+  onCommand?: (fn: (command: string) => void) => () => void;
+  openAgent?: (conversationId?: string) => void;
+  setDotCollapsed?: (value: boolean) => Promise<boolean>;
+  openWritingApps?: () => Promise<void>;
+  captureContext?: () => Promise<string | null>;
+};
+const desktop = () => (window as Window & { amadeusDesktop?: Desktop }).amadeusDesktop;
+const pinnedTools = ['改写', '读者反馈', '翻译'];
+const moreTools = Object.keys(writingTools).filter((name) => !pinnedTools.includes(name));
+export type DotSnapshot = {
+  bound?: boolean;
+  active?: boolean;
+  pending?: number;
+  approvals?: number;
+  takeover?: boolean;
+  run?: {
+    id: string;
+    status: string;
+    commandMode?: string;
+    step: number;
+    startedAt?: number;
+  } | null;
+  board?: { total: number; done: number; blocked: number } | null;
+  identity?: { conversationId: string; name: string } | null;
+  title?: string;
+  profileId?: string | null;
+  modelName?: string | null;
+  computerEnabled?: boolean;
+  permission?: string | null;
+  latestRunId?: string;
+  events?: { id: number; type: string; text: string }[];
+};
+type Choices = { chats: { id: string; title: string }[]; projects: { id: string; name: string }[] };
+const statuses: Record<string, string> = {
+  queued: '排队中',
+  running: '执行中',
+  waiting_user: '等你回复',
+  waiting_approval: '等待审批',
+  waiting_children: '等待成员',
+  completed: '已完成',
+  failed: '任务失败',
+  interrupted: '已中断',
+};
+function DotProgress({
+  snapshot,
+  open,
+  refresh,
+}: {
+  snapshot: DotSnapshot;
+  open: () => void;
+  refresh: () => void;
+}) {
+  const { run, active, board, pending, approvals } = snapshot;
+  const [busy, setBusy] = useState(false),
     [error, setError] = useState('');
-  const [compact, setCompact] = useState(true);
-  const [projectId, setProjectId] = useState('');
-  const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
-  const [mode, setMode] = useState('聊天');
-  async function fold(value: boolean) {
-    const bridge = (
-      window as Window & { amadeusDesktop?: { setDotCollapsed: (v: boolean) => Promise<boolean> } }
-    ).amadeusDesktop;
-    if (await bridge?.setDotCollapsed?.(value)) setCompact(value);
-  }
-  const generation = useRef(0);
-  const [choices, setChoices] = useState<{ id: string; title: string }[] | null>(null);
-  const [binding, setBinding] = useState(false);
-  async function choose(id?: string) {
-    setBinding(true);
-    generation.current++;
+  const seconds = run?.startedAt ? Math.max(0, Math.floor((Date.now() - run.startedAt) / 1000)) : 0;
+  const progress =
+    active && run
+      ? ' · ' +
+        run.step +
+        ' 次调用' +
+        (seconds
+          ? ' · ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
+          : '')
+      : '';
+  const status = active
+    ? statuses[run?.status || ''] || '执行中'
+    : snapshot.takeover
+      ? '已接管'
+      : run?.status === 'failed'
+        ? '任务失败'
+        : '随时可以聊';
+  async function takeover() {
+    if (!run || !active || !snapshot.identity || busy) return;
+    setBusy(true);
+    setError('');
     try {
-      if (id === undefined) {
-        const [chats, spaces] = await Promise.all([
-          api('/personal/dot/conversations'),
-          api('/personal/dot/projects'),
-        ]);
-        setChoices(chats);
-        setProjects(spaces);
-        return;
-      }
-      const target =
-        id ||
-        (await api('/conversations', { projectId: projectId || null, title: 'Dot · 新对话' })).id;
-      await api('/personal/dot/binding', { conversationId: target });
-      const next = await api('/personal/dot');
-      generation.current++;
-      setSnapshot(next);
-      setAssist('off');
-      setChoices(null);
-      setScreen(null);
-      setText('');
-      setError('');
+      await api(
+        '/personal/dot/' +
+          encodeURIComponent(snapshot.identity.conversationId) +
+          '/runs/' +
+          encodeURIComponent(run.id) +
+          '/takeover',
+        {},
+      );
     } catch (e) {
-      setError(e instanceof Error ? e.message : '切换失败');
+      setError((e as Error).message);
     } finally {
-      setBinding(false);
+      setBusy(false);
+      refresh();
     }
   }
+  return (
+    <div className="dot-progress" data-active={!!active}>
+      <div className="dot-progress-line">
+        <small role="status">
+          {status}
+          {progress}
+        </small>
+        {!!pending && (
+          <button onClick={open}>
+            待处理 {pending}
+            {approvals ? ' · 审批 ' + approvals : ''}
+          </button>
+        )}
+        {active && run && (
+          <button
+            className="dot-takeover"
+            disabled={busy}
+            title="停止当前轮及子任务并接管"
+            onClick={() => void takeover()}
+          >
+            <Square size={11} />
+            {busy ? '接管中' : '停止并接管'}
+          </button>
+        )}
+      </div>
+      {board && board.total > 0 && (
+        <button className="dot-board" onClick={open} title="打开会话查看任务板">
+          <progress value={board.done} max={board.total} />
+          <span>
+            计划 {board.done}/{board.total}
+            {board.blocked ? ' · 受阻 ' + board.blocked : ''}
+          </span>
+        </button>
+      )}
+      {error && <small role="alert">{error}</small>}
+    </div>
+  );
+}
+
+function DotHistory({ snapshot, visible }: { snapshot: DotSnapshot; visible: boolean }) {
+  const list = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  const last = snapshot.events?.at(-1);
+  useLayoutEffect(() => {
+    if (visible && list.current && pinned.current)
+      list.current.scrollTop = list.current.scrollHeight;
+  }, [visible, last?.id, last?.text, snapshot.latestRunId]);
+  return (
+    <div
+      ref={list}
+      className="personal-dot-messages"
+      role="log"
+      aria-label="最近消息"
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 36;
+      }}
+    >
+      {!last && (
+        <div className="dot-empty">
+          <MessageCircle size={24} />
+          <b>需要我帮你做什么？</b>
+          <small>可以直接提问，或选择下方的操作模式。</small>
+        </div>
+      )}
+      {snapshot.events?.map((e) => (
+        <article className={e.type === 'user.message' ? 'dot-self' : 'dot-answer'} key={e.id}>
+          <small>{e.type === 'user.message' ? '你' : snapshot.identity?.name || '助手'}</small>
+          <div>{e.text}</div>
+        </article>
+      ))}
+      {snapshot.latestRunId && snapshot.identity && (
+        <RunReceipt
+          key={snapshot.latestRunId}
+          runId={snapshot.latestRunId}
+          conversationId={snapshot.identity.conversationId}
+          zh
+          dot
+        />
+      )}
+    </div>
+  );
+}
+
+export function PersonalDot() {
+  const [compact, setCompact] = useState(true);
+  const [hidden, setHidden] = useState(document.hidden);
   const [voice, setVoice] = useState(false);
-  const [screen, setScreen] = useState<string | null>(null),
-    [capturing, setCapturing] = useState(false);
-  const [text, setText] = useState(''),
-    [sending, setSending] = useState(false);
-  const [assist, setAssist] = useState('off');
-  const draftRef = useRef<HTMLTextAreaElement>(null);
-  const [composing, setComposing] = useState(false);
-  const [suggestion, setSuggestion] = useState<{ draft: string; value: string } | null>(null);
-  const [assistError, setAssistError] = useState('');
-  const dismissed = useRef('');
-  const conversationId: string | undefined = snapshot?.identity?.conversationId;
-  const activeSuggestion =
-    !composing && suggestion?.draft === text && !binding && !choices && !sending && mode === '聊天'
-      ? suggestion.value
-      : '';
-  const completion =
-    assist === 'sentence' || assist === 'paragraph' ? completionSuffix(text, activeSuggestion) : '';
-  const suffix =
-    completion && assist === 'paragraph' ? '\n\n' + completion.trimStart() : completion;
-  const correction =
-    assist === 'grammar' && activeSuggestion
-      ? text.slice(0, Math.max(0, text.length - 2000)) + activeSuggestion
-      : '';
-  const canCorrect = correction && correction.length <= 10000;
-  const applySuggestion = (next: string) => {
-    dismissed.current = next;
-    setText(next);
-    setSuggestion(null);
-  };
-  const [pending, setPending] = useState<PendingMessage | null>(null);
-  const dispatching = useRef(false);
-  const scope = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    scope.current = conversationId;
-    const saved = conversationId ? readPending('dot.' + conversationId) : null;
-    setPending(saved);
-    setText(saved?.draft ?? '');
-    setScreen(null);
-  }, [conversationId]);
-  useEffect(() => {
-    setSuggestion(null);
-    setAssistError('');
-    if (
-      mode !== '聊天' ||
-      assist === 'off' ||
-      compact ||
-      voice ||
-      sending ||
-      pending ||
-      composing ||
-      binding ||
-      choices ||
-      !conversationId ||
-      text.trim().length < 4 ||
-      dismissed.current === text
-    )
-      return;
-    const controller = new AbortController();
-    const timer = setTimeout(async () => {
+  const [mode, setMode] = useState('聊天');
+  const [snapshot, setSnapshot] = useState<DotSnapshot>({});
+  const [status, setStatus] = useState<DotSnapshot>({});
+  const [choices, setChoices] = useState<Choices | null>(null);
+  const [query, setQuery] = useState(''),
+    [project, setProject] = useState('');
+  const [binding, setBinding] = useState(false),
+    [online, setOnline] = useState(false);
+  const [error, setError] = useState('');
+  const [tick, reload] = useState(0);
+  const refresh = useCallback(() => reload((n) => n + 1), []);
+  const foldVersion = useRef(0),
+    generation = useRef(0);
+  const bindingController = useRef<AbortController | null>(null);
+  const chat = snapshot.identity?.conversationId;
+  const open = () => desktop()?.openAgent?.(chat);
+  const showCompact = useCallback((value: boolean) => {
+    foldVersion.current++;
+    setCompact(value);
+    if (value) {
+      setVoice(false);
+      setChoices(null);
+      setOnline(false);
+      bindingController.current?.abort();
+      setBinding(false);
+      generation.current++;
+    }
+  }, []);
+  const fold = useCallback(
+    async (value: boolean) => {
+      const version = ++foldVersion.current;
+      if (value) setVoice(false);
       try {
-        const draft = text.slice(-2000);
-        const { suggestion: value } = await api(
-          '/personal/dot/draft-suggestion',
-          { conversationId, draft, mode: assist },
-          'POST',
-          {},
-          controller.signal,
-        );
-        if (!controller.signal.aborted && value && (assist !== 'grammar' || value !== draft))
-          setSuggestion({ draft: text, value });
+        if ((await desktop()?.setDotCollapsed?.(value)) && version === foldVersion.current)
+          showCompact(value);
       } catch {
-        if (!controller.signal.aborted) setAssistError('本次建议未能生成，可继续输入');
+        setError('无法调整悬浮窗，请重试。');
       }
-    }, 1100);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [
-    mode,
-    assist,
-    compact,
-    voice,
-    sending,
-    pending,
-    composing,
-    binding,
-    choices,
-    conversationId,
-    text,
-  ]);
+    },
+    [showCompact],
+  );
   useEffect(() => {
     if (compact) return;
+    function escape(event: KeyboardEvent) {
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        document.querySelector('dialog[open]')
+      )
+        return;
+      event.preventDefault();
+      void fold(true);
+    }
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [compact, fold]);
+  useEffect(() => {
+    const off = desktop()?.onCommand?.((command) => {
+      if (command === 'dot-expand' || command === 'dot-collapse')
+        showCompact(command === 'dot-collapse');
+    });
+    const hide = () => {
+      setHidden(document.hidden);
+      if (document.hidden) setVoice(false);
+    };
+    const leave = () => setVoice(false);
+    document.addEventListener('visibilitychange', hide);
+    window.addEventListener('pagehide', leave);
+    return () => {
+      off?.();
+      bindingController.current?.abort();
+      generation.current++;
+      foldVersion.current++;
+      document.removeEventListener('visibilitychange', hide);
+      window.removeEventListener('pagehide', leave);
+    };
+  }, [showCompact]);
+  useEffect(() => {
+    if (hidden || binding || (compact && !desktop()?.onCommand)) return;
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
+    const { signal } = controller;
+    let timer: number | undefined;
     let authenticated = false;
     async function poll() {
+      const version = generation.current;
+      let delay = 8000;
       try {
         if (!authenticated) {
           await bootstrap();
           authenticated = true;
         }
-        if (controller.signal.aborted) return;
-        const current = generation.current;
-        const value = await api('/personal/dot', undefined, 'GET', {}, controller.signal);
-        if (!controller.signal.aborted && current === generation.current) {
-          setSnapshot(value);
-          setError('');
+        if (signal.aborted || generation.current !== version) return;
+        const current = await api<DotSnapshot>(
+          compact ? '/personal/dot/status' : '/personal/dot',
+          undefined,
+          'GET',
+          {},
+          signal,
+        );
+        if (signal.aborted || generation.current !== version) return;
+        setStatus(current);
+        if (!compact) {
+          setSnapshot(current);
+          setOnline(true);
         }
+        delay = current.active ? (compact ? 4000 : 1800) : compact ? 15000 : 6000;
       } catch {
-        if (!controller.signal.aborted) setError('连接中断，请检查主服务');
+        if (!signal.aborted && generation.current === version) {
+          setOnline(false);
+          authenticated = false;
+        }
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(poll, document.hidden ? 30000 : 5000);
+        if (!signal.aborted) timer = window.setTimeout(poll, delay);
       }
     }
     void poll();
@@ -178,353 +323,265 @@ export function PersonalDot() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [compact]);
-  const open = () =>
-    (
-      window as Window & { amadeusDesktop?: { openAgent?: () => void } }
-    ).amadeusDesktop?.openAgent?.();
-  async function capture() {
-    setCapturing(true);
-    try {
-      const desktop = (
-        window as Window & { amadeusDesktop?: { captureContext?: () => Promise<string | null> } }
-      ).amadeusDesktop;
-      const image = await desktop?.captureContext?.();
-      if (scope.current === conversationId) setScreen(image || null);
-    } catch {
-      setError('截图失败，可重试或直接打开助手');
-    } finally {
-      setCapturing(false);
-    }
-  }
-  function dismissPending() {
-    if (!conversationId || dispatching.current) return;
-    sessionStorage.removeItem(pendingKey(conversationId));
-    setPending(null);
+  }, [compact, hidden, binding, tick]);
+  useLayoutEffect(() => {
+    setVoice(false);
     setError('');
-  }
-  async function send(retry = false) {
-    if (
-      dispatching.current ||
-      capturing ||
-      binding ||
-      choices ||
-      !conversationId ||
-      scope.current !== conversationId ||
-      (pending && !retry) ||
-      (!retry && !text.trim())
-    )
-      return;
-    const id = conversationId;
-    dispatching.current = true;
-    setSending(true);
+  }, [chat]);
+  async function choose(id?: string) {
+    if (binding) return;
+    const version = ++generation.current;
+    setBinding(true);
     setError('');
+    const controller = new AbortController();
+    bindingController.current = controller;
+    const { signal } = controller;
     try {
-      let request = retry ? pending : null;
-      if (!request) {
-        let uploaded: { id: string } | undefined;
-        if (screen) {
-          const blob = await (await fetch(screen)).blob();
-          const form = new FormData();
-          form.append('file', blob, 'screen-context.png');
-          uploaded = await api<{ id: string }>(
-            '/upload?conversationId=' + encodeURIComponent(id),
-            form,
-          );
-          if (!uploaded?.id) throw new Error('未收到截图上传回执，请核对原会话。');
+      if (id === undefined) {
+        const [chats, projects] = await Promise.all([
+          api<Choices['chats']>('/personal/dot/conversations', undefined, 'GET', {}, signal),
+          api<Choices['projects']>('/personal/dot/projects', undefined, 'GET', {}, signal),
+        ]);
+        if (!signal.aborted) {
+          setChoices({ chats, projects });
+          setProject('');
+          setQuery('');
         }
-        // The Dot and main window can share a conversation, never a draft.
-        const body = createSubmission(text, uploaded ? [uploaded] : [], true);
-        if (!body) return;
-        request = { body, draft: text };
-        sessionStorage.setItem(pendingKey(id), JSON.stringify(request));
-        if (scope.current === id) {
-          setPending(request);
-          setScreen(null);
+      } else {
+        const target =
+          id ||
+          (
+            await api(
+              '/conversations',
+              { projectId: project || null, title: 'Dot · 新对话' },
+              undefined,
+              {},
+              signal,
+            )
+          ).id;
+        if (signal.aborted) return;
+        await api('/personal/dot/binding', { conversationId: target }, undefined, {}, signal);
+        if (signal.aborted) return;
+        setOnline(false);
+        const next = await api<DotSnapshot>('/personal/dot', undefined, 'GET', {}, signal);
+        if (!signal.aborted) {
+          setSnapshot(next);
+          setStatus(next);
+          setOnline(true);
+          setChoices(null);
+          setMode('聊天');
         }
-      }
-      await api('/conversations/' + encodeURIComponent(id) + '/message', request.body);
-      sessionStorage.removeItem(pendingKey(id));
-      if (scope.current === id) {
-        setPending(null);
-        setText('');
       }
     } catch (e) {
-      if (scope.current === id) setError(e instanceof Error ? e.message : '发送失败');
+      if (!signal.aborted) setError((e as Error).message);
     } finally {
-      dispatching.current = false;
-      setSending(false);
+      if (version === generation.current) {
+        bindingController.current = null;
+        setBinding(false);
+      }
     }
   }
-  const tab = (
-    <button className="dot-tab" aria-label="展开 Amadeus Dot" onClick={() => void fold(false)}>
-      <span aria-hidden="true">•••</span>
-    </button>
+  const chats = choices?.chats.filter((c) =>
+    c.title.toLowerCase().includes(query.trim().toLowerCase()),
   );
-  const voicePanel = (
-    <div className="personal-dot personal-dot-voice">
-      {' '}
-      {voice && snapshot?.identity && (
-        <Suspense fallback={<span>加载语音…</span>}>
-          <BrowserVoiceChat
-            connection={{
-              id: 'personal',
-              name: snapshot.identity.name,
-              conversationId: snapshot.identity.conversationId,
-            }}
-            voiceBase="/personal/voice-turn"
-            zh={true}
-            close={() => setVoice(false)}
-            openConversation={open}
-          />
-        </Suspense>
-      )}
-      <button onClick={() => setVoice(false)}>返回聊天</button>
-    </div>
-  );
+  const visible = !compact && !hidden;
+  const ready = visible && online && !binding && !choices;
+  const chatting = ready && mode === '聊天' && !voice;
+  const bridge = desktop();
   return (
     <>
-      {compact && tab}
-      {!compact && voice && snapshot?.identity && voicePanel}
-      <div className="personal-dot" hidden={compact || !!(voice && snapshot?.identity)}>
-        <header className="dot-heading">
-          <span className="personal-dot-orb" aria-hidden="true">
-            ✦
+      {compact && (
+        <button
+          className="dot-tab"
+          aria-label="展开 Amadeus Dot"
+          title="展开 Amadeus Dot · Ctrl+Alt+Shift+D"
+          onClick={() => void fold(false)}
+        >
+          <Sparkles size={17} />
+          <span data-state={status.pending ? 'pending' : status.active ? 'active' : 'idle'}>
+            {status.pending ? Math.min(99, status.pending) : ''}
           </span>
-          <div>
-            <strong>{snapshot?.identity?.name || 'Amadeus'}</strong>
-            <small>{snapshot?.title || '尚未绑定会话'}</small>
-          </div>
-          <button
-            title="收起到屏幕边缘"
-            aria-label="收起到屏幕边缘"
-            onClick={() => void fold(true)}
-          >
-            ›
+        </button>
+      )}
+      <div className="personal-dot" hidden={compact}>
+        <header className="dot-heading">
+          <span className="personal-dot-orb">
+            <Sparkles size={17} />
+          </span>
+          <button className="dot-identity" onClick={open} title="在主窗口打开当前会话">
+            <strong>{snapshot.identity?.name || 'Amadeus'}</strong>
+            <small>{snapshot.title || '常驻助手'}</small>
           </button>
           <button
-            disabled={sending || binding || capturing || !!text || !!screen}
+            aria-label="会话"
+            title="搜索或新建会话"
+            aria-expanded={!!choices}
+            disabled={binding || voice}
             onClick={() => (choices ? setChoices(null) : void choose())}
           >
-            {choices ? '收起' : '会话'}
+            <MessagesSquare size={16} />
+          </button>
+          <button
+            onClick={() => bridge?.openAgent?.()}
+            aria-label="打开助手与后台任务"
+            title="打开助手与后台任务"
+          >
+            <ArrowUpRight size={16} />
+          </button>
+          <button aria-label="收起到屏幕边缘" title="收起 · Esc" onClick={() => void fold(true)}>
+            <PanelRightClose size={16} />
           </button>
         </header>
+        {error && <div role="alert">{error}</div>}
+        {!online && !compact && <small role="status">正在连接主服务…</small>}
         {choices && (
-          <div className="dot-choices">
-            <select
-              aria-label="切换会话"
-              value={snapshot?.identity?.conversationId || ''}
-              disabled={binding}
-              onChange={(e) => void choose(e.target.value)}
-            >
-              <option value="" disabled>
-                选择会话
-              </option>
-              {choices.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.title}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="新会话所属项目"
-              value={projectId}
-              disabled={binding}
-              onChange={(e) => setProjectId(e.target.value)}
-            >
-              <option value="">普通对话</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-            <button disabled={binding} onClick={() => void choose('')}>
-              新建会话
-            </button>
-          </div>
-        )}
-        <div className="dot-body">
-          <nav className="dot-tools" aria-label="写作工具">
-            {(window as Window & { amadeusDesktop?: { platform?: string } }).amadeusDesktop
-              ?.platform === 'win32' &&
-              (window as Window & { amadeusDesktop?: { openWritingApps?: () => Promise<void> } })
-                .amadeusDesktop?.openWritingApps && (
+          <section className="dot-choices">
+            <div className="dot-search">
+              <Search size={16} />
+              <input
+                autoFocus
+                aria-label="搜索会话"
+                value={query}
+                placeholder="搜索会话…"
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <button aria-label="关闭会话列表" disabled={binding} onClick={() => setChoices(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="dot-matches" aria-label="切换会话">
+              {chats?.map((c) => (
                 <button
-                  onClick={() => {
-                    void (window as any).amadeusDesktop
-                      .openWritingApps()
-                      .catch(() => setError('无法启动应用写作辅助'));
-                  }}
+                  key={c.id}
+                  aria-current={c.id === chat ? 'true' : undefined}
+                  disabled={binding}
+                  onClick={() => void choose(c.id)}
                 >
-                  应用辅助
+                  <span>{c.title}</span>
+                  <ChevronRight size={14} />
                 </button>
-              )}
-            {['聊天', ...Object.keys(writingTools)].map((name) => (
+              ))}
+              {!chats?.length && <small>没有匹配的对话</small>}
+            </div>
+            <div className="dot-new">
+              <select
+                aria-label="新会话所属项目"
+                value={project}
+                disabled={binding}
+                onChange={(e) => setProject(e.target.value)}
+              >
+                <option value="">普通对话</option>
+                {choices.projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <button disabled={binding} onClick={() => void choose('')}>
+                <Plus size={15} />
+                新建会话
+              </button>
+            </div>
+          </section>
+        )}
+        {chat && !choices && (
+          <DotProgress
+            key={chat + ':' + snapshot.run?.id}
+            snapshot={snapshot}
+            open={open}
+            refresh={refresh}
+          />
+        )}
+        <div className="dot-body" hidden={!!choices || voice}>
+          <nav className="dot-tools" aria-label="写作工具">
+            <button aria-pressed={mode === '聊天'} onClick={() => setMode('聊天')}>
+              聊天
+            </button>
+            {bridge?.platform === 'win32' && bridge.openWritingApps && (
+              <button
+                onClick={() =>
+                  void bridge.openWritingApps?.().catch(() => setError('无法启动应用写作辅助'))
+                }
+              >
+                应用辅助
+              </button>
+            )}
+            {pinnedTools.map((name) => (
               <button key={name} aria-pressed={mode === name} onClick={() => setMode(name)}>
                 {name}
               </button>
             ))}
+            <select
+              aria-label="更多写作工具"
+              value=""
+              data-active={moreTools.includes(mode)}
+              onChange={(e) => setMode(e.target.value)}
+            >
+              <option value="" disabled>
+                更多
+              </option>
+              {moreTools.map((name) => (
+                <option key={name}>{name}</option>
+              ))}
+            </select>
           </nav>
           <div hidden={mode === '聊天'} className="dot-workspace">
             <DotWritingPanel
-              key={conversationId || 'unbound'}
-              conversationId={conversationId}
+              key={chat || 'unbound'}
+              conversationId={chat}
               mode={(mode === '聊天' ? '改写' : mode) as WritingMode}
             />
           </div>
           <section hidden={mode !== '聊天'} className="dot-content">
-            <span role="status">
-              {error ||
-                (snapshot?.active
-                  ? '正在处理'
-                  : snapshot?.identity
-                    ? '随时可以聊'
-                    : '请先选择常驻助手会话')}
-            </span>
-            {snapshot?.latestRunId && conversationId && (
-              <RunReceipt
-                key={conversationId + ':' + snapshot.latestRunId}
-                runId={snapshot.latestRunId}
-                conversationId={conversationId}
-                zh
-                dot
-              />
-            )}
-            <div className="personal-dot-messages" aria-label="最近消息">
-              {snapshot?.events.map((e: any) => (
-                <p key={e.id}>
-                  <b>{e.type === 'user.message' ? '你' : '助手'}：</b>
-                  {e.text}
-                </p>
-              ))}
-            </div>
-            {screen && (
-              <div>
-                <img
-                  src={screen}
-                  alt="待发送的屏幕截图"
-                  style={{ maxWidth: '100%', maxHeight: 120 }}
+            {chat ? (
+              <>
+                <DotHistory key={chat} snapshot={snapshot} visible={chatting} />
+                <DotComposer
+                  key={'draft:' + chat}
+                  id={chat}
+                  snapshot={snapshot}
+                  enabled={chatting}
+                  refresh={refresh}
+                  open={open}
+                  captureContext={bridge?.captureContext}
+                  voice={() => setVoice(true)}
                 />
-                <button disabled={sending} onClick={() => setScreen(null)}>
-                  移除截图
+              </>
+            ) : (
+              <div className="dot-empty">
+                <MessagesSquare size={27} />
+                <b>选择常驻助手会话</b>
+                <small>可以绑定已有对话，或为当前项目新建一个。</small>
+                <button
+                  className="primary"
+                  disabled={!online || binding}
+                  onClick={() => void choose()}
+                >
+                  选择或新建
                 </button>
               </div>
             )}
-            <button
-              disabled={
-                !snapshot?.identity || capturing || sending || binding || !!choices || !!pending
-              }
-              onClick={() => void capture()}
-            >
-              {capturing ? '选择中…' : '选择屏幕或窗口截图'}
-            </button>
-            <label>
-              输入辅助{' '}
-              <select
-                value={assist}
-                onChange={(e) => {
-                  dismissed.current = '';
-                  setAssist(e.target.value);
-                }}
-              >
-                <option value="off">关闭</option>
-                <option value="grammar">语法建议</option>
-                <option value="sentence">补完当前句</option>
-                <option value="paragraph">续写下一段</option>
-              </select>
-            </label>
-            {assist !== 'off' && (
-              <small>停顿后将最近 2,000 个字符发送给当前会话模型，可能产生费用。</small>
-            )}
-            {assistError && <small role="status">{assistError}</small>}
-            {canCorrect && (
-              <aside className="dot-suggestion">
-                {activeSuggestion}
-                <small>Tab 采纳 · Esc 忽略</small>
-              </aside>
-            )}
-            {pending && !sending && (
-              <div role="alert">
-                上次发送未确认{pending.body.attachmentIds.length ? '，含一张已上传截图' : ''}
-                。请先核对会话记录。
-                <button onClick={() => void send(true)}>重试原请求</button>
-                <button onClick={dismissPending}>保留文字，不再重试</button>
-              </div>
-            )}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void send();
-              }}
-            >
-              <InlineEditor
-                input={draftRef}
-                draft={text}
-                suffix={text.length + suffix.length <= 10000 ? suffix : ''}
-                zh
-                onAccept={applySuggestion}
-                onDismiss={() => applySuggestion(text)}
-              >
-                <textarea
-                  ref={draftRef}
-                  rows={3}
-                  aria-label="发送消息"
-                  value={text}
-                  maxLength={10000}
-                  disabled={!snapshot?.identity || sending || binding || !!choices || !!pending}
-                  onChange={(e) => setText(e.target.value)}
-                  spellCheck
-                  onCompositionStart={() => setComposing(true)}
-                  onCompositionEnd={() => setComposing(false)}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing || composing || e.keyCode === 229) return;
-                    if (
-                      canCorrect &&
-                      !e.ctrlKey &&
-                      !e.metaKey &&
-                      !e.altKey &&
-                      (e.key === 'Escape' ||
-                        (e.key === 'Tab' &&
-                          !e.shiftKey &&
-                          e.currentTarget.selectionStart === text.length &&
-                          e.currentTarget.selectionEnd === text.length))
-                    ) {
-                      e.preventDefault();
-                      applySuggestion(e.key === 'Escape' ? text : correction);
-                      return;
-                    }
-                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      void send();
-                    }
-                  }}
-                  placeholder={mode === '聊天' ? '说点什么…' : '粘贴材料或输入要求…'}
-                />
-              </InlineEditor>
-              <button
-                disabled={
-                  sending ||
-                  capturing ||
-                  binding ||
-                  !!choices ||
-                  !!pending ||
-                  !text.trim() ||
-                  !snapshot?.identity
-                }
-              >
-                {sending ? '发送中' : '发送'}
-              </button>
-            </form>
-            <button
-              disabled={!snapshot?.identity || binding || !!choices}
-              onClick={() => setVoice(true)}
-            >
-              语音对话
-            </button>
-            <button onClick={open}>打开助手与后台任务</button>
           </section>
         </div>
+        {visible && voice && snapshot.identity && (
+          <div className="personal-dot-voice">
+            <button onClick={() => setVoice(false)}>返回聊天</button>
+            <Suspense fallback={<span>加载语音…</span>}>
+              <BrowserVoiceChat
+                key={chat}
+                connection={{
+                  id: 'personal',
+                  name: snapshot.identity.name,
+                  conversationId: snapshot.identity.conversationId,
+                }}
+                voiceBase="/personal/voice-turn"
+                zh
+                close={() => setVoice(false)}
+                openConversation={open}
+              />
+            </Suspense>
+          </div>
+        )}
       </div>
     </>
   );

@@ -48,6 +48,14 @@ export const profileSchema = z
   )
   .transform((p) => (p.reasoningFormat === 'qwen4' ? { ...p, efforts: [...qwen4Efforts] } : p));
 const schema = z.object({
+  desktopAssistant: z
+    .object({
+      enabled: z.boolean(),
+      speed: z.enum(['careful', 'balanced', 'quick']).default('balanced'),
+      instructions: z.string().trim().max(1000).default(''),
+    })
+    .strict()
+    .optional(),
   specialists: z
     .array(
       z.object({
@@ -420,6 +428,7 @@ export class Configuration {
     return {
       ...this.get(),
       editVersion: this.editVersion,
+      desktopAvailable: process.platform === 'win32',
       media: {
         ...this.value.media,
         connections: (this.value.media?.connections || []).map(({ apiKey, ...p }) => ({

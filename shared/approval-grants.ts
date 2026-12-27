@@ -1,4 +1,5 @@
 export function approvalGrantMode(p: Record<string, any>): 'service' | 'exact' | undefined {
+  if (p.backend === 'windows-native') return;
   if (p.forceManual || p.processControl || p.ownedProcess || p.action === 'resolve-effect') return;
   if (p.backend === 'media-service') {
     if (

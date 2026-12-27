@@ -44,6 +44,7 @@ test('draft recovery, idempotent retry and microphone teardown survive a convers
       loader: 'tsx',
     },
     bundle: true,
+    outdir: 'fixture',
     write: false,
     format: 'iife',
     jsx: 'automatic',

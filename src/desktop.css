@@ -274,108 +274,6 @@
     display: none;
   }
 }
-.personal-dot {
-  height: 100vh;
-  padding: 12px;
-  box-sizing: border-box;
-  overflow: auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  gap: 10px;
-  background: var(--bg);
-  color: var(--text);
-}
-.personal-dot span {
-  color: var(--muted);
-  font-size: 12px;
-}
-.personal-dot-orb {
-  width: 48px;
-  height: 48px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: linear-gradient(140deg, #b09aff, #6141ab);
-  color: white;
-  box-shadow: 0 0 24px #a78bfa55;
-  animation: dot-breathe 4s ease-in-out infinite;
-}
-@keyframes dot-breathe {
-  50% {
-    transform: translateY(-4px);
-    box-shadow: 0 0 34px #a78bfa88;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .personal-dot-orb {
-    animation: none;
-  }
-}
-
-.personal-dot-messages {
-  flex: 1;
-  min-height: 0;
-  max-height: 220px;
-  overflow: auto;
-  width: 100%;
-  text-align: left;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-.personal-dot-messages p {
-  margin: 8px 0;
-}
-.personal-dot form {
-  display: flex;
-  gap: 6px;
-  width: 100%;
-}
-.personal-dot input {
-  flex: 1;
-  min-width: 0;
-}
-
-.personal-dot-voice {
-  display: block;
-}
-.personal-dot-voice > button {
-  margin-top: 12px;
-}
-
-.dot-heading,
-.dot-choices {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-}
-.dot-heading div {
-  min-width: 0;
-  flex: 1;
-}
-.dot-heading small {
-  display: block;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.dot-heading .personal-dot-orb {
-  width: 32px;
-  height: 32px;
-  color: white;
-  animation: none;
-}
-.dot-choices select {
-  flex: 1;
-  min-width: 0;
-}
-.personal-dot-messages p {
-  padding: 6px 9px;
-  border-left: 2px solid var(--border);
-}
 .sidebar-resize {
   display: none;
 }
@@ -404,140 +302,420 @@
   }
 }
 
+/* Floating window: keep the header draggable and all controls in the web UI. */
+.dot-tab {
+  width: 100vw;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  background: #29263d;
+  border: 1px solid #797095;
+  border-radius: 14px 0 0 14px;
+  color: #efeaff;
+}
+.dot-tab:hover {
+  background: #3e3955;
+  color: white;
+}
+.dot-tab:focus-visible {
+  outline: 2px solid #b5a3fe;
+  outline-offset: -3px;
+}
+.dot-tab span {
+  display: grid;
+  place-items: center;
+  min-width: 6px;
+  min-height: 6px;
+  border-radius: 999px;
+  background: #b8b2ce;
+  font-size: 11px;
+}
+.dot-tab [data-state='active'] {
+  background: #54dab0;
+  box-shadow: 0 0 0 3px #54dab01f;
+}
+.dot-tab [data-state='pending'] {
+  background: #ffce77;
+  color: #261800;
+  padding: 0 4px;
+}
 .personal-dot[hidden],
-.dot-body [hidden] {
+.personal-dot [hidden] {
   display: none !important;
 }
-.dot-workspace {
-  order: 0;
-  flex: 1;
+.personal-dot {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
   min-width: 0;
+  gap: 10px;
+  padding: 12px;
   overflow: auto;
+  overflow-wrap: anywhere;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.45;
 }
+.personal-dot * {
+  box-sizing: border-box;
+  min-width: 0;
+  scrollbar-width: thin;
+}
+.personal-dot small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.personal-dot [role='alert'] {
+  color: var(--danger);
+  font-size: 12px;
+}
+.personal-dot :is(input, select, textarea) {
+  font: inherit;
+  max-width: 100%;
+  padding: 8px 9px;
+}
+.personal-dot textarea {
+  width: 100%;
+  resize: vertical;
+}
+.personal-dot button {
+  padding: 6px;
+  gap: 5px;
+  min-height: 30px;
+}
+.personal-dot svg {
+  flex-shrink: 0;
+}
+.dot-heading,
+.dot-new,
+.dot-progress-line,
+.dot-board,
+.dot-actions,
+.dot-tools,
+.dot-search,
+.dot-quick {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.dot-heading {
+  -webkit-app-region: drag;
+  position: relative;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--border);
+}
+.personal-dot :is(button, input, textarea, select, a, summary) {
+  -webkit-app-region: no-drag;
+}
+.dot-heading button {
+  min-width: 29px;
+  flex-shrink: 0;
+}
+.dot-heading .dot-identity {
+  flex: 0 1 auto;
+  display: grid;
+  gap: 0;
+  padding: 2px 4px;
+  text-align: left;
+  min-width: 0;
+  margin-right: auto;
+  max-width: 56%;
+  grid-template-columns: minmax(0, 1fr);
+}
+.dot-identity :is(strong, small),
+.dot-matches span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dot-identity strong {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+.personal-dot-orb {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  color: white;
+  background: linear-gradient(145deg, #9681e4, #524087);
+  border-radius: 11px;
+}
+.dot-progress-line {
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 3px;
+}
+.dot-progress-line > small:first-child {
+  margin-right: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.dot-progress-line > small:first-child::before {
+  content: '';
+  background: var(--muted);
+  width: 6px;
+  height: 6px;
+  border-radius: 100%;
+}
+.dot-progress[data-active='true'] .dot-progress-line > small::before {
+  background: var(--green);
+}
+.dot-progress-line button {
+  font-size: 12px;
+  padding: 3px 5px;
+  min-height: 25px;
+}
+.dot-takeover {
+  border-color: var(--border);
+  color: var(--text);
+}
+.personal-dot .dot-board {
+  padding: 2px 0;
+  gap: 10px;
+  width: 100%;
+  font-size: 12px;
+}
+.dot-board progress {
+  flex: 1;
+  height: 5px;
+  accent-color: var(--accent);
+}
+.dot-board span {
+  white-space: nowrap;
+}
+.dot-choices,
+.dot-body,
+.dot-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 10px;
+}
+.dot-search input,
+.dot-new select {
+  flex: 1;
+}
+.dot-matches,
+.dot-workspace,
+.personal-dot-voice,
+.personal-dot-messages {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.dot-matches button {
+  width: 100%;
+  justify-content: space-between;
+  min-height: 35px;
+  text-align: left;
+  font-size: 13px;
+}
+.dot-matches button[aria-current],
+.dot-tools button[aria-pressed='true'],
+.dot-tools select[data-active='true'],
+.dot-quick button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--accentbg);
+}
+.dot-tools {
+  flex: none;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+.dot-tools button {
+  flex: 1 0 auto;
+  white-space: nowrap;
+  font-size: 12px;
+  padding: 5px clamp(1px, 1vw, 6px);
+}
+.dot-tools select {
+  width: 56px;
+  font-size: 12px;
+  padding: 4px 2px;
+  border: 0;
+  background-color: transparent;
+  color: var(--muted);
+}
+.dot-tools option {
+  background: var(--surface);
+  color: var(--text);
+}
+.dot-writing,
 .dot-writing label,
 .dot-writing article {
   display: grid;
-  gap: 6px;
-}
-.dot-writing textarea,
-.dot-writing select {
-  width: 100%;
-  box-sizing: border-box;
+  gap: 8px;
 }
 .dot-writing h2 {
-  font-size: 18px;
-  margin: 4px 0;
+  font-size: 16px;
+  margin: 0;
 }
 .dot-writing article p {
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
-.dot-tab {
-  width: 100vw;
-  height: 100vh;
-  border: 0;
-  border-radius: 14px 0 0 14px;
-  background: #473c78;
-  color: white;
-  font-size: 26px;
-  cursor: pointer;
+.dot-writing select {
+  width: 100%;
 }
-.personal-dot {
-  align-items: stretch;
-  justify-content: flex-start;
-  padding: 16px;
-  background: var(--bg);
+.dot-empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  color: var(--muted);
+  padding: 8px;
+}
+.dot-empty b {
+  color: var(--text);
+  font-weight: 500;
+}
+.dot-empty svg {
+  color: var(--accent);
+}
+.dot-content {
+  overflow-y: auto;
 }
 .personal-dot-messages {
-  max-height: none;
+  min-height: 88px;
 }
-.dot-tools {
-  display: flex;
+.personal-dot-messages article {
+  margin-bottom: 15px;
+}
+.personal-dot-messages article small {
+  display: block;
+  margin-bottom: 4px;
+}
+.personal-dot-messages .dot-self small {
+  text-align: right;
+}
+.personal-dot-messages .dot-self div {
+  background: var(--surface2);
+  width: fit-content;
+  max-width: 91%;
+  margin-left: auto;
+  padding: 8px 11px;
+  border-radius: 13px 3px 13px 13px;
+}
+.personal-dot-messages article div {
+  white-space: pre-wrap;
+  line-height: 1.65;
+  user-select: text;
+}
+.dot-compose {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.dot-quick {
   gap: 4px;
   flex-wrap: wrap;
 }
-.dot-tools button {
-  border-radius: 14px;
-  padding: 4px 9px;
-}
-.dot-tools button[aria-pressed='true'] {
-  background: #514180;
-  color: white;
-}
-.dot-choices {
-  flex-wrap: wrap;
-}
-.dot-heading strong {
-  letter-spacing: 0.02em;
-}
-
-.dot-body {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  gap: 10px;
-}
-.dot-content {
-  order: 0;
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  flex-direction: column;
-  overflow: auto;
-  gap: 8px;
-}
-.dot-tools {
-  order: 1;
-  display: flex;
-  flex-direction: column;
-  flex-wrap: nowrap;
-  align-items: stretch;
-  justify-content: flex-start;
-  overflow-y: auto;
-  border-left: 1px solid var(--border);
-  padding-left: 7px;
-}
-.dot-tools button {
+.dot-quick button {
+  flex: 1 0 auto;
   font-size: 12px;
-  min-height: 32px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
 }
-.personal-dot textarea {
-  resize: vertical;
-  min-width: 0;
-  flex: 1;
-  font: inherit;
+.dot-screen {
+  position: relative;
 }
-
-.dot-tab {
-  display: grid;
-  place-items: center;
-  background: #23242b;
-  border: 1px solid #565962;
-  border-right: 0;
-  color: white;
-  padding: 0;
+.dot-screen img {
+  display: block;
+  max-height: 85px;
+  max-width: 100%;
+  border-radius: 8px;
 }
-.dot-tab span {
-  background: #007a70;
-  color: white;
-  border-radius: 9px 9px 9px 2px;
-  font: 700 8px/16px system-ui;
-  width: 16px;
-  text-align: center;
+.dot-screen button {
+  position: absolute;
+  top: 0;
+  right: 0;
+  background: var(--surface);
 }
-.dot-tab:focus-visible {
-  outline: 2px solid #71d8ca;
-  outline-offset: -3px;
+.dot-editor {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 4px;
 }
-
+.dot-editor:focus-within {
+  border-color: var(--accent);
+}
+.personal-dot .dot-editor .inline-editor {
+  background: none;
+  border: 0;
+}
+.personal-dot .dot-editor textarea {
+  font-size: 14px;
+  resize: none;
+  padding: 8px;
+  line-height: 1.5;
+}
+.dot-actions {
+  gap: 3px;
+}
+.dot-actions select {
+  font-size: 12px;
+  background: transparent;
+  flex: 0 1 auto;
+  padding: 4px;
+  max-width: 50%;
+  border: none;
+  color: var(--muted);
+}
+.dot-actions option {
+  background: var(--surface);
+  color: var(--text);
+}
+.dot-actions .dot-send {
+  width: 31px;
+  height: 31px;
+  border-radius: 50%;
+  margin-left: auto;
+  background: var(--text);
+  color: var(--bg);
+}
 .dot-suggestion {
-  border-inline-start: 2px solid #68b5a8;
+  border-inline-start: 2px solid var(--accent);
   padding: 4px 8px;
   white-space: pre-wrap;
   overflow: auto;
-  max-height: 9em;
+  max-height: 8em;
 }
 .dot-suggestion small {
   display: block;
-  color: var(--muted);
+}
+.personal-dot-voice .chat-connection-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-height: 570px) {
+  .personal-dot {
+    padding: 8px;
+    gap: 6px;
+  }
+  .dot-heading {
+    padding-bottom: 4px;
+  }
+  .dot-content,
+  .dot-body {
+    gap: 5px;
+  }
+  .personal-dot .dot-editor textarea {
+    height: 58px;
+  }
 }

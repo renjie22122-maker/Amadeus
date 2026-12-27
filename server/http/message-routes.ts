@@ -9,7 +9,7 @@ import type { Runtime } from '../core/runtime.js';
 import { assert } from '../foundation/errors.js';
 import { id } from '../storage/store.js';
 
-const submission = z.object({
+export const submission = z.object({
   commandMode: z.enum(commandModes).optional(),
   text: z.string().trim().min(1).max(100000),
   maxSteps: z.number().int().min(0).max(10000).default(0),

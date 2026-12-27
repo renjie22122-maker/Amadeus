@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { EventEmitter } from 'node:events';
+import { request } from 'node:http';
 import { appendFileSync, mkdirSync, openSync, closeSync, fstatSync, readSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -260,6 +261,404 @@ export class DesktopBackend extends EventEmitter {
   }
 }
 
+// Use a fresh, private loopback connection for each step. No browser cookies,
+// proxy, redirect following, user-controlled paths, or cross-port credentials.
+export async function requestDesktopTakeover(backend) {
+  const origin = backend.url;
+  const url = new URL(origin);
+  if (
+    url.origin !== origin ||
+    url.protocol !== 'http:' ||
+    !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+  )
+    throw Error('Local Amadeus service required.');
+  const signal = AbortSignal.timeout(4000);
+  const send = (path, headers, address) =>
+    new Promise((resolve, reject) => {
+      const req = request(
+        {
+          hostname: address || (url.hostname === '[::1]' ? '::1' : url.hostname),
+          port: url.port || 80,
+          path,
+          method: headers ? 'POST' : 'GET',
+          headers: { Host: url.host, ...headers },
+          signal,
+          agent: false,
+        },
+        async (response) => {
+          try {
+            const remote = response.socket.remoteAddress;
+            if (!['127.0.0.1', '::1'].includes(remote)) throw Error('Loopback required.');
+            if (response.statusCode !== 200) throw Error('Desktop service refused takeover.');
+            const parts = [];
+            let bytes = 0;
+            for await (const chunk of response) {
+              bytes += chunk.length;
+              if (bytes > 8 * 1024 * 1024) throw Error('Unexpected desktop response.');
+              parts.push(chunk);
+            }
+            resolve({
+              data: JSON.parse(Buffer.concat(parts).toString('utf8')),
+              cookies: response.headers['set-cookie'] ?? [],
+              address: remote,
+            });
+          } catch (error) {
+            response.destroy();
+            reject(error);
+          }
+        },
+      );
+      req.once('error', reject);
+      req.end();
+    });
+  const { data, cookies, address } = await send('/api/bootstrap');
+  const cookie = cookies
+    .map((item) => item.split(';')[0])
+    .find((v) => /^agentdemo=[a-f0-9]{64}$/.test(v));
+  if (
+    !cookie ||
+    typeof data?.csrf !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(data.csrf) ||
+    backend.url !== origin
+  )
+    throw Error('Desktop session unavailable.');
+  const result = await send(
+    '/api/desktop/takeover',
+    { Cookie: cookie, 'X-CSRF-Token': data.csrf },
+    address,
+  );
+  if (!Number.isSafeInteger(result.data?.stopped) || result.data.stopped < 0)
+    throw Error('No valid takeover acknowledgement.');
+}
+
+// Positions are fractions of the available travel on a display, never absolute
+// physical pixels. This keeps the title bar reachable after DPI/work-area changes.
+export function dotBounds(area, compact, position) {
+  const width = Math.min(430, area.width);
+  const height = Math.min(760, area.height);
+  const x = position?.x ?? 1;
+  const y = position?.y ?? 0.5;
+  const top = area.y + Math.round(y * (area.height - height));
+  if (!compact) return { x: area.x + Math.round(x * (area.width - width)), y: top, width, height };
+  const tabWidth = Math.min(36, area.width);
+  const tabHeight = Math.min(72, area.height);
+  return {
+    x: area.x + (x < 0.5 ? 0 : area.width - tabWidth),
+    y: top + Math.floor((height - tabHeight) / 2),
+    width: tabWidth,
+    height: tabHeight,
+  };
+}
+
+export function installPersonalDot({
+  owner,
+  backend,
+  ipcMain,
+  screen,
+  create,
+  openAgent,
+  initialPosition,
+  remember,
+  enabled,
+  cancelCapture,
+  onLoadError,
+}) {
+  let dot, requestedBounds;
+  let compact = true;
+  let ready = false;
+  let hidden = false;
+  const fraction = (n) => Number.isFinite(n) && n >= 0 && n <= 1;
+  let position =
+    Number.isSafeInteger(initialPosition?.displayId) &&
+    fraction(initialPosition.x) &&
+    fraction(initialPosition.y)
+      ? initialPosition
+      : undefined;
+  const available = () => dot && !dot.isDestroyed();
+  const dotURL = () => backend.url + '/?surface=dot';
+  function trusted(event) {
+    return (
+      !!backend.url &&
+      available() &&
+      event.sender === dot.webContents &&
+      event.senderFrame === dot.webContents.mainFrame &&
+      event.senderFrame?.url === dotURL()
+    );
+  }
+  function sync() {
+    if (available() && dot.webContents.mainFrame?.url === dotURL())
+      dot.webContents.send('amadeus:command', compact ? 'dot-collapse' : 'dot-expand');
+  }
+  function place() {
+    if (!available()) return;
+    const display =
+      screen.getAllDisplays().find((d) => d.id === position?.displayId) ||
+      screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    if (!position) position = { displayId: display.id, x: 1, y: 0.5 };
+    requestedBounds = dotBounds(display.workArea, compact, position);
+    dot.setBounds(requestedBounds);
+  }
+  function moved() {
+    if (!available() || !ready || compact || hidden) return;
+    const actual = dot.getBounds();
+    if (
+      requestedBounds &&
+      Math.abs(actual.x - requestedBounds.x) <= 1 &&
+      Math.abs(actual.y - requestedBounds.y) <= 1
+    )
+      return;
+    const { id, workArea } = screen.getDisplayMatching(actual);
+    const ratio = (offset, range, fallback) =>
+      range > 0 ? Math.min(1, Math.max(0, offset / range)) : fallback;
+    position = {
+      displayId: id,
+      x: ratio(actual.x - workArea.x, workArea.width - actual.width, 1),
+      y: ratio(actual.y - workArea.y, workArea.height - actual.height, 0.5),
+    };
+    remember(position);
+    place();
+  }
+  function reveal() {
+    if (!available() || !ready || hidden) return;
+    if (dot.isMinimized()) dot.restore();
+    if (compact) {
+      dot.showInactive();
+      if (dot.isFocused()) dot.blur();
+    } else {
+      dot.show();
+      dot.focus();
+    }
+  }
+  function show(collapsed = false) {
+    if (!backend.url || owner.isDestroyed()) return false;
+    if (collapsed) cancelCapture();
+    compact = collapsed;
+    hidden = false;
+    if (!available()) {
+      ready = false;
+      const current = create();
+      dot = current;
+      current.once('ready-to-show', () => {
+        if (current !== dot) return;
+        ready = true;
+        reveal();
+      });
+      current.on('moved', moved);
+      current.once('closed', () => {
+        if (current !== dot) return;
+        cancelCapture();
+        dot = undefined;
+      });
+      void current.loadURL(dotURL()).catch(() => {
+        if (current !== dot || current.isDestroyed()) return;
+        current.destroy();
+        onLoadError();
+      });
+    }
+    place();
+    sync();
+    reveal();
+    enabled(true);
+    return true;
+  }
+  function hide() {
+    if (!available()) return;
+    cancelCapture();
+    compact = true;
+    hidden = true;
+    sync();
+    dot.hide();
+    enabled(false);
+  }
+  const toggle = () => show(!!(available() && !hidden && !compact && !dot.isMinimized()));
+  ipcMain.handle('amadeus:show-dot', (event) => {
+    if (
+      !backend.url ||
+      owner.isDestroyed() ||
+      event.sender !== owner.webContents ||
+      event.senderFrame !== owner.webContents.mainFrame ||
+      event.senderFrame?.url !== backend.url + '/' ||
+      !owner.isVisible() ||
+      !owner.isFocused() ||
+      owner.isMinimized()
+    )
+      return false;
+    return show();
+  });
+  ipcMain.on('amadeus:dot-ready', (event) => {
+    if (trusted(event)) sync();
+  });
+  ipcMain.handle('amadeus:dot-collapse', (event, value) => {
+    if (typeof value !== 'boolean' || !trusted(event) || hidden) return false;
+    return show(value);
+  });
+  ipcMain.on('amadeus:open-agent', (event, id) => {
+    if (
+      !trusted(event) ||
+      hidden ||
+      owner.isDestroyed() ||
+      owner.webContents.mainFrame?.url !== backend.url + '/'
+    )
+      return;
+    if (id !== undefined && (typeof id !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(id))) return;
+    openAgent(id ? 'open-conversation:' + id : 'personal');
+  });
+  for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) {
+    screen.on(event, place);
+    owner.once('closed', () => screen.removeListener(event, place));
+  }
+  return { show, toggle, hide, trusted };
+}
+
+// Keep the live renderer (including unsent drafts and open editors) in place.
+export function installDesktopAssistant({
+  owner,
+  backend,
+  ipcMain,
+  globalShortcut,
+  screen,
+  stopPreview,
+  takeover = requestDesktopTakeover,
+  onTakeoverError,
+  toggleDot,
+}) {
+  const contents = owner.webContents;
+  let saved;
+  function trusted() {
+    return (
+      !!backend.url &&
+      !owner.isDestroyed() &&
+      !contents.isDestroyed() &&
+      contents.mainFrame?.url === backend.url + '/'
+    );
+  }
+  function restore(releaseFocus) {
+    if (!saved || owner.isDestroyed()) return;
+    const previous = saved;
+    saved = undefined;
+    owner.setAlwaysOnTop(previous.top);
+    if (owner.isMaximized()) owner.unmaximize();
+    owner.setMinimumSize(...previous.minimum);
+    owner.setBounds(previous.bounds);
+    if (previous.maximized) owner.maximize();
+    if (releaseFocus && !previous.focused && owner.isFocused()) owner.blur();
+  }
+  function setOpen(open) {
+    if (!trusted() || !owner.isEnabled() || owner.isFullScreen()) return false;
+    if (open) {
+      if (!saved) {
+        const focused = owner.isFocused();
+        if (owner.isMinimized()) owner.restore();
+        saved = {
+          bounds: owner.getNormalBounds(),
+          minimum: owner.getMinimumSize(),
+          top: owner.isAlwaysOnTop(),
+          maximized: owner.isMaximized(),
+          focused,
+        };
+        try {
+          const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+          const width = Math.min(480, area.width);
+          const height = Math.min(760, area.height);
+          if (saved.maximized) owner.unmaximize();
+          owner.setMinimumSize(Math.min(360, width), Math.min(420, height));
+          owner.setBounds({
+            width,
+            height,
+            x: area.x + area.width - width,
+            y: area.y + Math.floor((area.height - height) / 2),
+          });
+          owner.setAlwaysOnTop(true);
+        } catch {
+          restore(false);
+          return false;
+        }
+      }
+      if (owner.isMinimized()) owner.restore();
+      owner.show();
+      owner.focus();
+    } else restore(true);
+    contents.send('amadeus:command', open ? 'computer-assistant-open' : 'computer-assistant-close');
+    return true;
+  }
+  ipcMain.handle('amadeus:assistant-open', (event, open) => {
+    if (
+      typeof open !== 'boolean' ||
+      !trusted() ||
+      event.sender !== contents ||
+      event.senderFrame !== contents.mainFrame ||
+      !owner.isVisible() ||
+      owner.isMinimized() ||
+      !owner.isFocused()
+    )
+      return false;
+    return setOpen(open);
+  });
+  contents.on('render-process-gone', () => restore(false));
+  contents.on('did-start-navigation', (event) => {
+    if (event.isMainFrame && !event.isSameDocument) restore(false);
+  });
+
+  const registered = [];
+  function action(label, key, click) {
+    // Reserve only uncommon chords. A collision must not prevent app
+    // startup or disable access from the tray/menu.
+    let active = false;
+    try {
+      active = globalShortcut?.register(key, click) ?? false;
+    } catch {
+      // Global shortcuts can be unavailable in the current desktop session.
+    }
+    if (active) registered.push(key);
+    return { label: label + ' · ' + key + (active ? '' : '（快捷键不可用）'), click };
+  }
+  let stopping = false;
+  async function emergencyStop() {
+    if (stopping) return;
+    stopping = true;
+    let success = false;
+    try {
+      stopPreview?.();
+    } catch {
+      // A preview cleanup failure must not prevent stopping native input.
+    }
+    try {
+      await takeover(backend);
+      success = true;
+    } catch {
+      // The renderer can retry the same narrow, idempotent operation.
+    } finally {
+      stopping = false;
+    }
+    try {
+      if (trusted())
+        contents.send('amadeus:command', success ? 'computer-stopped' : 'computer-stop');
+    } catch {
+      // A crashed renderer cannot acknowledge or refresh; takeover is independent.
+    }
+    if (!success && !owner.isDestroyed()) onTakeoverError?.();
+  }
+  const items = [
+    action('切换置顶电脑助手', 'Ctrl+Alt+Shift+A', () => {
+      if (!owner.isDestroyed()) setOpen(!saved || !owner.isVisible() || owner.isMinimized());
+    }),
+    action('紧急停止当前电脑操作', 'Ctrl+Alt+Shift+S', emergencyStop),
+    ...(toggleDot ? [action('展开或收起 Amadeus Dot', 'Ctrl+Alt+Shift+D', toggleDot)] : []),
+  ];
+  owner.once('closed', () => {
+    for (const key of registered) globalShortcut.unregister(key);
+    ipcMain.removeHandler('amadeus:assistant-open');
+  });
+  return {
+    items,
+    close() {
+      if (!saved) return;
+      restore(false);
+      if (trusted()) contents.send('amadeus:command', 'computer-assistant-close');
+    },
+  };
+}
+
 // The renderer never supplies a target, sees the list, receives raw pixels from
 // another window, or has access to the underlying desktop action interface.
 export function installWindowPreview({
@@ -453,4 +852,5 @@ export function installWindowPreview({
       grant.busy = false;
     }
   });
+  return close;
 }

@@ -15,7 +15,16 @@ import { VoiceInput } from './VoiceInput';
 import { TeamAutomationControls } from './TeamAutomationControls';
 import { DelegationControl } from './DelegationControl';
 import { ReasoningSlider } from './ReasoningSlider';
-import { ArrowDown, ArrowUp, LoaderCircle, Plus, SlidersHorizontal, Square, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  LoaderCircle,
+  Plus,
+  SlidersHorizontal,
+  Square,
+  UserRoundMinus,
+  X,
+} from 'lucide-react';
 import type { PendingMessage } from '../message-submission';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import type { Conversation, Project, PublicProfile } from '../../shared/types';
@@ -29,7 +38,7 @@ interface ComposerProps {
   running: boolean | undefined;
   detail: ConversationDetail | null;
   send: (text?: string, mode?: CommandMode) => Promise<void>;
-  onCommand?: (id: CommandId) => void;
+  onCommand?: (id: CommandId, argument?: string) => void;
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
   drag: boolean;
@@ -144,6 +153,13 @@ export function Composer({
   const [preview, setPreview] = useState(false);
   useComposerHeight(draftRef, draft, preview);
   const [more, setMore] = useState(false);
+  const [normal, setNormal] = useState(false);
+  useEffect(() => {
+    const reset = () => setNormal(false);
+    reset();
+    document.addEventListener('amadeus:vim', reset);
+    return () => document.removeEventListener('amadeus:vim', reset);
+  }, [conversation?.id]);
   useEffect(() => {
     if (!draft) setPreview(false);
   }, [draft]);
@@ -244,6 +260,7 @@ export function Composer({
     input: draftRef,
     skills: state.skills,
     adapters: state.settings.mcp || [],
+    nativeDesktop: state.settings.desktopAssistant?.enabled,
     disabled: blocked || preview,
     composing,
     onCommand,
@@ -265,6 +282,23 @@ export function Composer({
   const selectedProfile = conversation
     ? profile
     : state.settings.profiles.find((p) => p.id === state.settings.defaultProfileId);
+  const hint = running
+    ? t('draft')
+    : project
+      ? project.folders.length +
+        (zh ? ' 个文件夹 · ' : ' folder(s) · ') +
+        t(
+          conversation?.permission === 'auto'
+            ? zh
+              ? '帮我审批'
+              : 'Approve for me'
+            : conversation?.permission === 'trusted'
+              ? 'trusted'
+              : conversation?.permission === 'read-only'
+                ? 'readOnly'
+                : 'askMode',
+        )
+      : t('artifacts');
   return (
     <div className="composer-area">
       <div className="composer-width">
@@ -452,7 +486,7 @@ export function Composer({
               readOnly={sending}
               aria-label={zh ? '消息' : 'Message'}
               value={draft}
-              placeholder={running ? t('draft') : t('ask')}
+              placeholder={running ? t('followup') : t('ask')}
               onChange={(e) => setDraft(e.target.value)}
               onPaste={(e) => {
                 if (sending) {
@@ -491,6 +525,45 @@ export function Composer({
               onKeyDown={(e) => {
                 if (composing || e.nativeEvent.isComposing || e.keyCode === 229 || menu.key(e))
                   return;
+                if (
+                  !e.ctrlKey &&
+                  !e.metaKey &&
+                  !e.altKey &&
+                  localStorage.getItem('amadeus.vim') === '1'
+                ) {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setNormal(true);
+                    return;
+                  }
+                  if (normal) {
+                    e.preventDefault();
+                    const field = e.currentTarget;
+                    const pos = field.selectionStart;
+                    const left = draft.slice(0, pos).lastIndexOf('\n') + 1;
+                    const right =
+                      draft.indexOf('\n', pos) < 0 ? draft.length : draft.indexOf('\n', pos);
+                    const prev = draft.slice(0, Math.max(0, left - 1)).lastIndexOf('\n') + 1;
+                    const end = draft.indexOf('\n', right + 1);
+                    const next: Record<string, number> = {
+                      h: Math.max(pos - 1, 0),
+                      l: pos + 1,
+                      '0': left,
+                      $: right,
+                      k: left ? Math.min(left - 1, prev + pos - left) : pos,
+                      j:
+                        right === draft.length
+                          ? pos
+                          : Math.min(end === -1 ? draft.length : end, right + 1 + pos - left),
+                    };
+                    if (e.key === 'i' || e.key === 'a') {
+                      if (e.key === 'a') field.setSelectionRange(pos + 1, pos + 1);
+                      setNormal(false);
+                    } else if (Object.hasOwn(next, e.key))
+                      field.setSelectionRange(next[e.key], next[e.key]);
+                    return;
+                  }
+                }
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   sendReady();
@@ -498,6 +571,9 @@ export function Composer({
               }}
             />
           </InlineEditor>
+          {normal && (
+            <small role="status">{zh ? '导航模式 · i 返回输入' : 'Normal · i to insert'}</small>
+          )}
           {more && (
             <div
               id="composer-options"
@@ -524,68 +600,55 @@ export function Composer({
               </button>
 
               {conversation && (
-                <>
-                  <DelegationControl
-                    running={!!running}
-                    mode={conversation.teamMode || 'auto'}
-                    onModeChange={(teamMode) => changeOption({ teamMode })}
-                    management={
-                      detail?.teamSpace ? (
-                        <TeamAutomationControls
-                          id={detail.teamSpace.id}
-                          policy={detail.teamAutomation}
-                          recovery={detail.teamRecovery || []}
-                          events={detail.teamControlEvents || []}
-                          zh={zh}
-                          action={action}
-                        />
-                      ) : undefined
-                    }
-                    value={conversation.teamStrategy || 'auto'}
-                    disabled={optionsLocked}
-                    zh={zh}
-                    onChange={(teamStrategy) => changeOption({ teamStrategy })}
-                    depth={state.settings.maxAgentDepth}
-                    total={state.settings.maxChildren}
-                    parallel={state.settings.maxParallelRuns}
-                  />
-                  {running && (
-                    <small className="muted">
-                      {limitedRun
-                        ? zh
-                          ? '此任务运行时无法更改设置。'
-                          : 'Settings are fixed for this run.'
-                        : zh
-                          ? '协作设置仅影响后续委派。'
-                          : 'Team changes apply to future delegation.'}
-                    </small>
-                  )}
-                </>
+                <DelegationControl
+                  running={!!running}
+                  mode={conversation.teamMode || 'auto'}
+                  onModeChange={(teamMode) => changeOption({ teamMode })}
+                  management={
+                    detail?.teamSpace ? (
+                      <TeamAutomationControls
+                        id={detail.teamSpace.id}
+                        policy={detail.teamAutomation}
+                        recovery={detail.teamRecovery || []}
+                        events={detail.teamControlEvents || []}
+                        zh={zh}
+                        action={action}
+                      />
+                    ) : undefined
+                  }
+                  value={conversation.teamStrategy || 'auto'}
+                  disabled={optionsLocked}
+                  zh={zh}
+                  onChange={(teamStrategy) => changeOption({ teamStrategy })}
+                  depth={state.settings.maxAgentDepth}
+                  total={state.settings.maxChildren}
+                  parallel={state.settings.maxParallelRuns}
+                />
               )}
             </div>
           )}
           <div className="composer-controls">
-            <div className="row minzero">
-              <button
-                className="icon"
-                disabled={blocked}
-                title={t('attachments')}
-                onClick={() => upload.current?.click()}
-              >
-                <Plus size={20} />
-              </button>
-              <input
-                hidden
-                multiple
-                ref={upload}
-                type="file"
-                onChange={(e) => {
-                  if (e.target.files) void action(() => addFiles(e.target.files!));
-                  e.target.value = '';
-                }}
-              />
+            <button
+              className="icon"
+              disabled={blocked}
+              title={t('attachments')}
+              onClick={() => upload.current?.click()}
+            >
+              <Plus size={20} />
+            </button>
+            <input
+              hidden
+              multiple
+              ref={upload}
+              type="file"
+              onChange={(e) => {
+                if (e.target.files) void action(() => addFiles(e.target.files!));
+                e.target.value = '';
+              }}
+            />
 
-              {menu.trigger}
+            {menu.trigger}
+            <div className="composer-pickers">
               <ModelControl
                 key={conversation?.id || 'new'}
                 profiles={state.settings.profiles}
@@ -625,40 +688,44 @@ export function Composer({
                 />
               )}
               {conversation && (
-                <>
-                  <SecurityControl
-                    conversation={conversation}
-                    settings={state.settings as any}
-                    running={!!running}
-                    disabled={optionsLocked}
-                    zh={zh}
-                    onChange={changeOption}
-                  />
-                </>
+                <SecurityControl
+                  conversation={conversation}
+                  settings={state.settings as any}
+                  running={!!running}
+                  disabled={optionsLocked}
+                  zh={zh}
+                  onChange={changeOption}
+                />
               )}
-              <button
-                type="button"
-                className="icon"
-                aria-label={zh ? '更多输入选项' : 'More message options'}
-                title={zh ? '输入建议与协作' : 'Suggestions and delegation'}
-                aria-expanded={more}
-                aria-controls="composer-options"
-                onClick={() => setMore((v) => !v)}
-              >
-                <SlidersHorizontal size={16} />
-              </button>
             </div>
-            <div className="row composer-actions">
+            <button
+              type="button"
+              className="icon"
+              aria-label={zh ? '更多输入选项' : 'More message options'}
+              title={zh ? '输入建议与协作' : 'Suggestions and delegation'}
+              aria-expanded={more}
+              aria-controls="composer-options"
+              onClick={() => setMore((v) => !v)}
+            >
+              <SlidersHorizontal size={16} />
+            </button>
+            <div className="row composer-actions" data-team={detail?.teamSpace ? true : undefined}>
               {running && run && detail?.teamSpace && (
                 <button
+                  type="button"
+                  className="stop-member"
+                  aria-label={zh ? '仅停止当前成员' : 'Stop this member only'}
+                  title={zh ? '仅停止当前成员' : 'Stop this member only'}
                   onClick={() => void action(() => api('/runs/' + run.id + '/stop-member', {}))}
                 >
-                  {zh ? '仅停止当前成员' : 'Stop this member only'}
+                  <UserRoundMinus size={16} />
+                  <span>{zh ? '仅停成员' : 'Stop member'}</span>
                 </button>
               )}
               {running && run && (
                 <button
                   className="stop-button"
+                  aria-label={t('stop')}
                   title={t('stop')}
                   onClick={() => void action(() => api('/runs/' + run.id + '/stop', {}))}
                 >
@@ -693,27 +760,11 @@ export function Composer({
           </div>
         </div>
         <div className="composer-foot">
-          <span>
+          <span title={hint}>
             {conversation?.permission === 'auto' && conversation.continuousReview === true && (
               <strong>{zh ? '持续值守已开启 · ' : 'Continuous review on · '}</strong>
             )}
-            {running
-              ? t('draft')
-              : project
-                ? project.folders.length +
-                  (zh ? ' 个文件夹 · ' : ' folder(s) · ') +
-                  t(
-                    conversation?.permission === 'auto'
-                      ? zh
-                        ? '帮我审批'
-                        : 'Approve for me'
-                      : conversation?.permission === 'trusted'
-                        ? 'trusted'
-                        : conversation?.permission === 'read-only'
-                          ? 'readOnly'
-                          : 'askMode',
-                  )
-                : t('artifacts')}
+            {hint}
           </span>
           <button
             title={zh ? '最新消息' : 'Latest message'}

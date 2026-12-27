@@ -539,7 +539,6 @@ body {
 .attention-bar small {
   max-width: 10rem;
 }
-.composer-foot,
 .composer-options {
   flex-wrap: wrap;
 }
@@ -591,10 +590,6 @@ body {
   }
 }
 
-.composer-controls > .row.minzero {
-  flex-wrap: wrap;
-  gap: 0.6rem;
-}
 .composer-model {
   max-width: 13rem;
   overflow: hidden;

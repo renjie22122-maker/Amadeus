@@ -36,19 +36,22 @@ export function settingsRoutes(
   }));
   app.put('/api/settings/video-accounts', async (req) => videoAccounts.save(req.body));
   app.get('/api/settings', async () => config.public());
-  function saveChanges(body: unknown) {
+  async function saveChanges(body: unknown) {
     assert(
       !store.runMetadata().some((r) => !terminal(r.status)),
       'RUN_ACTIVE',
       'Stop running tasks before changing model settings.',
     );
-    return config.save(body);
+    // Model and UI preferences must not detach an in-flight, durable remote
+    // task. Reset transports only when their validated configuration changes.
+    const previous = JSON.stringify(config.get().mcp);
+    const saved = config.save(body);
+    if (previous !== JSON.stringify(config.get().mcp)) await runtime.mcp.close(true);
+    return saved;
   }
   app.put('/api/settings', async (req) => {
     checkVersion(req.headers['if-match']);
-    const saved = saveChanges(req.body);
-    await runtime.mcp.close(true);
-    return saved;
+    return saveChanges(req.body);
   });
   app.patch('/api/settings', async (req) => {
     checkVersion(req.headers['if-match'], true);
@@ -57,9 +60,7 @@ export function settingsRoutes(
       'SETTINGS_PATCH',
       'Expected changed settings fields.',
     );
-    const saved = saveChanges({ ...config.get(), ...req.body });
-    await runtime.mcp.close(true);
-    return saved;
+    return saveChanges({ ...config.get(), ...req.body });
   });
   const candidate = (raw: any) => {
     const old = config.get().profiles.find((p) => p.id === raw.id);

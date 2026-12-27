@@ -1,0 +1,69 @@
+.desktop-assistant,
+.desktop-assistant form,
+.desktop-assistant label {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.desktop-assistant {
+  font-size: 0.84rem;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+}
+.desktop-assistant .assistant-heading,
+.desktop-assistant .assistant-check,
+.desktop-assistant form > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.desktop-assistant .assistant-heading span {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.desktop-assistant .assistant-heading .on {
+  color: var(--accent);
+}
+.desktop-assistant button {
+  width: fit-content;
+  padding: 5px 8px;
+  min-height: 30px;
+}
+.desktop-assistant kbd {
+  font: inherit;
+  white-space: nowrap;
+}
+.desktop-assistant textarea,
+.desktop-assistant select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  font: inherit;
+}
+.desktop-assistant textarea {
+  resize: vertical;
+}
+.desktop-assistant input {
+  width: auto;
+}
+.desktop-assistant form {
+  padding: 8px 0;
+}
+.desktop-assistant form > div {
+  justify-content: end;
+}
+.desktop-assistant p[role='alert'] {
+  color: var(--danger);
+}
+.desktop-assistant .assistant-voice-toggle {
+  justify-self: start;
+}
+.assistant-restore {
+  flex-shrink: 0;
+  min-width: 0;
+  font-size: 0.8rem;
+}

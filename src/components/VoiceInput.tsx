@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Mic, Square } from 'lucide-react';
 import { api } from '../api';
 export function VoiceInput({
@@ -9,38 +9,65 @@ export function VoiceInput({
   onText,
   enabled,
   zh,
+  guidance = false,
 }: {
   conversationId?: string;
-  prepare: () => Promise<void>;
-  autoStart: boolean;
-  onStart: () => void;
+  prepare?: () => Promise<void>;
+  autoStart?: boolean;
+  onStart?: () => void;
   onText: (value: string) => void;
   enabled: boolean;
   zh: boolean;
+  guidance?: boolean;
 }) {
   const rec = useRef<MediaRecorder | null>(null),
     stream = useRef<MediaStream | null>(null),
+    uploadId = useRef<string | null>(null),
     active = useRef<AbortController | null>(null);
   const [phase, setPhase] = useState('idle'),
     [error, setError] = useState(''),
     [clip, setClip] = useState<Blob | null>(null);
-  useEffect(
-    () => () => {
-      active.current?.abort();
-      if (rec.current?.state === 'recording') rec.current.stop();
-      stream.current?.getTracks().forEach((t) => t.stop());
-    },
-    [conversationId],
-  );
+  const deliver = useRef(onText);
+  useLayoutEffect(() => {
+    deliver.current = onText;
+  }, [onText]);
+  function release() {
+    active.current?.abort();
+    active.current = null;
+    if (rec.current?.state === 'recording') rec.current.stop();
+    rec.current = null;
+    stream.current?.getTracks().forEach((t) => t.stop());
+    stream.current = null;
+  }
+  function discard() {
+    release();
+    setClip(null);
+    setError('');
+    setPhase('idle');
+  }
+  useLayoutEffect(() => {
+    discard();
+    const hide = () => {
+      if (document.hidden) discard();
+    };
+    window.addEventListener('pagehide', discard);
+    document.addEventListener('visibilitychange', hide);
+    return () => {
+      window.removeEventListener('pagehide', discard);
+      document.removeEventListener('visibilitychange', hide);
+      release();
+    };
+  }, [conversationId, enabled]);
   useEffect(() => {
-    if (!autoStart || !conversationId) return;
+    if (guidance || !autoStart || !conversationId) return;
     const timer = setTimeout(() => {
-      onStart();
+      onStart?.();
       void start();
     }, 0);
     return () => clearTimeout(timer);
-  }, [autoStart, conversationId]);
+  }, [autoStart, conversationId, guidance]);
   async function start() {
+    if (document.hidden) return;
     setError('');
     active.current?.abort();
     const controller = new AbortController();
@@ -60,7 +87,7 @@ export function VoiceInput({
             : 'Recording requires a supported browser on HTTPS or localhost.',
         );
       if (!conversationId) {
-        await prepare();
+        await prepare?.();
         return;
       }
       setPhase('acquiring');
@@ -77,29 +104,51 @@ export function VoiceInput({
       rec.current = recorder;
       const chunks: Blob[] = [];
       let size = 0;
+      const deadline = guidance
+        ? window.setTimeout(() => {
+            if (recorder.state === 'recording') recorder.stop();
+          }, 120000)
+        : undefined;
+      signal.addEventListener('abort', () => clearTimeout(deadline), { once: true });
+      recorder.onerror = () => {
+        if (!signal.aborted) {
+          discard();
+          setError(zh ? '录音中断，未上传。' : 'Recording interrupted. Nothing uploaded.');
+        }
+      };
       recorder.ondataavailable = (e) => {
+        if (signal.aborted) return;
         size += e.data.size;
         chunks.push(e.data);
         if (size > 24 * 1024 * 1024 && recorder.state === 'recording') recorder.stop();
       };
       recorder.onstop = () => {
+        clearTimeout(deadline);
+        if (signal.aborted) return;
         acquired.getTracks().forEach((t) => t.stop());
-        if (!signal.aborted) {
-          setClip(new Blob(chunks, { type: recorder.mimeType }));
-          setPhase('ready');
+        rec.current = null;
+        stream.current = null;
+        if (!size) {
+          setError(zh ? '录音为空，请重试。' : 'Empty recording. Please try again.');
+          setPhase('idle');
+          return;
         }
+        setClip(new Blob(chunks, { type: recorder.mimeType }));
+        uploadId.current = null;
+        setPhase('ready');
       };
       recorder.start(1000);
       setPhase('recording');
     } catch (e: any) {
       if (signal.aborted) return;
-      stream.current?.getTracks().forEach((t) => t.stop());
+      release();
       setError(e.message);
       setPhase('idle');
     }
   }
   async function transcribe() {
-    if (!clip || !conversationId) return;
+    if (!clip || !conversationId || document.hidden) return;
+    release();
     const controller = new AbortController();
     active.current = controller;
     const { signal } = controller;
@@ -107,7 +156,7 @@ export function VoiceInput({
     setPhase('uploading');
     setError('');
     try {
-      const key = conversationId;
+      const key = encodeURIComponent(conversationId);
       const form = new FormData();
       form.append(
         'file',
@@ -120,7 +169,8 @@ export function VoiceInput({
         form,
         undefined,
         {
-          'X-Operation-Id': crypto.randomUUID(),
+          // An explicit retry after a lost acknowledgement must refer to the same clip.
+          'X-Operation-Id': (uploadId.current ??= crypto.randomUUID()),
         },
         signal,
       );
@@ -128,19 +178,24 @@ export function VoiceInput({
       uploaded = true;
       setClip(null);
       setPhase('transcribing');
+      const deadline = Date.now() + 180000;
       for (;;) {
         if (signal.aborted) return;
-        const list = await api(
-          '/conversations/' + key + '/media',
+        if (Date.now() >= deadline)
+          throw Error(
+            zh ? '转写仍未完成，请查看媒体任务。' : 'Transcription pending. Check media jobs.',
+          );
+        const j = await api(
+          '/conversations/' + key + '/media/' + encodeURIComponent(job.id),
           undefined,
           undefined,
           {},
           signal,
         );
         if (signal.aborted) return;
-        const j = list.find((v: any) => v.id === job.id);
         if (j?.status === 'completed') {
-          onText(j.text || '');
+          if (!j.text?.trim()) throw Error(zh ? '未识别到语音。' : 'No speech detected.');
+          deliver.current(j.text);
           break;
         }
         if (['failed', 'unknown', 'cancelled'].includes(j?.status))
@@ -157,32 +212,48 @@ export function VoiceInput({
   return (
     <div className="voice-control">
       <button
-        className="icon"
+        className={guidance ? 'assistant-voice-action' : 'icon'}
         type="button"
         title={zh ? '语音输入' : 'Voice input'}
-        aria-label={zh ? '语音输入' : 'Voice input'}
+        aria-label={guidance ? undefined : zh ? '语音输入' : 'Voice input'}
         disabled={['acquiring', 'uploading', 'transcribing', 'ready'].includes(phase)}
         onClick={() => (phase === 'recording' ? rec.current?.stop() : void start())}
       >
         {phase === 'recording' ? <Square size={17} /> : <Mic size={18} />}
+        {guidance &&
+          (phase === 'recording'
+            ? zh
+              ? '停止录音'
+              : 'Stop recording'
+            : zh
+              ? '录制一段'
+              : 'Record a clip')}
       </button>
       {phase === 'acquiring' && (
         <small role="status">{zh ? '等待麦克风授权…' : 'Waiting for microphone permission…'}</small>
       )}
+      {guidance && (phase === 'acquiring' || phase === 'recording') && (
+        <button type="button" onClick={discard}>
+          {zh ? '取消录音' : 'Cancel recording'}
+        </button>
+      )}
       {phase === 'recording' && (
-        <small role="status">{zh ? '录音中 · 点击停止' : 'Recording · click to stop'}</small>
+        <small role="status">
+          {guidance
+            ? zh
+              ? '录音中 · 最长 2 分钟'
+              : 'Recording · 2 min max'
+            : zh
+              ? '录音中 · 点击停止'
+              : 'Recording · click to stop'}
+        </small>
       )}
       {phase === 'ready' && (
         <>
-          <button onClick={() => void transcribe()}>
+          <button type="button" onClick={() => void transcribe()}>
             {zh ? '上传并转文字' : 'Upload & transcribe'}
           </button>
-          <button
-            onClick={() => {
-              setClip(null);
-              setPhase('idle');
-            }}
-          >
+          <button type="button" onClick={discard}>
             {zh ? '丢弃' : 'Discard'}
           </button>
         </>

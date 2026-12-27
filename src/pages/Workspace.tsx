@@ -1,3 +1,4 @@
+import { SecurityCenter } from '../components/SecurityCenter';
 import { useMemo } from 'react';
 import type { UiState } from '../types';
 import { workspaceNavigation } from '../workspace-navigation';
@@ -136,23 +137,11 @@ export function WorkspacePage({
         </section>
       )}
       {page === 'security' && (
-        <section className="panel">
-          <h2>{text('External security services', '外部安全服务')}</h2>
-          <p>
-            {text(
-              'Daybreak is not connected. This app does not include its service, credentials or scan results. An integration requires a supported provider interface and authorization.',
-              'Daybreak 尚未接入。本应用不包含该服务、凭证或扫描结果；集成需要服务方支持的接口和授权。',
-            )}
-          </p>
-          <p>
-            {text(
-              'You can configure a compatible MCP security service, or prepare a local code review. A model review is not a security scan.',
-              '可以配置兼容的 MCP 安全服务，或准备本地代码审查。模型审查不等同于安全扫描。',
-            )}
-          </p>
-          {link('plugins', 'Configure integrations', '配置集成')}
-          {link('codeReview', 'Prepare code review', '准备代码审查')}
-        </section>
+        <SecurityCenter
+          navigate={navigate}
+          zh={zh}
+          titles={new Map(state.conversations.map((c) => [c.id, c.title]))}
+        />
       )}
     </section>
   );

@@ -1,6 +1,13 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { CornerDownLeft, Search, Slash, X } from 'lucide-react';
-import { choicesFor, isMode, parseCommand, type CommandId, type Choice } from '../commands';
+import {
+  argumentCommands,
+  choicesFor,
+  isMode,
+  parseCommand,
+  type CommandId,
+  type Choice,
+} from '../commands';
 import { interactionTarget, type CommandMode } from '../../shared/command-modes';
 import type { UiState } from '../types';
 
@@ -11,9 +18,10 @@ type Options = {
   input: RefObject<HTMLTextAreaElement | null>;
   skills: UiState['skills'];
   adapters: readonly { builtin?: string; enabled: boolean }[];
+  nativeDesktop?: boolean;
   disabled: boolean;
   composing: boolean;
-  onCommand?: (id: CommandId) => void;
+  onCommand?: (id: CommandId, argument?: string) => void;
   onMode?: (mode: CommandMode) => void;
   running?: boolean;
 };
@@ -24,6 +32,7 @@ export function useCommandMenu({
   input,
   skills,
   adapters,
+  nativeDesktop,
   disabled,
   composing,
   onCommand,
@@ -119,7 +128,7 @@ export function useCommandMenu({
       return;
     }
     if (!keep) setDraft('');
-    onCommand?.(id);
+    onCommand?.(id, !manual && command?.id === id ? command.task : undefined);
   };
   const key = (e: KeyboardEvent) => {
     if (!open || composing || e.nativeEvent.isComposing || e.keyCode === 229) return false;
@@ -145,10 +154,13 @@ export function useCommandMenu({
   };
   const mode = command && isMode(command.id) && command.task ? command.id : undefined;
   const adapter = interactionTarget(command && isMode(command.id) ? command.id : undefined);
-  const missing = adapter && !adapters.some((s) => s.builtin === adapter && s.enabled);
+  const missing =
+    adapter &&
+    !(adapter === 'computer' && nativeDesktop) &&
+    !adapters.some((s) => s.builtin === adapter && s.enabled);
   function submit() {
     if (!command) return false;
-    if (!command.task) {
+    if (!command.task || argumentCommands.has(command.id)) {
       choose(command);
       return true;
     }
@@ -169,7 +181,7 @@ export function useCommandMenu({
     submit,
     missing,
     mode,
-    local: !!command && !command.task,
+    local: !!command && (!command.task || argumentCommands.has(command.id)),
     key,
     aria: manual ? undefined : aria,
     trigger: (
@@ -256,18 +268,22 @@ export function useCommandMenu({
         {!open && command && isMode(command.id) && (
           <div className="command-hint">
             {missing ? (
-              <button type="button" className="command-setup" onClick={() => onCommand?.('mcp')}>
+              <button
+                type="button"
+                className="command-setup"
+                onClick={() => onCommand?.(adapter === 'computer' ? 'computer' : 'mcp')}
+              >
                 {adapter === 'computer'
                   ? zh
-                    ? '电脑操作未启用，打开 MCP 设置'
-                    : 'Enable Computer in MCP settings'
+                    ? '打开操作视图，启用电脑助手'
+                    : 'Enable the desktop assistant in Operations'
                   : zh
                     ? '浏览器未启用，打开 MCP 设置'
                     : 'Enable Browser in MCP settings'}
               </button>
             ) : (
               <span>
-                {running
+                {running && mode
                   ? zh
                     ? '当前轮结束后可启动新模式'
                     : 'Wait for this turn to finish'

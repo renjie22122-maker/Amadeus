@@ -1,0 +1,87 @@
+.modal.slash-action {
+  width: min(100%, 660px);
+  min-width: 0;
+  max-height: 85dvh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 0.92rem;
+}
+.slash-action > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.slash-action pre,
+.slash-action p,
+.slash-action label,
+.slash-action button {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  margin: 0;
+}
+.slash-action pre {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: auto;
+  min-height: 4em;
+  font-size: 0.83rem;
+  user-select: text;
+}
+.slash-action select,
+.slash-action input:not([type='checkbox']),
+.slash-action textarea {
+  width: 100%;
+  min-width: 0;
+  font-size: inherit;
+  padding: 9px;
+  box-sizing: border-box;
+}
+.slash-action form,
+.slash-action .slash-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.slash-action .slash-list {
+  overflow-y: auto;
+  max-height: 49dvh;
+  flex-shrink: 0;
+}
+.slash-action .slash-list button {
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.slash-action .slash-list small {
+  display: block;
+  color: var(--muted);
+  width: 100%;
+}
+.slash-action .slash-list div {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+.slash-action [role='alert'] {
+  color: var(--danger);
+}
+.live-toolbar .activity-pet {
+  font-size: 0.9rem;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.live-toolbar .status-detail {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 30vw;
+}

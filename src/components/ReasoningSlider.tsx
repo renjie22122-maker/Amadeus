@@ -56,12 +56,10 @@ export function ReasoningSlider({
   };
   return (
     <ControlPopover
-      label={
-        (zh ? '思考' : 'Thinking') +
-        ' · ' +
-        name(value) +
-        (showEffective ? ' · ' + name(effective) : '')
-      }
+      command="reasoning"
+      prefix={zh ? '思考' : 'Thinking'}
+      compactLabel={showEffective ? name(value) : undefined}
+      label={name(value) + (showEffective ? ' · ' + name(effective) : '')}
       icon={<Brain size={16} />}
       disabled={disabled}
     >

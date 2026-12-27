@@ -8,18 +8,28 @@ import {
   shell,
   ipcMain,
   desktopCapturer,
+  globalShortcut,
   screen,
 } from 'electron';
 import { spawn } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { DesktopBackend, AttachedDesktopBackend, verifyPackagedStartup } from './backend.mjs';
+import {
+  DesktopBackend,
+  AttachedDesktopBackend,
+  installDesktopAssistant,
+  installPersonalDot,
+  installWindowPreview,
+  verifyPackagedStartup,
+} from './backend.mjs';
 import { desktopMenus } from './menus.mjs';
 
 app.setName('Amadeus');
 if (process.env.AMADEUS_DESKTOP_USER_DATA)
   app.setPath('userData', resolve(process.env.AMADEUS_DESKTOP_USER_DATA));
-const primary = app.requestSingleInstanceLock();
+let openDot = process.env.AMADEUS_DOT === 'open' || process.argv.includes('--show-dot');
+const primary = app.requestSingleInstanceLock({ showDot: openDot });
+let dotController;
 let writingHelper;
 let window,
   dot,
@@ -35,7 +45,11 @@ function show() {
 }
 if (!primary) app.quit();
 else {
-  app.on('second-instance', show);
+  app.on('second-instance', (_event, argv, _cwd, data) => {
+    if (data?.showDot === true || argv.includes('--show-dot')) {
+      if (!dotController?.show()) openDot = true;
+    } else show();
+  });
   app.on('activate', show);
   app.on('window-all-closed', () => {});
   app.on('before-quit', (event) => {
@@ -98,17 +112,68 @@ else {
       });
       const icon = nativeImage.createFromPath(join(import.meta.dirname, 'icon.png'));
       const dotPreference = join(app.getPath('userData'), 'personal-dot.json');
-      let collapsed = false;
-      function dock(area) {
-        const width = Math.min(area.width, collapsed ? 32 : 390);
-        const height = Math.min(area.height, collapsed ? 68 : 760);
-        dot.setBounds({
-          width,
-          height,
-          x: area.x + area.width - width,
-          y: area.y + Math.floor((area.height - height) / 2),
-        });
+      const dotPosition = join(app.getPath('userData'), 'personal-dot-position.json');
+      function readDotPreference(file) {
+        try {
+          return JSON.parse(readFileSync(file, 'utf8'));
+        } catch {
+          return undefined;
+        }
       }
+      function writeDotPreference(file, value) {
+        try {
+          writeFileSync(file, JSON.stringify(value));
+        } catch {
+          // A locked preferences directory must not interrupt the current draft.
+        }
+      }
+      let capture;
+      dotController = installPersonalDot({
+        owner: window,
+        backend,
+        ipcMain,
+        screen,
+        initialPosition: readDotPreference(dotPosition),
+        remember: (value) => writeDotPreference(dotPosition, value),
+        enabled: (value) => writeDotPreference(dotPreference, value),
+        cancelCapture: () => capture?.abort(),
+        onLoadError: () => dialog.showErrorBox('Amadeus Dot', '无法打开个人助手。请稍后重新唤起。'),
+        openAgent: (command) => {
+          assistant.close();
+          show();
+          window.webContents.send('amadeus:command', command);
+        },
+        create: () => {
+          dot = new BrowserWindow({
+            width: 430,
+            height: 760,
+            frame: false,
+            resizable: false,
+            show: false,
+            title: 'Amadeus Dot',
+            alwaysOnTop: true,
+            skipTaskbar: true,
+            autoHideMenuBar: true,
+            webPreferences: {
+              preload: join(import.meta.dirname, 'preload.cjs'),
+              contextIsolation: true,
+              sandbox: true,
+              nodeIntegration: false,
+              webviewTag: false,
+            },
+          });
+          dot.setMenu(null);
+          dot.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+          dot.webContents.on('will-navigate', (event) => event.preventDefault());
+          dot.webContents.on('will-redirect', (event) => event.preventDefault());
+          dot.webContents.on('will-attach-webview', (event) => event.preventDefault());
+          dot.once('closed', () => writingHelper?.kill());
+          dot.on('close', () => {
+            if (!quitPending) writeDotPreference(dotPreference, false);
+          });
+          return dot;
+        },
+      });
       ipcMain.handle('amadeus:reveal-attachment', async (event, id) => {
         if (
           !window ||
@@ -145,15 +210,7 @@ else {
         shell.showItemInFolder(result.path);
       });
       ipcMain.handle('amadeus:writing-apps', async (event) => {
-        if (
-          process.platform !== 'win32' ||
-          !dot ||
-          dot.isDestroyed() ||
-          event.sender !== dot.webContents ||
-          event.senderFrame !== dot.webContents.mainFrame ||
-          !backend.url ||
-          new URL(event.senderFrame.url).origin !== backend.url
-        )
+        if (process.platform !== 'win32' || !dotController.trusted(event) || !dot.isVisible())
           throw Error('Dot window required');
         if (writingHelper) {
           await dialog.showMessageBox(dot, {
@@ -176,156 +233,133 @@ else {
             );
         });
       });
-      ipcMain.handle('amadeus:dot-collapse', (event, compact) => {
-        if (
-          !dot ||
-          dot.isDestroyed() ||
-          event.sender !== dot.webContents ||
-          event.senderFrame !== dot.webContents.mainFrame ||
-          typeof compact !== 'boolean' ||
-          !backend.url ||
-          new URL(event.senderFrame.url).origin !== backend.url
-        )
-          return false;
-        collapsed = compact;
-        dock(screen.getDisplayMatching(dot.getBounds()).workArea);
-        return true;
-      });
-      const toggleDot = () => {
-        if (!backend.url) return;
-        if (dot && !dot.isDestroyed()) {
-          dot.destroy();
-          writeFileSync(dotPreference, 'false');
-          return;
-        }
-        dot = new BrowserWindow({
-          width: 360,
-          height: 440,
-          frame: false,
-          resizable: false,
-          show: false,
-          title: 'Amadeus Dot',
-          alwaysOnTop: true,
-          skipTaskbar: true,
-          autoHideMenuBar: true,
-          webPreferences: {
-            preload: join(import.meta.dirname, 'preload.cjs'),
-            contextIsolation: true,
-            sandbox: true,
-            nodeIntegration: false,
-            webviewTag: false,
-          },
-        });
-        collapsed = true;
-        dock(screen.getDisplayMatching(window.getBounds()).workArea);
-        dot.once('ready-to-show', () => dot?.showInactive());
-        dot.setMenu(null);
-        dot.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-        dot.webContents.on('will-navigate', (event) => event.preventDefault());
-        dot.webContents.on('will-redirect', (event) => event.preventDefault());
-        dot.webContents.on('will-attach-webview', (event) => event.preventDefault());
-        dot.once('closed', () => writingHelper?.kill());
-        dot.on('close', () => {
-          if (!quitPending) writeFileSync(dotPreference, 'false');
-        });
-        void dot.loadURL(backend.url + '/?surface=dot');
-        writeFileSync(dotPreference, 'true');
-      };
       ipcMain.handle('amadeus:capture-context', async (event) => {
-        if (
-          !dot ||
-          dot.isDestroyed() ||
-          event.sender !== dot.webContents ||
-          event.senderFrame !== dot.webContents.mainFrame ||
-          !backend.url ||
-          new URL(event.senderFrame.url).origin !== backend.url
-        )
-          return null;
-        const consent = await dialog.showMessageBox(dot, {
-          message: '选择要截取的窗口或屏幕。截图先在圆点中预览，发送后才交给模型。',
-          buttons: ['取消', '选择窗口或屏幕'],
-          defaultId: 0,
-          cancelId: 0,
-        });
-        if (consent.response !== 1) return null;
-        const sources = await desktopCapturer.getSources({
-          types: ['window', 'screen'],
-          thumbnailSize: { width: 1600, height: 1000 },
-        });
-        const choices = sources.filter((source) => !source.thumbnail.isEmpty());
-        if (!choices.length) return null;
-        const choice = await dialog.showMessageBox(dot, {
-          message: '截取哪个窗口或屏幕？',
-          buttons: ['取消', ...choices.map((source) => source.name)],
-          defaultId: 0,
-          cancelId: 0,
-        });
-        return choices[choice.response - 1]?.thumbnail.toDataURL() || null;
+        if (capture || !dotController.trusted(event) || !dot.isVisible()) return null;
+        capture = new AbortController();
+        const { signal } = capture;
+        const active = () => !signal.aborted && dotController.trusted(event) && dot.isVisible();
+        try {
+          const consent = await dialog.showMessageBox(dot, {
+            message: '选择要截取的窗口或屏幕。截图先在圆点中预览，发送后才交给模型。',
+            buttons: ['取消', '选择窗口或屏幕'],
+            defaultId: 0,
+            cancelId: 0,
+            signal,
+          });
+          if (!active() || consent.response !== 1) return null;
+          const sources = await desktopCapturer.getSources({
+            types: ['window', 'screen'],
+            thumbnailSize: { width: 1600, height: 1000 },
+          });
+          if (!active()) return null;
+          const choices = sources.filter((source) => !source.thumbnail.isEmpty());
+          if (!choices.length) return null;
+          const choice = await dialog.showMessageBox(dot, {
+            message: '截取哪个窗口或屏幕？',
+            buttons: ['取消', ...choices.map((source) => source.name)],
+            defaultId: 0,
+            cancelId: 0,
+            signal,
+          });
+          if (!active()) return null;
+          return choices[choice.response - 1]?.thumbnail.toDataURL() || null;
+        } catch {
+          if (!active()) return null;
+          throw Error('无法截取窗口或屏幕。');
+        } finally {
+          capture = undefined;
+        }
       });
-      ipcMain.on('amadeus:open-agent', (event) => {
-        if (
-          !dot ||
-          dot.isDestroyed() ||
-          event.sender !== dot.webContents ||
-          event.senderFrame !== dot.webContents.mainFrame ||
-          !backend.url ||
-          new URL(event.senderFrame.url).origin !== backend.url
-        )
-          return;
-        show();
-        window.webContents.send('amadeus:command', 'personal');
+      const assistant = installDesktopAssistant({
+        owner: window,
+        backend,
+        ipcMain,
+        screen,
+        globalShortcut:
+          process.env.AMADEUS_DISABLE_GLOBAL_SHORTCUTS === '1' ? undefined : globalShortcut,
+        toggleDot: dotController.toggle,
+        onTakeoverError: () =>
+          dialog.showErrorBox(
+            'Amadeus · 紧急停止',
+            '未收到后台停止确认。请立即在操作视图核对电脑任务，必要时手动停止。\nDesktop stop not confirmed. Check Operations and stop any remaining desktop tasks.',
+          ),
+        stopPreview:
+          process.platform === 'win32'
+            ? installWindowPreview({
+                owner: window,
+                backend,
+                ipcMain,
+                dialog,
+                desktopCapturer,
+                nativeImage,
+                async desktopAction(request, signal) {
+                  process.env.AGENTDEMO_DATA_DIR ||= directory;
+                  const native = await import('../build/server/services/desktop-native.js');
+                  return native.desktopAction(request, signal);
+                },
+              })
+            : undefined,
       });
+      function hide() {
+        assistant.close();
+        window.hide();
+      }
       tray = new Tray(icon);
       tray.setToolTip('Amadeus · 关闭窗口后继续运行');
       tray.setContextMenu(
         Menu.buildFromTemplate([
           { label: '打开 Amadeus', click: show },
+          ...assistant.items,
+          { label: '隐藏 Amadeus Dot（保留草稿）', click: dotController.hide },
           { label: '打开数据目录', click: () => void shell.openPath(directory) },
           { type: 'separator' },
           { label: '退出 Amadeus（停止本地任务）', click: () => app.quit() },
         ]),
       );
       tray.on('double-click', show);
-      Menu.setApplicationMenu(
-        Menu.buildFromTemplate(
-          desktopMenus({
-            command: (id) => {
-              if (backend.url && window.webContents.getURL().startsWith(backend.url + '/')) {
-                show();
-                window.webContents.send('amadeus:command', id);
-              }
-            },
-            hide: () => window.hide(),
-            openData: () => void shell.openPath(directory),
-            showUninstaller: app.isPackaged
-              ? () => {
-                  const file = join(process.resourcesPath, '..', 'Uninstall Amadeus.exe');
-                  if (existsSync(file)) shell.showItemInFolder(file);
-                  else
-                    void dialog.showMessageBox(window, {
-                      type: 'info',
-                      title: 'Amadeus',
-                      message: '未找到卸载程序 / Uninstaller not found',
-                      detail:
-                        '请在 Windows 设置的“已安装的应用”中查找 Amadeus。若安装未完成，请在原专用安装目录重新安装，再卸载。请保留个人数据目录。\nCheck Installed apps in Windows Settings. If setup was incomplete, reinstall in the original dedicated app folder before uninstalling.',
-                    });
-                }
-              : undefined,
-            quit: () => app.quit(),
-            toggleDot,
-            about: () =>
-              void dialog.showMessageBox(window, {
-                title: 'About Amadeus',
-                message: 'Amadeus',
-                detail: `Version ${app.getVersion()}\nLocal workspace and background agent. Closing the window keeps tasks running; quitting stops the local service.`,
-              }),
+      const menus = desktopMenus({
+        command: (id) => {
+          if (backend.url && window.webContents.getURL().startsWith(backend.url + '/')) {
+            assistant.close();
+            show();
+            window.webContents.send('amadeus:command', id);
+          }
+        },
+        hide,
+        openData: () => void shell.openPath(directory),
+        showUninstaller: app.isPackaged
+          ? () => {
+              const file = join(process.resourcesPath, '..', 'Uninstall Amadeus.exe');
+              if (existsSync(file)) shell.showItemInFolder(file);
+              else
+                void dialog.showMessageBox(window, {
+                  type: 'info',
+                  title: 'Amadeus',
+                  message: '未找到卸载程序 / Uninstaller not found',
+                  detail:
+                    '请在 Windows 设置的“已安装的应用”中查找 Amadeus。若安装未完成，请在原专用安装目录重新安装，再卸载。请保留个人数据目录。\nCheck Installed apps in Windows Settings. If setup was incomplete, reinstall in the original dedicated app folder before uninstalling.',
+                });
+            }
+          : undefined,
+        quit: () => app.quit(),
+        toggleDot: dotController.toggle,
+        about: () =>
+          void dialog.showMessageBox(window, {
+            title: 'About Amadeus',
+            message: 'Amadeus',
+            detail: `Version ${app.getVersion()}\nLocal workspace and background agent. Closing the window keeps tasks running; quitting stops the local service.`,
           }),
-        ),
-      );
+      });
+      menus
+        .find((item) => item.label === 'View')
+        .submenu.unshift(...assistant.items, {
+          type: 'separator',
+        });
+      Menu.setApplicationMenu(Menu.buildFromTemplate(menus));
       window.on('close', (event) => {
         if (!quitting) {
           event.preventDefault();
-          window.hide();
+          hide();
         }
       });
       ipcMain.on('amadeus:menu', (event, label) => {
@@ -373,24 +407,6 @@ else {
       window.webContents.on('will-redirect', (event, url) => {
         if (!backend.url || new URL(url).origin !== backend.url) event.preventDefault();
       });
-      // Keep display-capture denied. A single-window preview never grants a renderer
-      // the ability to select a desktop source or call arbitrary native actions.
-      if (process.platform === 'win32') {
-        const { installWindowPreview } = await import('./backend.mjs');
-        installWindowPreview({
-          owner: window,
-          backend,
-          ipcMain,
-          dialog,
-          desktopCapturer,
-          nativeImage,
-          async desktopAction(request, signal) {
-            process.env.AGENTDEMO_DATA_DIR ||= directory;
-            const native = await import('../build/server/services/desktop-native.js');
-            return native.desktopAction(request, signal);
-          },
-        });
-      }
       const session = window.webContents.session;
       // Copy, notifications and user-initiated fullscreen belong to the app shell.
       // Previews and attachments share the session but must not inherit its grants.
@@ -484,12 +500,10 @@ else {
         "window.setBootStage(3, 'Loading conversations and tools…', '正在加载会话与工具…')",
       );
       await window.loadURL(url);
-      if (
-        process.env.AMADEUS_SHOW_DOT === '1' ||
-        (existsSync(dotPreference) && readFileSync(dotPreference, 'utf8') === 'true')
-      )
-        toggleDot();
       show();
+      if (openDot) dotController.show();
+      else if (process.env.AMADEUS_SHOW_DOT === '1' || readDotPreference(dotPreference) === true)
+        dotController.show(true);
     } catch (error) {
       const title = 'Amadeus 启动失败';
       if (error.hasDesktopLog && backend instanceof DesktopBackend) {

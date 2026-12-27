@@ -1,5 +1,5 @@
 import { captureWindow } from './desktop-capture.js';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -82,6 +82,51 @@ async function compile() {
   await rename(temp, target);
   return target;
 }
+// A short-lived, non-input helper. Only the originating session holds the pipe
+// that clears it. Closing the MCP connection also closes stdin in the helper.
+function showGuide(executable: string, action: Record<string, unknown>, signal?: AbortSignal) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(executable, ['--guide'], {
+      windowsHide: true,
+      signal,
+      timeout: 12_000,
+    });
+    const closed = new Promise<void>((done) => child.once('close', () => done()));
+    const dismiss = async () => {
+      const active = child.exitCode === null && !child.killed;
+      child.stdin.end();
+      await closed;
+      return active;
+    };
+    let reply = '',
+      reason = '';
+    child.once('error', reject);
+    child.stdin.on('error', () => {
+      /* a rejected guide may close its pipe first */
+    });
+    child.stderr.on('data', (data) => {
+      reason = (reason + data).slice(0, 1000);
+    });
+    child.stdout.on('data', (data) => {
+      reply = (reply + data).slice(0, 1024);
+      if (!reply.includes('\n')) return;
+      try {
+        const status = JSON.parse(reply);
+        if (status.overlayShown === true && status.geometryMatched === true && !signal?.aborted) {
+          resolve({ geometryMatched: true, overlayShown: true, dismiss });
+          return;
+        }
+      } catch {
+        // Dismiss below. Never assume success from malformed output.
+      }
+      void dismiss();
+      reject(Error('DESKTOP_POINT: invalid guide response.'));
+    });
+    child.once('close', () => reject(Error(reason.trim() || 'DESKTOP_POINT: guide unavailable.')));
+    // Keep the annotation out of the command line and never expose the pipe to the model.
+    child.stdin.write(Buffer.from(JSON.stringify(action)).toString('base64') + '\n');
+  });
+}
 export async function desktopAction(action: Record<string, unknown>, signal?: AbortSignal) {
   signal?.throwIfAborted();
   if (action.action === 'screenshot' && action.windowId && action.captureBackend !== 'print-window')
@@ -96,6 +141,8 @@ export async function desktopAction(action: Record<string, unknown>, signal?: Ab
   });
   const executable = await building;
   signal?.throwIfAborted();
+  if (action.action === 'point' && action.overlay === true)
+    return showGuide(executable, action, signal);
   try {
     const { stdout } = await exec(
       executable,
@@ -105,9 +152,14 @@ export async function desktopAction(action: Record<string, unknown>, signal?: Ab
         timeout: 20000,
         maxBuffer: 32 * 1024 * 1024,
         // Allow an in-flight input to release mouse buttons and modifier keys.
-        signal: ['screenshot', 'point', 'inspect', 'cursor', 'windows'].includes(
-          String(action.action),
-        )
+        signal: [
+          'screenshot',
+          'point',
+          'inspect',
+          'cursor',
+          'windows',
+          'await_foreground',
+        ].includes(String(action.action))
           ? signal
           : undefined,
       },

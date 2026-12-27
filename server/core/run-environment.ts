@@ -142,7 +142,19 @@ export class RunEnvironment {
       JSON.stringify({
         runId: run.id,
         activeCommand: run.commandMode,
-        currentTurnInstructions: commandGuidance(run.commandMode),
+        currentTurnInstructions: commandGuidance(
+          run.commandMode,
+          process.platform === 'win32' && this.config.get().desktopAssistant?.enabled,
+        ),
+        desktopPreferences:
+          (run.commandMode === 'guide' || run.commandMode === 'computer') &&
+          process.platform === 'win32' &&
+          this.config.get().desktopAssistant?.enabled
+            ? {
+                vision: !!profile.vision,
+                preferencesOnly: this.config.get().desktopAssistant?.instructions,
+              }
+            : undefined,
         agentId: run.conversationId,
         displayName: this.config.get().agentName || 'Amadeus',
         personalAgent: personal,

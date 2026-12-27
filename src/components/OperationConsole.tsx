@@ -4,8 +4,10 @@ import type { AgentEvent } from '../../shared/types';
 import type { RunView } from '../types';
 import { MediaImage } from './MediaViewer';
 import { WindowPreview } from './WindowPreview';
+import { DesktopAssistant, type DesktopControls } from './DesktopAssistant';
 
 export type WorkbenchTools = {
+  desktop?: DesktopControls;
   onCompose: (mode: 'computer' | 'guide' | 'browser') => void;
   onSwarm: () => void;
   onSettings: () => void;
@@ -53,15 +55,20 @@ export function OperationConsole({
   const visual = observation?.visual;
   const region = visual?.region;
   const operations = events
-    .filter((e) => e.type === 'tool.started' && e.data.name === 'mcp_call')
+    .filter(
+      (e) =>
+        e.type === 'tool.started' &&
+        (e.data.name === 'mcp_call' || e.data.name === 'computer_action'),
+    )
     .slice(-50)
     .reverse();
   const actions = operations.map((e) => ({
     event: e,
-    name: String(e.data.arguments?.arguments?.action || e.data.arguments?.tool || 'MCP').slice(
-      0,
-      80,
-    ),
+    name: String(
+      e.data.name === 'computer_action'
+        ? e.data.arguments?.action || 'Windows'
+        : e.data.arguments?.arguments?.action || e.data.arguments?.tool || 'MCP',
+    ).slice(0, 80),
   }));
   const computed = (v: number, size: number) => (100 * v) / size + '%';
   const canStop =
@@ -129,18 +136,32 @@ export function OperationConsole({
               {tr('我来接管，停止本轮', 'Take over and stop this turn')}
             </button>
           )}
+          {tools.desktop && (
+            <DesktopAssistant
+              controls={tools.desktop}
+              zh={zh}
+              active={tools.active}
+              close={close}
+            />
+          )}
           <div className="operation-modes">
             {modes.map(({ id, icon: Icon, title, info }) => {
-              const available = tools.adapters.some(
-                (s) => s.enabled && s.builtin === (id === 'browser' ? 'browser' : 'computer'),
-              );
+              const available =
+                (id !== 'browser' && tools.desktop?.preferences?.enabled) ||
+                tools.adapters.some(
+                  (s) => s.enabled && s.builtin === (id === 'browser' ? 'browser' : 'computer'),
+                );
               return (
                 <button
                   key={id}
                   type="button"
                   onClick={() => {
                     if (!available) {
-                      tools.onSettings();
+                      if (id !== 'browser' && tools.desktop) {
+                        tools.notify(
+                          tr('请在上方配置中启用电脑助手。', 'Enable the desktop assistant above.'),
+                        );
+                      } else tools.onSettings();
                       return;
                     }
                     if (matchMedia('(max-width: 900px)').matches) close();
@@ -149,15 +170,21 @@ export function OperationConsole({
                 >
                   <Icon size={18} />
                   <strong>{title}</strong>
-                  <small>{available ? info : tr('前往设置启用', 'Enable in settings')}</small>
+                  <small>
+                    {available
+                      ? info
+                      : id !== 'browser' && tools.desktop
+                        ? tr('上方配置启用', 'Set up above')
+                        : tr('前往设置启用', 'Enable in settings')}
+                  </small>
                 </button>
               );
             })}
           </div>
           <p>
             {tr(
-              '选择模式只会填写指令。发送后，助手按当前权限申请操作。关闭视图不会停止任务。',
-              'Choosing a mode drafts a command. After sending, actions follow existing approvals. Closing this panel leaves the task running.',
+              '选择模式只会填写指令。批准输入或屏幕标记后，请在 3 秒内切回目标窗口。关闭视图不会停止任务。',
+              'Choosing a mode drafts a command. After approving input or a visible guide, switch back to the target within 3 seconds. Closing this view leaves the task running.',
             )}
           </p>
         </>

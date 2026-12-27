@@ -68,6 +68,8 @@ export function PersonalPage({
     }
   };
   if (!data) return <p role="status">{t('Loading personal agent…', '正在加载常驻助手…')}</p>;
+  const desktop = (window as Window & { amadeusDesktop?: { showDot?: () => Promise<boolean> } })
+    .amadeusDesktop;
   return (
     <div className="workspace-hub personal-agent">
       <h1>{t('Personal agent', '常驻助手')}</h1>
@@ -78,6 +80,31 @@ export function PersonalPage({
         )}
       </p>
       <fieldset disabled={busy}>
+        <section className="panel">
+          <h2>{t('Floating assistant · Dot', '悬浮助手 · Dot')}</h2>
+          <p>
+            {desktop?.showDot
+              ? t(
+                  'Show or collapse with Ctrl+Alt+Shift+D. Drag the header to move the window. Dot has its own drafts.',
+                  'Ctrl+Alt+Shift+D 唤起或收起，拖动标题栏调整位置。Dot 的草稿与主窗口分开保存。',
+                )
+              : t('Open Amadeus Desktop to use Dot.', '在桌面端打开 Amadeus 即可使用悬浮窗口。')}
+          </p>
+          {desktop?.showDot && (
+            <button
+              onClick={async () => {
+                try {
+                  if (await desktop.showDot?.()) return;
+                } catch {
+                  /* report below */
+                }
+                notify(t('Could not open Dot.', '未能打开 Dot。'));
+              }}
+            >
+              {t('Show Dot', '打开 Dot')}
+            </button>
+          )}
+        </section>
         <section className="panel">
           {data.identity ? (
             <>

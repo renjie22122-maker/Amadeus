@@ -41,10 +41,20 @@ export function SecurityControl({
   return (
     <ControlPopover
       command="permissions"
-      label={
-        (zh ? '权限与安全 · ' : 'Access · ') +
-        (continuous ? continuousLabel : names[conversation.permission])
+      prefix={zh ? '权限与安全' : 'Access'}
+      compactLabel={
+        zh
+          ? undefined
+          : continuous
+            ? 'Continuous'
+            : {
+                'read-only': 'Read only',
+                ask: 'Ask first',
+                auto: 'Auto-review',
+                trusted: 'Trusted',
+              }[conversation.permission]
       }
+      label={continuous ? continuousLabel : names[conversation.permission]}
       icon={<Shield size={15} />}
       disabled={false}
     >

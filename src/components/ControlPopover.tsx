@@ -4,12 +4,16 @@ import { ChevronDown } from 'lucide-react';
 
 export function ControlPopover({
   command,
+  prefix,
+  compactLabel,
   label,
   icon,
   disabled,
   children,
 }: {
-  command?: 'model' | 'permissions';
+  command?: 'model' | 'permissions' | 'reasoning';
+  prefix?: string;
+  compactLabel?: string;
   label: string;
   icon: ReactNode;
   disabled: boolean;
@@ -55,11 +59,14 @@ export function ControlPopover({
   useEffect(() => {
     if (disabled) setOpen(false);
   }, [disabled]);
+  const fullLabel = prefix ? prefix + ' · ' + label : label;
   return (
     <>
       <button
         ref={trigger}
         data-command-control={command}
+        title={fullLabel}
+        aria-label={fullLabel}
         type="button"
         className={'control-chip' + (open ? ' active' : '')}
         disabled={disabled}
@@ -77,7 +84,17 @@ export function ControlPopover({
         }}
       >
         {icon}
-        <span>{label}</span>
+        <span>
+          {prefix && <span className="control-prefix">{prefix} · </span>}
+          {compactLabel ? (
+            <>
+              <span className="control-value-full">{label}</span>
+              <span className="control-compact">{compactLabel}</span>
+            </>
+          ) : (
+            label
+          )}
+        </span>
         <ChevronDown size={13} />
       </button>
       {open &&
@@ -86,7 +103,7 @@ export function ControlPopover({
             ref={panel}
             id={id}
             className="control-popover"
-            aria-label={label}
+            aria-label={fullLabel}
             style={{
               ...position,
               maxHeight: Math.max(160, window.innerHeight - position.bottom - 12),

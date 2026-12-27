@@ -115,6 +115,11 @@ export interface ActionRule {
   reason: string;
 }
 export interface Settings {
+  desktopAssistant?: {
+    enabled: boolean;
+    speed: 'careful' | 'balanced' | 'quick';
+    instructions: string;
+  };
   specialists?: AgentSpecialist[];
   actionRules?: ActionRule[];
   hooks?: ToolHook[];

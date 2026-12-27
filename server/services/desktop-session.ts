@@ -71,6 +71,15 @@ export const computerActionSchema = {
   y: z.number().int().min(-32000).max(32000).optional(),
   toX: z.number().int().min(-32000).max(32000).optional(),
   toY: z.number().int().min(-32000).max(32000).optional(),
+  overlay: z.boolean().optional(),
+  clear: z.boolean().optional(),
+  label: z
+    .string()
+    .trim()
+    .min(1)
+    .max(48)
+    .regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u)
+    .optional(),
   text: z.string().max(2000).optional(),
   key: z
     .string()
@@ -141,6 +150,20 @@ export function createDesktopSession(
     return { ...result, screenshotId, expiresInSeconds: 60 };
   }
   const observations = new Map<string, { at: number; windowId: string; controls: any[] }>();
+  // Private helper handles never form part of a tool result. MCP serializes calls per connection.
+  let marker: { windowId: string; dismiss: () => Promise<boolean> } | undefined;
+  let pointer: { x: number; y: number } | undefined;
+  let interrupted = false;
+  function reobserved() {
+    pointer = undefined;
+    interrupted = false;
+  }
+  async function dismissMarker() {
+    if (!marker) return false;
+    const previous = marker;
+    marker = undefined;
+    return previous.dismiss();
+  }
   function remember(result: any, windowId: string) {
     const id = randomUUID();
     if (observations.size >= 8) observations.delete(observations.keys().next().value!);
@@ -160,6 +183,44 @@ export function createDesktopSession(
     const a = z.object(computerActionSchema).strict().parse(raw);
     if (!['windows', 'cursor', 'screenshot'].includes(a.action) && !a.windowId)
       throw Error('DESKTOP_TARGET: select a window from windows first.');
+    if (
+      a.action !== 'point' &&
+      (a.overlay !== undefined || a.clear !== undefined || a.label !== undefined)
+    )
+      throw Error('DESKTOP_POINT: overlay, clear and label are only for point.');
+    if (a.clear) {
+      if (
+        a.overlay ||
+        a.label ||
+        a.screenshotId ||
+        a.x !== undefined ||
+        a.y !== undefined ||
+        a.toX !== undefined ||
+        a.toY !== undefined ||
+        a.condition ||
+        a.observeAfter ||
+        a.visualAfter ||
+        a.region
+      )
+        throw Error('DESKTOP_POINT: use only windowId and clear to dismiss a guide.');
+      const cleared = marker?.windowId === a.windowId && (await dismissMarker());
+      return { action: 'point', windowId: a.windowId, cleared, inputDispatched: false };
+    }
+    if (a.action === 'point' && !a.overlay && a.label)
+      throw Error('DESKTOP_POINT: label requires overlay=true.');
+    const interaction = ![
+      'windows',
+      'cursor',
+      'inspect',
+      'screenshot',
+      'watch',
+      'wait_for',
+      'point',
+    ].includes(a.action);
+    if (interaction && interrupted)
+      throw Error(
+        'DESKTOP_POINTER_CHANGED: user control detected. Pause and inspect the window before resuming.',
+      );
     for (const [id, v] of observations) if (now() - v.at > 60_000) observations.delete(id);
     if (a.region && a.action !== 'screenshot' && a.action !== 'watch' && !a.visualAfter)
       throw Error('DESKTOP_REGION: region only applies to screenshots.');
@@ -271,9 +332,26 @@ export function createDesktopSession(
     }
     if (a.action === 'watch') return finish({ inputDispatched: false });
     if (a.action === 'wait_for') return finish({ action: a.action, inputDispatched: false });
-    function act(data: Record<string, unknown>) {
+    async function act(data: Record<string, unknown>) {
       signal?.throwIfAborted();
-      return native(data, signal);
+      if (!interaction || data.action === 'inspect') return native(data, signal);
+      await dismissMarker();
+      signal?.throwIfAborted();
+      try {
+        const result = await native(pointer ? { ...data, expectedPointer: pointer } : data, signal);
+        if (!result?.inputPointer) return result;
+        const { inputPointer, ...receipt } = result;
+        pointer = inputPointer;
+        return receipt;
+      } catch (error) {
+        if (error instanceof Error && error.message.includes('DESKTOP_POINTER_CHANGED')) {
+          pointer = undefined;
+          interrupted = true;
+          images.clear();
+          observations.clear();
+        }
+        throw error;
+      }
     }
     if (a.action === 'click_image' || a.action === 'point') {
       const image = a.screenshotId && images.get(a.screenshotId);
@@ -293,19 +371,66 @@ export function createDesktopSession(
       if (a.action === 'point') {
         if (a.observeAfter || a.condition || !image.capture.processId)
           throw Error('DESKTOP_POINT: require a window screenshot with a confirmed process.');
+        const rectangle = a.overlay && (a.toX !== undefined || a.toY !== undefined);
+        if (
+          rectangle &&
+          (a.toX === undefined ||
+            a.toY === undefined ||
+            a.toX < 0 ||
+            a.toX >= image.width ||
+            a.toY < 0 ||
+            a.toY >= image.height)
+        )
+          throw Error('DESKTOP_POINT: both rectangle endpoints must be inside the screenshot.');
+        const endpoint = rectangle
+          ? {
+              toX: Math.floor(image.x + a.toX! / image.scaleX),
+              toY: Math.floor(image.y + a.toY! / image.scaleY),
+            }
+          : undefined;
+        if (endpoint && (endpoint.toX === screenX || endpoint.toY === screenY))
+          throw Error('DESKTOP_POINT: rectangle must span distinct screen pixels on both axes.');
+        if (a.overlay) await dismissMarker();
         const check = await act({
           action: 'point',
           windowId: a.windowId,
           expectedCapture: image.capture,
+          ...(a.overlay
+            ? {
+                overlay: true,
+                x: screenX,
+                y: screenY,
+                ...endpoint,
+                label: a.label,
+                expiresAt: image.at + 60_000,
+              }
+            : {}),
         });
         const remaining = 60000 - (now() - image.at);
-        if (!check?.geometryMatched || remaining <= 0 || images.get(a.screenshotId!) !== image)
+        if (
+          !check?.geometryMatched ||
+          remaining <= 0 ||
+          images.get(a.screenshotId!) !== image ||
+          signal?.aborted ||
+          (a.overlay && (!check.overlayShown || typeof check.dismiss !== 'function'))
+        ) {
+          await check?.dismiss?.();
+          signal?.throwIfAborted();
           throw Error('DESKTOP_STALE: capture the target again.');
+        }
+        if (a.overlay) marker = { windowId: a.windowId!, dismiss: check.dismiss };
         return {
           action: 'point',
           windowId: a.windowId,
           screenshotId: a.screenshotId,
           inputDispatched: false,
+          ...(a.overlay
+            ? {
+                overlayShown: true,
+                overlayMaxMs: Math.min(6000, remaining),
+                ...(rectangle ? { toX: a.toX, toY: a.toY } : {}),
+              }
+            : {}),
           point: { x: a.x, y: a.y, screenX, screenY },
           width: image.width,
           height: image.height,
@@ -389,13 +514,18 @@ export function createDesktopSession(
       images.clear();
     }
     const result = await act(a);
-    if (a.action === 'inspect') return remember(result, a.windowId!);
+    if (a.action === 'inspect') {
+      const observation = remember(result, a.windowId!);
+      reobserved();
+      return observation;
+    }
     if (a.action === 'screenshot') return screenshot(result);
     if (['windows', 'cursor'].includes(a.action)) return result;
     return finish(result);
 
     async function screenshot(result: any) {
       const { crop: region, width, height } = captureRegion(result, a.region, a.scale);
+      if (!interaction && a.windowId && result.image) reobserved();
       if (!a.region && result.width === width && result.height === height)
         return saveImage(result, result, a.windowId);
       const image = await sharp(Buffer.from(result.image, 'base64'))

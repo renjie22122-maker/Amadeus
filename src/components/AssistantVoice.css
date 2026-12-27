@@ -1,0 +1,35 @@
+.assistant-voice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.assistant-voice .operation-label {
+  flex-wrap: wrap;
+}
+.assistant-voice button {
+  max-width: 100%;
+  white-space: normal;
+}
+.assistant-voice .assistant-voice-action {
+  border-color: var(--border);
+  background: var(--surface2);
+  color: var(--text);
+}
+.assistant-voice .assistant-voice-action:hover {
+  background: var(--hover);
+}
+.assistant-voice-preview {
+  border-left: 2px solid var(--accent);
+  padding-left: 10px;
+  max-height: 8rem;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+.assistant-voice > small {
+  color: var(--green);
+}

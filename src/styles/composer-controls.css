@@ -228,9 +228,6 @@
   .control-popover {
     padding: 0.9rem;
   }
-  .composer-controls > .row.minzero {
-    gap: 0.4rem;
-  }
   .composer-model {
     max-width: 9rem;
   }

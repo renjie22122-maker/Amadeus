@@ -39,16 +39,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.composer .composer-actions {
-  flex-shrink: 0;
-}
-.composer .composer-actions:has(.voice-control > small),
-.composer .composer-actions:has(.voice-control > .error),
-.composer .composer-actions:has(.voice-control > button:nth-child(2)) {
-  flex-shrink: 1;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
 .conversation-status .status-label {
   font-weight: 550;
   min-height: 1.6rem;
@@ -73,26 +63,12 @@
 }
 @media (max-width: 760px) {
   .app .composer-controls {
-    flex-wrap: wrap;
-    gap: 0.4rem;
     padding: 0.4rem 0.6rem;
-  }
-  .app .composer-controls .composer-actions {
-    margin-inline-start: auto;
-    max-width: 100%;
-    flex-wrap: wrap;
-    justify-content: flex-end;
   }
   .app .composer-controls button,
   .app .composer-options button {
     min-height: 36px;
     min-width: 36px;
-  }
-  .app .composer-controls .control-chip > span {
-    max-width: min(7rem, 28vw);
-  }
-  .app .composer-actions .voice-control {
-    flex-wrap: wrap;
   }
   .app .conversation-status {
     padding-inline: 0.5rem;

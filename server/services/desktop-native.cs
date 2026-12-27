@@ -16,6 +16,7 @@ public class DesktopBridge {
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder text,int size);
  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint processId);
  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h,int attribute,out RECT r,int size);
+ [DllImport("dwmapi.dll",EntryPoint="DwmGetWindowAttribute")] static extern int GetCloaked(IntPtr h,int attribute,out int value,int size);
  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint command);
  static AutomationElement FindControl(IntPtr handle,object runtimeId){
   var queue=new Queue<AutomationElement>();queue.Enqueue(AutomationElement.FromHandle(handle));var timer=Stopwatch.StartNew();int seen=0;
@@ -27,6 +28,17 @@ public class DesktopBridge {
  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flag);
  [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+ [DllImport("user32.dll",EntryPoint="GetAsyncKeyState")] static extern short MouseButtonState(int button);
+ static Point expectedPointer;
+ static bool holdingLeft;
+ static void CheckPointer(){
+  Point observed=Cursor.Position;
+  // Only query physical mouse buttons. No event hook or keyboard sampling.
+  if(Math.Abs(observed.X-expectedPointer.X)>4||Math.Abs(observed.Y-expectedPointer.Y)>4||
+     (!holdingLeft&&MouseButtonState(1)<0)||MouseButtonState(2)<0||MouseButtonState(4)<0||
+     MouseButtonState(5)<0||MouseButtonState(6)<0)
+   throw new Exception("DESKTOP_POINTER_CHANGED: pointer moved externally or mouse button held; input stopped. Inspect before resuming");
+ }
  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT {public int dx,dy;public uint mouseData,flags,time;public UIntPtr extra;}
  [StructLayout(LayoutKind.Sequential)] struct KEYINPUT {public ushort vk,scan;public uint flags,time;public UIntPtr extra;}
  [StructLayout(LayoutKind.Explicit)] struct INPUTUNION {[FieldOffset(0)]public MOUSEINPUT mouse;[FieldOffset(0)]public KEYINPUT key;}
@@ -39,17 +51,16 @@ public class DesktopBridge {
   var start=Cursor.Position;double distance=Math.Sqrt((double)(x-start.X)*(x-start.X)+(double)(y-start.Y)*(y-start.Y));
   int duration=a.ContainsKey("pointerDurationMs")&&a["pointerDurationMs"]!=null?Number(a,"pointerDurationMs"):(int)Math.Min(650,Math.Max(120,120+distance/3));
   if(duration<80||duration>1500)throw new Exception("DESKTOP_POINTER_DURATION: unsupported duration");
-  var timer=Stopwatch.StartNew();var last=start;int steps=0;
+  var timer=Stopwatch.StartNew();int steps=0;
   do {
    CheckTarget(a);
-   var observed=Cursor.Position;
-   if(Math.Abs(observed.X-last.X)>4||Math.Abs(observed.Y-last.Y)>4)throw new Exception("DESKTOP_POINTER_CHANGED: pointer moved externally; stopped without clicking");
    double t=Math.Min(1,(double)timer.ElapsedMilliseconds/duration);double eased=t*t*(3-2*t);
    var next=new Point((int)Math.Round(start.X+(x-start.X)*eased),(int)Math.Round(start.Y+(y-start.Y)*eased));
    if(dragging&&GetAncestor(WindowFromPoint(next),2)!=new IntPtr(Int64.Parse(Text(a,"windowId"))))throw new Exception("DESKTOP_POINTER_COVERED: drag path crosses another window");
    if(!SetCursorPos(next.X,next.Y))throw new Exception("DESKTOP_POINTER_FAILED: cursor movement rejected");
-   last=next;steps++;if(t>=1)break;Thread.Sleep(16);
+   expectedPointer=next;steps++;if(t>=1)break;Thread.Sleep(16);
   }while(true);
+  CheckTarget(a);
   pointerSteps+=steps;pointerElapsed+=timer.ElapsedMilliseconds;
  }
  static int pointerSteps=0;static long pointerElapsed=0;
@@ -60,7 +71,14 @@ public class DesktopBridge {
   if(GetWindowThreadProcessId(handle,out pid)==0||pid==0)throw new Exception("CAPTURE_CHANGED: target process unavailable");
   return pid;
  }
+ static uint VerifyProcess(Dictionary<string,object> a,IntPtr handle){
+  var pid=ProcessFor(handle);
+  if(a.ContainsKey("expectedProcessId")&&Convert.ToUInt32(a["expectedProcessId"])!=pid)
+   throw new Exception("DESKTOP_STALE: target process changed");
+  return pid;
+ }
  static void CheckTarget(Dictionary<string,object>a){
+  CheckPointer();
   var h=new IntPtr(Int64.Parse(Text(a,"windowId")));
   if(GetForegroundWindow()!=h)throw new Exception("Target lost foreground; stopped input");
   if(inputPid!=0&&ProcessFor(h)!=inputPid)throw new Exception("DESKTOP_STALE: target process changed during input");
@@ -73,6 +91,11 @@ public class DesktopBridge {
  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out RECT r);
  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+ [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+ static void PhysicalCoordinates(){
+  try {if(SetProcessDpiAwarenessContext(new IntPtr(-4)))return;}catch(EntryPointNotFoundException){}
+  SetProcessDPIAware();
+ }
  [DllImport("user32.dll",SetLastError=true)] static extern bool PrintWindow(IntPtr hwnd,IntPtr hdc,uint flags);
  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
@@ -80,22 +103,173 @@ public class DesktopBridge {
  static JavaScriptSerializer json=new JavaScriptSerializer { MaxJsonLength=32*1024*1024 };
  static int Number(Dictionary<string,object> a,string k) {if(!a.ContainsKey(k))throw new Exception("Missing "+k);return Convert.ToInt32(a[k]);}
  static string Text(Dictionary<string,object>a,string k) {return a.ContainsKey(k)?Convert.ToString(a[k]):"";}
+
+ static Rectangle Rect(RECT r){return Rectangle.FromLTRB(r.L,r.T,r.R,r.B);}
+ static Rectangle CaptureBounds(IntPtr h,RECT r,Dictionary<string,object> expected){
+  var actual=r;
+  if(Text(expected,"backend")=="windows-graphics-capture"&&DwmGetWindowAttribute(h,9,out actual,Marshal.SizeOf(typeof(RECT)))<0)
+   throw new Exception("DESKTOP_STALE: capture bounds unavailable");
+  var result=Rect(actual);
+  if(result!=new Rectangle(Number(expected,"x"),Number(expected,"y"),Number(expected,"width"),Number(expected,"height"))||
+     (expected.ContainsKey("processId")&&expected["processId"]!=null&&Convert.ToUInt32(expected["processId"])!=ProcessFor(h)))
+   throw new Exception("DESKTOP_STALE: captured window moved, resized or changed process");
+  return result;
+ }
+
+ // No cursor movement, activation, input hooks, screenshots or global topmost window.
+ // The content is clipped to the selected window and one monitor in physical pixels.
+ sealed class Guide : Form {
+  readonly IntPtr target;
+  readonly Dictionary<string,object> expected;
+  readonly Rectangle original, area, shape, caption;
+  readonly Point anchor;
+  readonly bool box;
+  readonly string label;
+  readonly long deadline;
+  readonly Stopwatch age=Stopwatch.StartNew();
+  readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer { Interval=50 };
+  volatile bool disconnected;
+  public Guide(IntPtr h,RECT r,Dictionary<string,object> a){
+   target=h;
+   original=Rect(r);
+   expected=(Dictionary<string,object>)a["expectedCapture"];
+   if(!expected.ContainsKey("processId")||Convert.ToUInt32(expected["processId"])==0)throw new Exception("DESKTOP_STALE: missing process");
+   deadline=Convert.ToInt64(a["expiresAt"]);
+   anchor=new Point(Number(a,"x"),Number(a,"y"));
+   var clip=Rectangle.Intersect(CaptureBounds(h,r,expected),Screen.FromPoint(anchor).Bounds);
+   clip=Rectangle.Intersect(original,clip);
+   if(!clip.Contains(anchor))throw new Exception("DESKTOP_POINT: target outside visible display");
+   box=a.ContainsKey("toX")||a.ContainsKey("toY");
+   if(box){
+    var end=new Point(Number(a,"toX"),Number(a,"toY"));
+    if(!clip.Contains(end)||end.X==anchor.X||end.Y==anchor.Y)throw new Exception("DESKTOP_POINT: rectangle requires one visible display");
+    shape=Rectangle.FromLTRB(Math.Min(anchor.X,end.X),Math.Min(anchor.Y,end.Y),Math.Max(anchor.X,end.X),Math.Max(anchor.Y,end.Y));
+   }else shape=new Rectangle(anchor.X-14,anchor.Y-14,28,28);
+   area=Rectangle.Intersect(clip,Rectangle.Inflate(shape,4,4));
+   label=Text(a,"label");
+   if(label.Length>0){
+    if(label.Length>48||System.Text.RegularExpressions.Regex.IsMatch(label,@"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]")||clip.Width<130||clip.Height<56)
+     throw new Exception("DESKTOP_POINT: unsuitable label or insufficient space");
+    label="Amadeus  |  "+label;
+    int width=Math.Min(clip.Width,Math.Min(480,TextRenderer.MeasureText(label,SystemFonts.MessageBoxFont).Width+18));
+    int y=shape.Top>=clip.Top+34 ? shape.Top-34 : Math.Min(clip.Bottom-28,shape.Bottom+6);
+    caption=new Rectangle(Math.Max(clip.Left,Math.Min(clip.Right-width,shape.Left)),y,width,28);
+    area=Rectangle.Union(area,caption);
+   }
+   if(area.Width<1||area.Height<1||(long)area.Width*area.Height>16000000)throw new Exception("DESKTOP_POINT: invalid guide size");
+   FormBorderStyle=FormBorderStyle.None;
+   ShowInTaskbar=false;
+   StartPosition=FormStartPosition.Manual;
+   AutoScaleMode=AutoScaleMode.None;
+   BackColor=TransparencyKey=Color.Fuchsia;
+   Bounds=area;
+   timer.Tick+=delegate {try {ValidateTarget();}catch {Close();}};
+  }
+  protected override bool ShowWithoutActivation { get{return true;} }
+  protected override CreateParams CreateParams {
+   get {
+    var c=base.CreateParams;
+    // WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW
+    c.ExStyle|=0x08000000|0x00080000|0x00000020|0x00000080;
+    return c;
+   }
+  }
+  protected override void OnPaint(PaintEventArgs e){
+   var g=e.Graphics;
+   var local=shape;local.Offset(-area.X,-area.Y);
+   foreach(var color in new[]{Color.FromArgb(27,31,49),Color.FromArgb(92,237,205)}){
+    using(var pen=new Pen(color,color.R==27?6:3)){
+     if(box)g.DrawRectangle(pen,local);else g.DrawEllipse(pen,local);
+    }
+   }
+   if(!box)g.FillEllipse(Brushes.Turquoise,anchor.X-area.X-3,anchor.Y-area.Y-3,7,7);
+   if(label.Length>0){
+    local=caption;local.Offset(-area.X,-area.Y);
+    using(var bg=new SolidBrush(Color.FromArgb(27,31,49)))g.FillRectangle(bg,local);
+    local.Inflate(-6,0);
+    TextRenderer.DrawText(g,label,SystemFonts.MessageBoxFont,local,Color.White,TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+   }
+  }
+  void ValidateTarget(){
+   RECT r;int cloaked;
+   if(disconnected||age.ElapsedMilliseconds>=6000||(DateTime.UtcNow.Ticks-621355968000000000L)/10000>=deadline)
+    throw new Exception("DESKTOP_STALE: guide expired");
+   if(GetForegroundWindow()!=target||!IsWindowVisible(target)||IsIconic(target)||
+       (GetCloaked(target,14,out cloaked,4)==0&&cloaked!=0)||!GetWindowRect(target,out r)||Rect(r)!=original||
+       !CaptureBounds(target,r,expected).Contains(area)||!Screen.FromPoint(anchor).Bounds.Contains(area)||
+       (Visible&&(!IsWindowVisible(Handle)||!GetWindowRect(Handle,out r)||Rect(r)!=area)))
+    throw new Exception("DESKTOP_STALE: guide needs the original visible foreground window");
+   var hit=GetAncestor(WindowFromPoint(anchor),2);
+   if(hit!=target&&(!Visible||hit!=Handle))throw new Exception("DESKTOP_POINT: point covered");
+   // Reject even partial overlap by another top-level window, including a menu
+   // whose owner still has foreground. Fail closed if the Z-order keeps changing.
+   int remaining=256;
+   for(var w=GetWindow(target,3);w!=IntPtr.Zero;w=GetWindow(w,3)){
+    if(--remaining<0)throw new Exception("DESKTOP_POINT: unstable Z-order");
+    if((Visible&&w==Handle)||!IsWindowVisible(w)||IsIconic(w)||(GetCloaked(w,14,out cloaked,4)==0&&cloaked!=0))continue;
+    if(!GetWindowRect(w,out r)||area.IntersectsWith(Rect(r)))throw new Exception("DESKTOP_POINT: guide covered by another window");
+   }
+  }
+  public void Display(){
+   ThreadPool.QueueUserWorkItem(delegate {try {Console.ReadLine();}catch{}finally{disconnected=true;}});
+   ValidateTarget();
+   Show();
+   // A hidden console startup flag can suppress the first native ShowWindow.
+   if(!IsWindowVisible(Handle))ShowWindow(Handle,4); // SW_SHOWNOACTIVATE
+   Refresh();
+   if(!Visible||!IsWindowVisible(Handle))throw new Exception("DESKTOP_POINT: guide unavailable");
+   ValidateTarget();
+   timer.Start();
+  }
+  protected override void Dispose(bool disposing){if(disposing)timer.Dispose();base.Dispose(disposing);}
+ }
+ static Guide guide;
  [STAThread] public static int Main(string[] args) {
   using(var gate=new Mutex(false,"Local\\AgentDemoDesktopInput")){
    bool owned=false;
    try {try{owned=gate.WaitOne(5000);}catch(AbandonedMutexException){owned=true;}
     if(!owned)throw new Exception("Desktop busy in another conversation");
-    return Run(args);
+    int result=Run(args);
+    if(guide!=null)using(guide){
+     // Keep the input lock only until the validation and display handshake.
+     gate.ReleaseMutex();owned=false;
+     if(result==0)Application.Run(guide);
+    }
+    return result;
    }finally{if(owned)gate.ReleaseMutex();}
   }
  }
  static int Run(string[] args) {
-  try {SetProcessDPIAware(); var a=json.Deserialize<Dictionary<string,object>>(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(args[0])));
+  try {PhysicalCoordinates(); bool showGuide=args[0]=="--guide";
+   var a=json.Deserialize<Dictionary<string,object>>(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(showGuide?Console.ReadLine():args[0])));
+   if(showGuide&&Text(a,"action")!="point")throw new Exception("DESKTOP_POINT: invalid guide action");
    string action=Text(a,"action"); var bounds=SystemInformation.VirtualScreen;
+   // Internal preflight. Approval may have focused Amadeus. Never activate a
+   // different window, enumerate titles, or send input while waiting.
+   if(action=="await_foreground"){
+    var h=new IntPtr(Int64.Parse(Text(a,"windowId")));var watch=System.Diagnostics.Stopwatch.StartNew();
+    bool ready=false;
+    do {
+     if(!IsWindow(h)||!IsWindowVisible(h))break;
+     VerifyProcess(a,h);
+     if(GetForegroundWindow()==h&&!IsIconic(h)){ready=true;break;}
+     Thread.Sleep(80);
+    } while(watch.ElapsedMilliseconds<3500);
+    Console.WriteLine(json.Serialize(new {ready=ready}));return 0;
+   }
    if(action=="windows"){var windows=new List<object>();EnumWindows((h,p)=>{if(IsWindowVisible(h)){var title=new StringBuilder(1024);GetWindowText(h,title,title.Capacity);uint pid;GetWindowThreadProcessId(h,out pid);RECT r;if(GetWindowRect(h,out r)&&r.R>r.L&&r.B>r.T)windows.Add(new {windowId=h.ToInt64().ToString(),title=title.ToString(),processId=pid,foreground=h==GetForegroundWindow(),ownerWindowId=GetWindow(h,4).ToInt64().ToString(),minimized=IsIconic(h),x=r.L,y=r.T,width=r.R-r.L,height=r.B-r.T});}return true;},IntPtr.Zero);Console.WriteLine(json.Serialize(new {windows=windows}));return 0;}
-   if(action=="activate"){var h=new IntPtr(Int64.Parse(Text(a,"windowId")));if(!IsWindow(h))throw new Exception("Window unavailable");var pid=ProcessFor(h);if(IsIconic(h))ShowWindow(h,9);SetForegroundWindow(h);Thread.Sleep(100);if(GetForegroundWindow()!=h||ProcessFor(h)!=pid)throw new Exception("ACTIVATION_DENIED: Windows did not grant foreground; no input sent");Console.WriteLine(json.Serialize(new {activated=true,windowId=Text(a,"windowId"),processId=pid}));return 0;}
+   if(action!="point"&&action!="inspect"&&action!="cursor"&&action!="screenshot"){
+    expectedPointer=Cursor.Position;
+    if(a.ContainsKey("expectedPointer")){
+     var previous=(Dictionary<string,object>)a["expectedPointer"];
+     expectedPointer=new Point(Number(previous,"x"),Number(previous,"y"));
+    }
+    CheckPointer();
+   }
+   if(action=="activate"){var h=new IntPtr(Int64.Parse(Text(a,"windowId")));if(!IsWindow(h))throw new Exception("Window unavailable");var pid=VerifyProcess(a,h);if(IsIconic(h))ShowWindow(h,9);CheckPointer();if(ProcessFor(h)!=pid)throw new Exception("DESKTOP_STALE: target process changed");SetForegroundWindow(h);Thread.Sleep(100);if(GetForegroundWindow()!=h||ProcessFor(h)!=pid)throw new Exception("ACTIVATION_DENIED: Windows did not grant foreground; no input sent");Console.WriteLine(json.Serialize(new {activated=true,windowId=Text(a,"windowId"),processId=pid,inputPointer=new {x=expectedPointer.X,y=expectedPointer.Y}}));return 0;}
    if(action=="inspect"){
     var handle=new IntPtr(Int64.Parse(Text(a,"windowId")));if(!IsWindow(handle))throw new Exception("Window unavailable");
+    var pid=VerifyProcess(a,handle);
     var root=AutomationElement.FromHandle(handle);var queue=new Queue<AutomationElement>();queue.Enqueue(root);var controls=new List<object>();var timer=Stopwatch.StartNew();bool incomplete=false;
     while(queue.Count>0 && controls.Count<(a.ContainsKey("maxControls")?Math.Min(1000,Number(a,"maxControls")):300) && timer.ElapsedMilliseconds<3000){
      var element=queue.Dequeue();try{var cur=element.Current;var rect=cur.BoundingRectangle;
@@ -113,7 +287,8 @@ public class DesktopBridge {
       if(child!=null)incomplete=true;
      }catch(ElementNotAvailableException){incomplete=true;}catch(InvalidOperationException){incomplete=true;}
     }
-    Console.WriteLine(json.Serialize(new {windowId=Text(a,"windowId"),controls=controls,truncated=incomplete||queue.Count>0,source="UI Automation"}));return 0;
+    if(ProcessFor(handle)!=pid)throw new Exception("DESKTOP_STALE: target process changed during inspection");
+    Console.WriteLine(json.Serialize(new {windowId=Text(a,"windowId"),processId=pid,controls=controls,truncated=incomplete||queue.Count>0,source="UI Automation"}));return 0;
    }
    if(action=="cursor"){Console.WriteLine(json.Serialize(new {x=Cursor.Position.X,y=Cursor.Position.Y}));return 0;}
    if(action=="screenshot"){
@@ -149,16 +324,12 @@ public class DesktopBridge {
     var h=new IntPtr(Int64.Parse(Text(a,"windowId")));RECT r;
     if(!IsWindow(h)||!IsWindowVisible(h)||IsIconic(h)||!GetWindowRect(h,out r))throw new Exception("DESKTOP_STALE: target unavailable");
     if(action!="point"&&GetForegroundWindow()!=h)throw new Exception("Target must be the existing foreground window; no input sent");
-    inputPid=ProcessFor(h);
-    if(a.ContainsKey("expectedCapture")){
-     var expected=(Dictionary<string,object>)a["expectedCapture"];var actual=r;
-     if(Text(expected,"backend")=="windows-graphics-capture"&&DwmGetWindowAttribute(h,9,out actual,Marshal.SizeOf(typeof(RECT)))<0)throw new Exception("DESKTOP_STALE: capture bounds unavailable");
-     uint pid=ProcessFor(h);
-     if(actual.L!=Number(expected,"x")||actual.T!=Number(expected,"y")||actual.R-actual.L!=Number(expected,"width")||actual.B-actual.T!=Number(expected,"height")||(expected.ContainsKey("processId")&&expected["processId"]!=null&&Convert.ToUInt32(expected["processId"])!=pid))throw new Exception("DESKTOP_STALE: captured window moved, resized or changed process");
-    }
+    inputPid=VerifyProcess(a,h);
+    if(a.ContainsKey("expectedCapture"))CaptureBounds(h,r,(Dictionary<string,object>)a["expectedCapture"]);
     if(action=="point"){
      if(!a.ContainsKey("expectedCapture")||ProcessFor(h)!=inputPid)throw new Exception("DESKTOP_STALE: missing or changed screenshot");
-     Console.WriteLine(json.Serialize(new {geometryMatched=true,inputDispatched=false}));return 0;
+     if(showGuide){guide=new Guide(h,r,a);guide.Display();}
+     Console.WriteLine(json.Serialize(new {geometryMatched=true,inputDispatched=false,overlayShown=showGuide}));Console.Out.Flush();return 0;
     }
     inputBounds=r;
     bounds=Rectangle.Intersect(bounds,Rectangle.FromLTRB(r.L,r.T,r.R,r.B));
@@ -175,9 +346,25 @@ public class DesktopBridge {
     else throw new Exception("DESKTOP_PATTERN: control does not support the requested action");
    }else if(action=="move"||action=="click"||action=="double_click"||action=="drag"){
     int x=Number(a,"x"),y=Number(a,"y");if(!bounds.Contains(x,y))throw new Exception("Point outside target");if(GetAncestor(WindowFromPoint(new Point(x,y)),2)!=new IntPtr(Int64.Parse(Text(a,"windowId"))))throw new Exception("Point covered by another window; inspect again");
-    if(action=="drag"){int endX=Number(a,"toX"),endY=Number(a,"toY");if(!bounds.Contains(endX,endY))throw new Exception("Drag outside target");MovePointer(a,x,y,false);CheckTarget(a);mouse_event(2,0,0,0,UIntPtr.Zero);
-     try{MovePointer(a,endX,endY,true);}finally{mouse_event(4,0,0,0,UIntPtr.Zero);}
-    }else{MovePointer(a,x,y,false);if(GetAncestor(WindowFromPoint(new Point(x,y)),2)!=new IntPtr(Int64.Parse(Text(a,"windowId"))))throw new Exception("DESKTOP_POINTER_COVERED: target covered during movement; no click sent");if(action!="move"){int count=action=="double_click"?2:1;for(int i=0;i<count;i++){CheckTarget(a);uint down=Text(a,"button")=="right"?8u:Text(a,"button")=="middle"?32u:2u;mouse_event(down,0,0,0,UIntPtr.Zero);mouse_event(down*2,0,0,0,UIntPtr.Zero);}}}
+    if(action=="drag"&&!bounds.Contains(Number(a,"toX"),Number(a,"toY")))throw new Exception("Drag outside target");
+    MovePointer(a,x,y,false);
+    if(action!="move"){
+     var target=new IntPtr(Int64.Parse(Text(a,"windowId")));
+     int count=action=="double_click"?2:1;
+     for(int i=0;i<count;i++){
+      CheckTarget(a);
+      if(Cursor.Position!=new Point(x,y))throw new Exception("DESKTOP_POINTER_CHANGED: pointer changed before click");
+      if(GetAncestor(WindowFromPoint(new Point(x,y)),2)!=target)throw new Exception("DESKTOP_POINTER_COVERED: target covered during movement");
+      if(action=="drag"){
+       int endX=Number(a,"toX"),endY=Number(a,"toY");
+       mouse_event(2,0,0,0,UIntPtr.Zero);holdingLeft=true;
+       try{MovePointer(a,endX,endY,true);}finally{holdingLeft=false;mouse_event(4,0,0,0,UIntPtr.Zero);}
+      }else{
+       uint down=Text(a,"button")=="right"?8u:Text(a,"button")=="middle"?32u:2u;
+       mouse_event(down,0,0,0,UIntPtr.Zero);mouse_event(down*2,0,0,0,UIntPtr.Zero);
+      }
+     }
+    }
    }else if(action=="type"){var focused=AutomationElement.FocusedElement;if(focused==null||focused.Current.IsPassword)throw new Exception("Protected or unavailable focused input; user interaction required");string s=Text(a,"text");if(s.Length>2000)throw new Exception("Text too long");foreach(char c in s){CheckTarget(a);Key(0,(ushort)c,4);Key(0,(ushort)c,6);}}
    else if(action=="key"){
     string[] parts=Text(a,"key").Split('+');var held=new List<ushort>();
@@ -188,7 +375,7 @@ public class DesktopBridge {
    }
    else if(action=="scroll"){int delta=Number(a,"delta");if(Math.Abs(delta)>1200)throw new Exception("Scroll too large");CheckTarget(a);var point=Cursor.Position;if(!bounds.Contains(point)||GetAncestor(WindowFromPoint(point),2)!=new IntPtr(Int64.Parse(Text(a,"windowId"))))throw new Exception("Scroll cursor is outside or covered; move inside target first");mouse_event(a.ContainsKey("horizontal")&&Convert.ToBoolean(a["horizontal"])?4096u:2048u,0,0,unchecked((uint)delta),UIntPtr.Zero);}
    else throw new Exception("Unsupported action");
-   Console.WriteLine(json.Serialize(new {completed=true,inputDispatched=true,processId=inputPid,applicationEffectVerified=false,action=action,pointerSteps=pointerSteps,pointerElapsedMs=pointerElapsed}));return 0;
+   Console.WriteLine(json.Serialize(new {completed=true,inputDispatched=true,processId=inputPid,applicationEffectVerified=false,action=action,pointerSteps=pointerSteps,pointerElapsedMs=pointerElapsed,inputPointer=new {x=expectedPointer.X,y=expectedPointer.Y}}));return 0;
   }catch(Exception e){Console.Error.WriteLine(e.Message);return 1;}
  }
 }

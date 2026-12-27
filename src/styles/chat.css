@@ -75,6 +75,7 @@
   margin: auto;
 }
 .composer {
+  container: composer / inline-size;
   border: 1px solid #3a3749;
   border-radius: 17px;
   background: var(--surface);
@@ -108,11 +109,124 @@
   color: var(--dim);
 }
 .composer-controls {
+  --tool-size: 36px;
+  --tool-gap: clamp(4px, 0.8cqi, 8px);
   display: flex;
   align-items: center;
-  justify-content: space-between;
   padding: 6px 12px 11px;
-  gap: 10px;
+  gap: var(--tool-gap);
+}
+.composer-pickers {
+  display: flex;
+  flex: 1;
+  container: pickers / inline-size;
+  align-items: center;
+  min-width: 0;
+  gap: var(--tool-gap);
+}
+.composer-pickers .control-chip {
+  min-width: 0;
+  min-height: var(--tool-size);
+  padding-inline: 0.5rem;
+  gap: 0.24rem;
+}
+.composer-pickers .control-chip:not([data-command-control='model']) {
+  flex-shrink: 0;
+}
+.control-compact {
+  display: none;
+}
+.composer-controls :is(.icon, .send-button, .stop-button) {
+  flex: none;
+  width: var(--tool-size);
+  height: var(--tool-size);
+  padding: 0;
+}
+.composer-controls .composer-actions {
+  /* Leave the stop slot free while idle so the pickers and microphone stay put. */
+  min-width: calc(3 * var(--tool-size) + 2 * var(--tool-gap));
+  flex: none;
+  margin-inline-start: auto;
+  justify-content: flex-end;
+  gap: var(--tool-gap);
+}
+.composer-actions[data-team] {
+  --member-width: 8rem;
+  min-width: calc(3 * var(--tool-size) + 3 * var(--tool-gap) + var(--member-width));
+}
+.composer-actions .stop-member {
+  width: var(--member-width);
+  height: var(--tool-size);
+  font-size: 0.8rem;
+  white-space: nowrap;
+  padding-inline: 8px;
+}
+/* Additional recording controls need their own line, independent of the run state. */
+.composer-controls:has(.voice-control > :nth-child(2)) {
+  flex-wrap: wrap;
+}
+.composer-controls:has(.voice-control > :nth-child(2)) .composer-actions {
+  flex-basis: 100%;
+  flex-wrap: wrap;
+}
+.composer-actions .voice-control {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@container pickers (width < 31rem) {
+  .control-prefix,
+  .control-value-full {
+    display: none;
+  }
+  .control-compact {
+    display: inline;
+  }
+  .composer-pickers .control-chip {
+    padding-inline: 0.42rem;
+  }
+}
+@container composer (width < 50rem) {
+  .composer-actions[data-team] {
+    --member-width: var(--tool-size);
+  }
+  .composer-actions .stop-member {
+    padding: 0;
+  }
+  .composer-actions .stop-member span {
+    display: none;
+  }
+}
+/* A narrow chat pane should have the same two rows with or without a reply. */
+@container composer (width < 38rem) {
+  .composer-controls {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .composer-pickers {
+    order: -1;
+    flex: 1 0 100%;
+  }
+  .composer-pickers .control-chip {
+    flex-grow: 1;
+  }
+}
+@container pickers (width < 24rem) {
+  .composer-pickers .control-chip > svg:last-child {
+    display: none;
+  }
+}
+@container pickers (width < 20rem) {
+  .composer-pickers .control-chip {
+    padding-inline: 5px;
+  }
+  .composer-pickers .control-chip:not([data-command-control='model']) {
+    max-width: 38%;
+  }
+}
+@container composer (width < 20rem) {
+  .composer-controls {
+    --tool-gap: 2px;
+  }
 }
 .composer-model {
   font-size: 0.875rem;
@@ -156,7 +270,13 @@
   line-height: 1.5;
 }
 .composer-foot button {
+  flex: none;
   padding: 2px;
+}
+.composer-foot > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .attachment-chips {
   display: flex;

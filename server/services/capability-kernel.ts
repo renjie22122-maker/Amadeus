@@ -7,6 +7,10 @@ import { executionSettings } from '../../shared/execution.js';
 /** Shared admission policy for registered capabilities; never substitutes for backend enforcement. */
 export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolSpec['effect']) {
   const settings = executionSettings(ctx.config.get(), ctx.conversation);
+  const nativeDesktop =
+    process.platform === 'win32' &&
+    !!ctx.config.get().desktopAssistant?.enabled &&
+    (ctx.run.commandMode === 'guide' || ctx.run.commandMode === 'computer');
   const signature = JSON.stringify([
     settings.commandBackend,
     settings.nativePython,
@@ -15,6 +19,20 @@ export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolS
   ]);
   const tests: [boolean, string][] = [
     [!modeAllows(ctx.run.commandMode, name, effect), 'command-mode'],
+    [
+      name === 'computer_action' &&
+        (!nativeDesktop ||
+          ctx.run.depth !== 0 ||
+          !!ctx.run.parentRunId ||
+          !!ctx.run.recoveryOnly ||
+          !!ctx.conversation.remoteChatOnly ||
+          !!ctx.conversation.remoteMemoryOnly ||
+          !!ctx.conversation.isolationId ||
+          !!ctx.conversation.archived ||
+          ctx.conversation.permission === 'read-only'),
+      'desktop-scope',
+    ],
+    [nativeDesktop && name.startsWith('mcp_'), 'native-desktop-only'],
     [
       !!ctx.store?.maybe('chat-proactive-run', ctx.run.id) &&
         ![

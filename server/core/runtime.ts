@@ -4,6 +4,7 @@ import { automaticEffort, taskProfile } from './task-reasoning.js';
 import { outputProfile, repairEffort } from './output-policy.js';
 import { OutputContinuation, outputStop } from './output-continuation.js';
 import { portableHistory, priorContext } from './portable-history.js';
+import { takeCompactedHistory } from './manual-compaction.js';
 import { isLoopbackEndpoint } from '../providers/protocol.js';
 import { executionSettings } from '../../shared/execution.js';
 import {
@@ -320,12 +321,13 @@ export class Runtime implements TeamPort {
         c,
         this.config.get().mcp,
         this.config.get().maxAgentDepth,
+        process.platform === 'win32' && this.config.get().desktopAssistant?.enabled,
       );
     }
     const previous =
       options.fresh || options.recoveredFrom || options.origin === 'resume' || recoveryOnly
         ? latest
-        : priorContext(this.store, latest);
+        : takeCompactedHistory(this.store, priorContext(this.store, latest));
     const now = Date.now(),
       run: Run = {
         id: options.runId || id(),
