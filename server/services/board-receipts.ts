@@ -4,6 +4,7 @@ import type { Conversation, Project, Run } from '../../shared/types.js';
 import type { CommandJob } from '../contracts/ports.js';
 import { batchNotComplete } from '../foundation/job-receipt.js';
 import type { Store } from '../storage/store.js';
+import { sameWorkspaceRoot } from './paths.js';
 import type { Board, BoardTask } from './task-board.js';
 import type { ArtifactStamp, TaskObservation } from './verification.js';
 
@@ -123,13 +124,6 @@ function diagnostics(output: string) {
   return { counts: [...counts].slice(0, 4).join(', '), reports };
 }
 
-function isRoot(cwd: unknown, root: string) {
-  if (typeof cwd !== 'string') return false;
-  const windows = /^[a-z]:[\\/]/i.test(root);
-  const p = windows ? path.win32 : path.posix;
-  return p.isAbsolute(root) && p.isAbsolute(cwd) && !p.relative(root, cwd);
-}
-
 // A dispatch snapshot may only mean "waiting for approval". Require the host's
 // terminal event, durable job and completed effect to agree on this invocation.
 function backgroundResult(
@@ -154,7 +148,7 @@ function backgroundResult(
     launch.runId !== runId ||
     launch.conversationId !== chat ||
     launch.command !== command ||
-    !isRoot(launch.cwd, root) ||
+    !sameWorkspaceRoot(root, launch.cwd) ||
     !['waiting_approval', 'running'].includes(launch.status) ||
     launch.notStarted ||
     launch.error ||
@@ -213,7 +207,7 @@ function backgroundResult(
     typeof result.stderr !== 'string' ||
     job.stdout !== result.stdout ||
     job.stderr !== result.stderr ||
-    !isRoot(result.execution?.cwd, root)
+    !sameWorkspaceRoot(root, result.execution?.cwd)
   )
     return;
   // The displayed tails and the effect ledger can truncate independently. Do
@@ -404,7 +398,7 @@ function history(store: Store, source: Run, board: Board, peers: string[]) {
         } else if (out?.jobId) continue;
         if (
           !['approval-host', 'native-windows'].includes(out?.execution?.backend) ||
-          !isRoot(out.execution.cwd, roots[folder])
+          !sameWorkspaceRoot(roots[folder], out.execution.cwd)
         )
           continue;
         // A before/after stamp on dispatch does not bracket a background check.

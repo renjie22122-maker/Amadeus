@@ -106,10 +106,10 @@ function fixture(t: TestContext) {
     ['scripts/build.py', 2],
   ]);
   const current = new Map([['build', version]]);
-  function background(r: Run, yielded = false) {
+  function background(r: Run, yielded = false, cwd = roots[0]) {
     const callId = 'bg' + ++index;
     const command = 'python scripts/build.py --check';
-    const args = { command, cwd: roots[0], timeoutSeconds: 300 };
+    const args = { command, cwd, timeoutSeconds: 300 };
     event(r, 'tool.started', {
       callId,
       name: 'run_command',
@@ -409,6 +409,27 @@ test('receipts require a real foreground call and explicit project-scoped local 
   f.session('peer');
   f.run('busy', 100, 'peer', { status: 'running' });
   assert.equal(f.collect(['peer']).length, 1);
+});
+
+test('foreground and background receipt scope never depends on the runner drive', (t) => {
+  const f = fixture(t);
+  const cited = f.cite();
+  for (const cwd of ['/workspace', '\\workspace', 'D:workspace', 'E:\\workspace']) {
+    f.receipt(f.later, { out: { execution: { ...execution, cwd } } });
+    f.background(f.later, false, cwd).finish();
+    f.background(f.later, true).finish({ execution: { ...execution, cwd } });
+  }
+  const valid = f.receipt(f.later, { out: { execution: { ...execution, cwd: 'd:/WORKSPACE/' } } });
+  // Reproduce a Windows checkout on the project's drive even on a POSIX CI worker.
+  const runner = t.mock.method(process, 'cwd', () => 'D:\\runner');
+  for (const drive of ['D', 'C']) {
+    runner.mock.mockImplementation(() => drive + ':\\runner');
+    assert.deepEqual(
+      f.collect().map((row) => row.eventId),
+      [valid, cited],
+      drive,
+    );
+  }
 });
 
 test('partial, pending, aborted, failed and dynamic shell records cannot verify a changed output', (t) => {

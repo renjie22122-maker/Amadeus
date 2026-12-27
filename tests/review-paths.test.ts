@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { FileScope } from '../server/services/paths.js';
+import { FileScope, sameWorkspaceRoot } from '../server/services/paths.js';
 import { inspectReviewSources } from '../server/services/review-evidence.js';
 
 async function fixture(t: TestContext) {
@@ -22,6 +22,33 @@ async function fixture(t: TestContext) {
     inspectReviewSources(files, { cwd: roots[folder], command, backend: 'approval-host' });
   return { put, inspect, files };
 }
+
+test('workspace matching respects drive, share and POSIX path boundaries', () => {
+  assert.ok(sameWorkspaceRoot('D:\\项目', 'd:/项目/'));
+  assert.ok(sameWorkspaceRoot('\\\\host\\share\\Project', '//HOST/share/project/'));
+  assert.ok(sameWorkspaceRoot('//host/share/project', '\\\\host\\share\\Project'));
+  assert.ok(sameWorkspaceRoot('/home/Project', '/home/Project/'));
+  assert.ok(!sameWorkspaceRoot('/home/Project', '/home/project'));
+  assert.ok(!sameWorkspaceRoot('/home/Project', '//home/Project'));
+  assert.ok(!sameWorkspaceRoot('\\\\host\\share\\Project', '\\\\other\\share\\Project'));
+  assert.ok(!sameWorkspaceRoot('\\\\host\\share\\Project', '\\\\host\\other\\Project'));
+  assert.ok(!sameWorkspaceRoot('D:\\项目', 'D:\\项目\\sub'));
+  assert.ok(!sameWorkspaceRoot('relative', 'relative'));
+});
+
+test('review evidence cannot infer a command workspace from the process directory', async (t) => {
+  const files = new FileScope([process.cwd()]);
+  const reads = t.mock.method(files, 'readBytes', async () => Buffer.from('fixture'));
+  for (const cwd of ['.', '', 'scripts/..']) {
+    assert.deepEqual(await inspectReviewSources(files, { cwd, command: 'python main.py' }), []);
+  }
+  assert.equal(reads.mock.callCount(), 0);
+  const matched = await inspectReviewSources(files, {
+    cwd: files.roots[0],
+    command: 'python main.py',
+  });
+  assert.equal(matched[0].status, 'read');
+});
 
 test('Windows cd /d resolves a board generator in the actual project and rechecks its bytes', async (t) => {
   const { put, inspect } = await fixture(t);

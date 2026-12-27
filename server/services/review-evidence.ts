@@ -1,6 +1,6 @@
 import type { FilePort } from '../contracts/ports.js';
 import { createHash } from 'node:crypto';
-import { relative, resolve } from 'node:path';
+import { sameWorkspaceRoot } from './paths.js';
 import { literalLocation, reviewTargets, type ReviewLocation } from './review-command.js';
 import type { Run } from '../../shared/types.js';
 /** Reuse bounded observations only; no new disk reads and no different reviewer profile. */
@@ -82,9 +82,7 @@ export async function inspectReviewSources(
   files: FilePort,
   payload: Record<string, any>,
 ): Promise<ReviewSource[]> {
-  const folder = files.roots.findIndex(
-    (root) => typeof payload.cwd === 'string' && relative(root, resolve(payload.cwd)) === '',
-  );
+  const folder = files.roots.findIndex((root) => sameWorkspaceRoot(root, payload.cwd));
   if (folder < 0 || typeof payload.command !== 'string') return [];
   const root = files.roots[folder];
   const prefix = '@' + folder + '/';

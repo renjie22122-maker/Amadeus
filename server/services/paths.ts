@@ -3,6 +3,33 @@ import { randomUUID } from 'node:crypto';
 import { link, unlink, lstat, mkdir, readdir, open, realpath, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { assert } from '../foundation/errors.js';
+
+const driveAbsolute = /^[a-z]:[\\/]/i;
+const shareAbsolute = /^[\\/]{2}[^\\/]+[\\/][^\\/]+/;
+
+// Receipts can outlive the process that produced them. Windows considers
+// "\folder" absolute but relative() fills in the drive of the *reader*.
+// Compare only self-contained paths, without resolving missing context.
+export function sameWorkspaceRoot(root: string, cwd: unknown) {
+  if (
+    typeof root !== 'string' ||
+    typeof cwd !== 'string' ||
+    root.includes('\0') ||
+    cwd.includes('\0')
+  )
+    return false;
+  if (driveAbsolute.test(root))
+    return driveAbsolute.test(cwd) && path.win32.relative(root, cwd) === '';
+  if (shareAbsolute.test(root))
+    return shareAbsolute.test(cwd) && path.win32.relative(root, cwd) === '';
+  return (
+    path.posix.isAbsolute(root) &&
+    path.posix.isAbsolute(cwd) &&
+    !shareAbsolute.test(cwd) &&
+    path.posix.relative(root, cwd) === ''
+  );
+}
+
 export const inside = (root: string, file: string) => {
   const r = path.relative(root, file);
   return r === '' || (!r.startsWith('..' + path.sep) && r !== '..' && !path.isAbsolute(r));

@@ -315,7 +315,18 @@ try {
     'platform',
     'revealAttachment',
     'setDotCollapsed',
+    ...(process.platform === 'win32'
+      ? ['startWindowPreview', 'stopWindowPreview', 'windowFrame']
+      : []),
   ]);
+  if (process.platform === 'win32') {
+    // Exercise the actual IPC without opening a picker or capturing any window.
+    assert.equal(
+      await page.evaluate(() => window.amadeusDesktop.windowFrame('no-preview-granted')),
+      null,
+      'A window frame requires an active user-selected preview',
+    );
+  }
   assert.equal(
     await page.evaluate(() => window.amadeusDesktop.captureContext()),
     null,
