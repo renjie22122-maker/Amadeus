@@ -38,6 +38,15 @@ contextBridge.exposeInMainWorld(
       if (window !== window.top || typeof value !== 'boolean') return Promise.resolve(false);
       return ipcRenderer.invoke('amadeus:dot-collapse', value);
     },
+    dotTab(action) {
+      if (
+        window === window.top &&
+        window.location?.search === '?surface=dot' &&
+        !document.hidden &&
+        ['enter', 'leave', 'drag', 'drop', 'cancel'].includes(action)
+      )
+        ipcRenderer.send('amadeus:dot-tab', action);
+    },
     revealAttachment(id) {
       return ipcRenderer.invoke('amadeus:reveal-attachment', id);
     },

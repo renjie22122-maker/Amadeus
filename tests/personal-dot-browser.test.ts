@@ -166,3 +166,85 @@ test('floating assistant scopes drafts, modes, takeover, capture and voice to th
   assert.equal(posts.length, 4);
   assert.deepEqual(errors, []);
 });
+
+test('Dot edge strip fits both sides and reports hover before expanding on click', async (t) => {
+  const fixture = await composerFixture(t);
+  if (!fixture) return;
+  const { page, errors } = fixture;
+  await page.setViewportSize({ width: 10, height: 72 });
+  await page.route('**/api/personal/dot/status', (route) =>
+    route.fulfill({ json: { bound: true, active: true, pending: 12, approvals: 1 } }),
+  );
+  await page.evaluate(`
+    window.edgeSignals = [];
+    window.amadeusDesktop = {
+      onCommand(fn) { window.notifyDot = fn; return () => {}; },
+      dotTab(action) { window.edgeSignals.push(action); },
+      async setDotCollapsed(value) {
+        window.edgeSignals.push(value ? 'collapse' : 'expand');
+        return true;
+      }
+    };
+    window.dot();
+  `);
+  const tab = page.locator('button.dot-tab');
+  const signals = () => page.evaluate(() => (window as any).edgeSignals as string[]);
+  const fits = async (width: number) => {
+    await expect(tab).toHaveCSS('width', width + 'px');
+    await expect(tab).toHaveCSS('height', '72px');
+    const metrics = await tab.evaluate((el) => ({
+      pageWidth: document.documentElement.scrollWidth,
+      bodyWidth: document.body.scrollWidth,
+      left: el.getBoundingClientRect().left,
+      right: el.getBoundingClientRect().right,
+    }));
+    assert.deepEqual(metrics, { pageWidth: width, bodyWidth: width, left: 0, right: width });
+  };
+  await expect(tab).toHaveAttribute('data-edge', 'right');
+  await page.waitForFunction(() => typeof (window as any).notifyDot === 'function');
+  await fits(10);
+  await page.evaluate("window.notifyDot('dot-edge-left')");
+  await expect(tab).toHaveAttribute('data-edge', 'left');
+  await fits(10);
+  // React derives pointerenter/leave from the bubbling pointerover/out events.
+  // The mocked shell resizes only when the test applies its viewport change.
+  await tab.dispatchEvent('pointerover', { pointerType: 'mouse', isPrimary: true });
+  await expect.poll(signals).toContain('enter');
+  await page.setViewportSize({ width: 36, height: 72 });
+  await fits(36);
+  const badge = tab.locator('[data-state="pending"]');
+  await expect(badge).toHaveText('12');
+  await expect(badge).toBeVisible();
+  await expect(badge).toBeInViewport({ ratio: 1 });
+  await page.evaluate("window.notifyDot('dot-edge-right')");
+  await expect(tab).toHaveAttribute('data-edge', 'right');
+  await fits(36);
+  await tab.dispatchEvent('pointerout', { pointerType: 'mouse', isPrimary: true });
+  await expect.poll(signals).toContain('leave');
+  // On Windows the native window stays 36 DIP and the shell clips all but the strip.
+  await page.evaluate("window.notifyDot('dot-strip')");
+  await expect(tab).toHaveCSS('width', '10px');
+  await expect(tab.locator('svg')).toBeHidden();
+  assert.equal((await tab.boundingBox())?.x, 26);
+  await page.evaluate("window.notifyDot('dot-edge-left')");
+  await expect(tab).toHaveAttribute('data-edge', 'left');
+  assert.equal((await tab.boundingBox())?.x, 0);
+  await page.mouse.move(5, 25);
+  await page.mouse.down();
+  await page.mouse.move(15, 45);
+  await page.mouse.up();
+  await expect.poll(signals).toContain('drag');
+  await expect.poll(signals).toContain('drop');
+  await page.evaluate("window.notifyDot('dot-peek')");
+  await fits(36);
+  await expect(tab.locator('svg')).toBeVisible();
+  await page.setViewportSize({ width: 10, height: 72 });
+  await fits(10);
+  assert.ok(!(await signals()).includes('expand'));
+  await tab.click();
+  await expect.poll(signals).toContain('expand');
+  await page.setViewportSize({ width: 360, height: 590 });
+  await expect(tab).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: '发送消息' })).toBeEnabled();
+  assert.deepEqual(errors, []);
+});

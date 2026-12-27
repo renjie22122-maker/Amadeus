@@ -304,6 +304,13 @@
 
 /* Floating window: keep the header draggable and all controls in the web UI. */
 .dot-tab {
+  container-type: inline-size;
+  position: fixed;
+  inset: 0;
+  min-width: 0;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
   width: 100vw;
   height: 100dvh;
   display: flex;
@@ -312,8 +319,28 @@
   padding: 0;
   background: #29263d;
   border: 1px solid #797095;
+  border-right: 0;
   border-radius: 14px 0 0 14px;
   color: #efeaff;
+}
+.dot-tab[data-tucked='true'] {
+  width: min(10px, 100vw);
+  left: auto;
+}
+.dot-tab[data-tucked='true'][data-edge='left'] {
+  left: 0;
+  right: auto;
+}
+.dot-tab[data-edge='left'] {
+  border-right: 1px solid #797095;
+  border-left: 0;
+  border-radius: 0 14px 14px 0;
+}
+.dot-tab > * {
+  pointer-events: none;
+}
+.dot-tab:active {
+  cursor: grabbing;
 }
 .dot-tab:hover {
   background: #3e3955;
@@ -340,6 +367,33 @@
   background: #ffce77;
   color: #261800;
   padding: 0 4px;
+}
+@container (max-width: 24px) {
+  .dot-tab svg {
+    display: none;
+  }
+  .dot-tab span[data-state] {
+    width: 3px;
+    min-width: 0;
+    height: 29px;
+    max-height: 80%;
+    font-size: 0;
+    padding: 0;
+    box-shadow: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @container (min-width: 25px) {
+    .dot-tab > * {
+      animation: dot-tab-reveal 130ms ease-out;
+    }
+  }
+  @keyframes dot-tab-reveal {
+    from {
+      opacity: 0;
+      transform: scale(0.85);
+    }
+  }
 }
 .personal-dot[hidden],
 .personal-dot [hidden] {

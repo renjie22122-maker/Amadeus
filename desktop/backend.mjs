@@ -333,20 +333,30 @@ export async function requestDesktopTakeover(backend) {
 
 // Positions are fractions of the available travel on a display, never absolute
 // physical pixels. This keeps the title bar reachable after DPI/work-area changes.
-export function dotBounds(area, compact, position) {
-  const width = Math.min(430, area.width);
-  const height = Math.min(760, area.height);
+const tabHeight = 72;
+const tabWidth = 36;
+const stripWidth = 10;
+const panelWidth = 430;
+const panelHeight = 760;
+const ratio = (offset, range, fallback) =>
+  range > 0 ? Math.min(1, Math.max(0, offset / range)) : fallback;
+export function dotBounds(area, compact, position, peek = false) {
+  const width = Math.min(panelWidth, area.width);
+  const height = Math.min(panelHeight, area.height);
   const x = position?.x ?? 1;
   const y = position?.y ?? 0.5;
   const top = area.y + Math.round(y * (area.height - height));
   if (!compact) return { x: area.x + Math.round(x * (area.width - width)), y: top, width, height };
-  const tabWidth = Math.min(36, area.width);
-  const tabHeight = Math.min(72, area.height);
+  const w = Math.min(peek ? tabWidth : stripWidth, area.width);
+  const h = Math.min(tabHeight, area.height);
   return {
-    x: area.x + (x < 0.5 ? 0 : area.width - tabWidth),
-    y: top + Math.floor((height - tabHeight) / 2),
-    width: tabWidth,
-    height: tabHeight,
+    x: area.x + (x < 0.5 ? 0 : area.width - w),
+    y:
+      position?.tabY === undefined
+        ? top + Math.floor((height - h) / 2)
+        : area.y + Math.round(position.tabY * (area.height - h)),
+    width: w,
+    height: h,
   };
 }
 
@@ -362,9 +372,13 @@ export function installPersonalDot({
   enabled,
   cancelCapture,
   onLoadError,
+  clipTab = process.platform === 'win32',
 }) {
   let dot, requestedBounds;
   let compact = true;
+  let peek = false;
+  let dragging = false;
+  let peekTimer;
   let ready = false;
   let hidden = false;
   const fraction = (n) => Number.isFinite(n) && n >= 0 && n <= 1;
@@ -372,7 +386,12 @@ export function installPersonalDot({
     Number.isSafeInteger(initialPosition?.displayId) &&
     fraction(initialPosition.x) &&
     fraction(initialPosition.y)
-      ? initialPosition
+      ? {
+          displayId: initialPosition.displayId,
+          x: initialPosition.x,
+          y: initialPosition.y,
+          ...(fraction(initialPosition.tabY) ? { tabY: initialPosition.tabY } : {}),
+        }
       : undefined;
   const available = () => dot && !dot.isDestroyed();
   const dotURL = () => backend.url + '/?surface=dot';
@@ -385,9 +404,19 @@ export function installPersonalDot({
       event.senderFrame?.url === dotURL()
     );
   }
+  function syncStrip() {
+    if (compact && available() && dot.webContents.mainFrame?.url === dotURL())
+      dot.webContents.send('amadeus:command', peek || dragging ? 'dot-peek' : 'dot-strip');
+  }
   function sync() {
-    if (available() && dot.webContents.mainFrame?.url === dotURL())
-      dot.webContents.send('amadeus:command', compact ? 'dot-collapse' : 'dot-expand');
+    if (!available() || dot.webContents.mainFrame?.url !== dotURL()) return;
+    syncStrip();
+    if (compact)
+      dot.webContents.send(
+        'amadeus:command',
+        position?.x < 0.5 ? 'dot-edge-left' : 'dot-edge-right',
+      );
+    dot.webContents.send('amadeus:command', compact ? 'dot-collapse' : 'dot-expand');
   }
   function place() {
     if (!available()) return;
@@ -395,8 +424,78 @@ export function installPersonalDot({
       screen.getAllDisplays().find((d) => d.id === position?.displayId) ||
       screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     if (!position) position = { displayId: display.id, x: 1, y: 0.5 };
-    requestedBounds = dotBounds(display.workArea, compact, position);
+    // Windows clamps even frameless windows to at least 32 DIP. Clip both
+    // paint and hit testing inside the work area, including at monitor seams.
+    const clipped = clipTab && typeof dot.setShape === 'function';
+    const strip = clipped && compact && !peek;
+    requestedBounds = dotBounds(display.workArea, compact, position, peek || clipped);
     dot.setBounds(requestedBounds);
+    if (clipped) {
+      const visible = Math.min(stripWidth, requestedBounds.width);
+      dot.setShape(
+        strip
+          ? [
+              {
+                x: position.x < 0.5 ? 0 : requestedBounds.width - visible,
+                y: 0,
+                width: visible,
+                height: requestedBounds.height,
+              },
+            ]
+          : [],
+      );
+    }
+  }
+  function resetTab() {
+    clearTimeout(peekTimer);
+    peek = false;
+    dragging = false;
+  }
+  function schedulePeek(value) {
+    clearTimeout(peekTimer);
+    if (peek === value) return;
+    peekTimer = setTimeout(
+      () => {
+        if (!available() || hidden || !compact || dragging) return;
+        peek = value;
+        place();
+        syncStrip();
+      },
+      value ? 100 : 550,
+    );
+  }
+  function moveTab(drop) {
+    // Only the shell reads pointer coordinates. Keep the handle on the current
+    // monitor, even across a display seam with different DPI or a taskbar.
+    const cursor = screen.getCursorScreenPoint();
+    const { id, workArea: area } = screen.getDisplayNearestPoint(cursor);
+    const dx = cursor.x - area.x;
+    const dy = cursor.y - area.y;
+    const x = dx < area.width / 2 ? 0 : 1;
+    const tabY = ratio(dy - tabHeight / 2, area.height - tabHeight, 0.5);
+    const nearEdge = Math.min(dx, area.width - dx) <= 56;
+    if (!drop) {
+      clearTimeout(peekTimer);
+      if (!dragging) {
+        dragging = true;
+        if (clipTab) dot.setShape?.([]);
+        syncStrip();
+      }
+      const bounds = dotBounds(area, true, { x, tabY }, true);
+      if (!nearEdge) bounds.x = cursor.x - Math.floor(bounds.width / 2);
+      dot.setBounds(bounds);
+      return;
+    }
+    resetTab();
+    position = nearEdge
+      ? { displayId: id, x, tabY, y: ratio(dy - panelHeight / 2, area.height - panelHeight, 0.5) }
+      : {
+          displayId: id,
+          x: ratio(dx - panelWidth / 2, area.width - panelWidth, 0.5),
+          y: ratio(dy - 24, area.height - panelHeight, 0.5),
+        };
+    remember(position);
+    show(nearEdge);
   }
   function moved() {
     if (!available() || !ready || compact || hidden) return;
@@ -408,8 +507,6 @@ export function installPersonalDot({
     )
       return;
     const { id, workArea } = screen.getDisplayMatching(actual);
-    const ratio = (offset, range, fallback) =>
-      range > 0 ? Math.min(1, Math.max(0, offset / range)) : fallback;
     position = {
       displayId: id,
       x: ratio(actual.x - workArea.x, workArea.width - actual.width, 1),
@@ -431,6 +528,7 @@ export function installPersonalDot({
   }
   function show(collapsed = false) {
     if (!backend.url || owner.isDestroyed()) return false;
+    resetTab();
     if (collapsed) cancelCapture();
     compact = collapsed;
     hidden = false;
@@ -446,6 +544,7 @@ export function installPersonalDot({
       current.on('moved', moved);
       current.once('closed', () => {
         if (current !== dot) return;
+        resetTab();
         cancelCapture();
         dot = undefined;
       });
@@ -463,6 +562,7 @@ export function installPersonalDot({
   }
   function hide() {
     if (!available()) return;
+    resetTab();
     cancelCapture();
     compact = true;
     hidden = true;
@@ -492,6 +592,18 @@ export function installPersonalDot({
     if (typeof value !== 'boolean' || !trusted(event) || hidden) return false;
     return show(value);
   });
+  ipcMain.on('amadeus:dot-tab', (event, action) => {
+    if (!trusted(event) || !compact || hidden || !ready || dot.isMinimized()) return;
+    if (action === 'drag') moveTab(false);
+    else if (dragging && action === 'drop') moveTab(true);
+    else if (dragging && action === 'cancel') {
+      resetTab();
+      place();
+      syncStrip();
+    } else if (!dragging && (action === 'enter' || action === 'leave')) {
+      schedulePeek(action === 'enter');
+    }
+  });
   ipcMain.on('amadeus:open-agent', (event, id) => {
     if (
       !trusted(event) ||
@@ -503,9 +615,14 @@ export function installPersonalDot({
     if (id !== undefined && (typeof id !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(id))) return;
     openAgent(id ? 'open-conversation:' + id : 'personal');
   });
+  function displayChanged() {
+    resetTab();
+    place();
+    syncStrip();
+  }
   for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) {
-    screen.on(event, place);
-    owner.once('closed', () => screen.removeListener(event, place));
+    screen.on(event, displayChanged);
+    owner.once('closed', () => screen.removeListener(event, displayChanged));
   }
   return { show, toggle, hide, trusted };
 }

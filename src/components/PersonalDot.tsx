@@ -25,6 +25,7 @@ type Desktop = {
   onCommand?: (fn: (command: string) => void) => () => void;
   openAgent?: (conversationId?: string) => void;
   setDotCollapsed?: (value: boolean) => Promise<boolean>;
+  dotTab?: (action: 'enter' | 'leave' | 'drag' | 'drop' | 'cancel') => void;
   openWritingApps?: () => Promise<void>;
   captureContext?: () => Promise<string | null>;
 };
@@ -198,8 +199,72 @@ function DotHistory({ snapshot, visible }: { snapshot: DotSnapshot; visible: boo
   );
 }
 
+function DotTab({
+  edge,
+  tucked,
+  status,
+  open,
+}: {
+  edge: 'left' | 'right';
+  tucked: boolean;
+  status: DotSnapshot;
+  open: () => void;
+}) {
+  const pointer = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null);
+  const skipClick = useRef(false);
+  const tab = desktop()?.dotTab;
+  function finish(id: number, cancelled: boolean) {
+    const start = pointer.current;
+    if (!start || start.id !== id) return;
+    pointer.current = null;
+    if (start.moved) {
+      skipClick.current = true;
+      tab?.(cancelled ? 'cancel' : 'drop');
+    }
+  }
+  return (
+    <button
+      className="dot-tab"
+      data-edge={edge}
+      data-tucked={tucked}
+      aria-label="展开 Amadeus Dot"
+      title="点击展开 · 沿边拖动调整位置 · 拖到桌面打开 · Ctrl+Alt+Shift+D"
+      onPointerEnter={() => tab?.('enter')}
+      onPointerLeave={() => tab?.('leave')}
+      onPointerDown={(event) => {
+        skipClick.current = false;
+        if (!tab || !event.isPrimary || event.button !== 0) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        pointer.current = { id: event.pointerId, x: event.screenX, y: event.screenY, moved: false };
+      }}
+      onPointerMove={(event) => {
+        const start = pointer.current;
+        if (!start || start.id !== event.pointerId) return;
+        if (!start.moved && Math.hypot(event.screenX - start.x, event.screenY - start.y) < 5)
+          return;
+        start.moved = true;
+        tab?.('drag');
+      }}
+      onPointerUp={(event) => finish(event.pointerId, false)}
+      onPointerCancel={(event) => finish(event.pointerId, true)}
+      onLostPointerCapture={(event) => finish(event.pointerId, true)}
+      onClick={(event) => {
+        if (event.detail === 0 || !skipClick.current) open();
+        skipClick.current = false;
+      }}
+    >
+      <Sparkles size={17} />
+      <span data-state={status.pending ? 'pending' : status.active ? 'active' : 'idle'}>
+        {status.pending ? Math.min(99, status.pending) : ''}
+      </span>
+    </button>
+  );
+}
+
 export function PersonalDot() {
   const [compact, setCompact] = useState(true);
+  const [edge, setEdge] = useState<'left' | 'right'>('right');
+  const [tucked, setTucked] = useState(false);
   const [hidden, setHidden] = useState(document.hidden);
   const [voice, setVoice] = useState(false);
   const [mode, setMode] = useState('聊天');
@@ -261,6 +326,9 @@ export function PersonalDot() {
   }, [compact, fold]);
   useEffect(() => {
     const off = desktop()?.onCommand?.((command) => {
+      if (command === 'dot-strip' || command === 'dot-peek') setTucked(command === 'dot-strip');
+      if (command === 'dot-edge-left' || command === 'dot-edge-right')
+        setEdge(command === 'dot-edge-left' ? 'left' : 'right');
       if (command === 'dot-expand' || command === 'dot-collapse')
         showCompact(command === 'dot-collapse');
     });
@@ -391,17 +459,7 @@ export function PersonalDot() {
   return (
     <>
       {compact && (
-        <button
-          className="dot-tab"
-          aria-label="展开 Amadeus Dot"
-          title="展开 Amadeus Dot · Ctrl+Alt+Shift+D"
-          onClick={() => void fold(false)}
-        >
-          <Sparkles size={17} />
-          <span data-state={status.pending ? 'pending' : status.active ? 'active' : 'idle'}>
-            {status.pending ? Math.min(99, status.pending) : ''}
-          </span>
-        </button>
+        <DotTab edge={edge} tucked={tucked} status={status} open={() => void fold(false)} />
       )}
       <div className="personal-dot" hidden={compact}>
         <header className="dot-heading">
@@ -428,7 +486,11 @@ export function PersonalDot() {
           >
             <ArrowUpRight size={16} />
           </button>
-          <button aria-label="收起到屏幕边缘" title="收起 · Esc" onClick={() => void fold(true)}>
+          <button
+            aria-label="收起到屏幕边缘"
+            title="收进屏幕边缘 · Esc"
+            onClick={() => void fold(true)}
+          >
             <PanelRightClose size={16} />
           </button>
         </header>

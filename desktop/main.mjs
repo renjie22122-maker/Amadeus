@@ -148,6 +148,8 @@ else {
             width: 430,
             height: 760,
             frame: false,
+            // Keep the native hit region aligned with Dot's visible edge.
+            thickFrame: false,
             resizable: false,
             show: false,
             title: 'Amadeus Dot',

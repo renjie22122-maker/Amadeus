@@ -366,6 +366,7 @@ try {
   assert.equal(await page.locator('.chat-navigation .workspace-navigation button svg').count(), 8);
   assert.deepEqual(await page.evaluate(() => Object.keys(window.amadeusDesktop).sort()), [
     'captureContext',
+    'dotTab',
     'onCommand',
     'openAgent',
     'openMenu',
@@ -443,18 +444,16 @@ try {
       .click(),
   );
   await page.locator('.security-center .protection-grid > section').nth(3).waitFor();
-  await page
-    .locator('.security-center input[type=file]')
-    .setInputFiles({
-      name: 'example.sarif',
-      mimeType: 'application/json',
-      buffer: Buffer.from(
-        JSON.stringify({
-          version: '2.1.0',
-          runs: [{ tool: { driver: { name: 'Sample' } }, results: [{ level: 'warning' }] }],
-        }),
-      ),
-    });
+  await page.locator('.security-center input[type=file]').setInputFiles({
+    name: 'example.sarif',
+    mimeType: 'application/json',
+    buffer: Buffer.from(
+      JSON.stringify({
+        version: '2.1.0',
+        runs: [{ tool: { driver: { name: 'Sample' } }, results: [{ level: 'warning' }] }],
+      }),
+    ),
+  });
   await page.locator('.security-center [aria-live]').filter({ hasText: 'warning 1' }).waitFor();
   await page.keyboard.press('Control+k');
   await page.waitForFunction(
@@ -487,6 +486,44 @@ try {
     desktop.windows().find((candidate) => candidate !== page) ||
     (await desktop.waitForEvent('window', { timeout: 30000 }));
   const tab = dotPage.getByRole('button', { name: '展开 Amadeus Dot' });
+  const edgeTab = dotPage.locator('button.dot-tab');
+  async function checkEdgeTab(width) {
+    await dotPage.waitForFunction(
+      (target) => {
+        const button = document.querySelector('button.dot-tab');
+        return (
+          button?.getClientRects().length &&
+          document.querySelector('.personal-dot')?.hidden &&
+          Math.abs(button.getBoundingClientRect().width - target) <= 1 &&
+          Math.abs(innerHeight - 72) <= 1
+        );
+      },
+      width,
+      { polling: 50, timeout: 6000 },
+    );
+    const { bounds, area } = await desktop.evaluate(({ BrowserWindow, screen }) => {
+      const dot = BrowserWindow.getAllWindows().find((w) =>
+        w.webContents.getURL().endsWith('/?surface=dot'),
+      );
+      const bounds = dot.getContentBounds();
+      return { bounds, area: screen.getDisplayMatching(bounds).workArea };
+    });
+    // Fractional Windows display scales can round the position by one DIP.
+    const nativeWidth = process.platform === 'win32' ? 36 : width;
+    assert.ok(Math.abs(bounds.width - nativeWidth) <= 1, 'Dot content width: ' + bounds.width);
+    assert.ok(Math.abs(bounds.height - 72) <= 1, 'Dot content height: ' + bounds.height);
+    const tabBox = await edgeTab.boundingBox();
+    const left = bounds.x - area.x + tabBox.x;
+    const right = area.width - left - tabBox.width;
+    assert.ok(Math.min(Math.abs(left), Math.abs(right)) <= 2, 'Dot must dock to a work area edge');
+  }
+  // Moving the physical pointer onto a ten-DIP edge is unreliable on desktop
+  // runners. Deliver both native and React pointer transitions to the button.
+  // The renderer, IPC, delayed collapse and native window resizing remain real.
+  async function tabPointer(inside) {
+    for (const type of inside ? ['pointerover', 'pointerenter'] : ['pointerout', 'pointerleave'])
+      await edgeTab.dispatchEvent(type, { pointerType: 'mouse', isPrimary: true });
+  }
   await dotPage.locator('.personal-dot:not([hidden])').waitFor();
   await dotPage.getByRole('button', { name: '收起到屏幕边缘' }).click();
   await tab.click();
@@ -529,9 +566,17 @@ try {
   await dotPage.getByRole('button', { name: '采纳到原文' }).click();
   assert.equal(await source.inputValue(), 'Revised paragraph.');
   await dotPage.getByRole('button', { name: '撤销上次采纳' }).click();
+  enter('Dot edge tab, hover and draft recovery');
   await assistantMenu('展开或收起 Amadeus Dot');
   await tab.waitFor();
-  await assistantMenu('展开或收起 Amadeus Dot');
+  await tabPointer(false);
+  await checkEdgeTab(10);
+  await tabPointer(true);
+  await checkEdgeTab(36);
+  await tabPointer(false);
+  await checkEdgeTab(10);
+  await tab.click();
+  await dotPage.locator('.personal-dot:not([hidden])').waitFor();
   await source.waitFor();
   assert.equal(await source.inputValue(), 'First paragraph.');
   await dotPage.getByRole('button', { name: '聊天', exact: true }).click();

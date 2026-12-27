@@ -7,7 +7,7 @@ import { dotBounds, installPersonalDot } from './backend.mjs';
 
 const first = { id: 1, workArea: { x: 0, y: 0, width: 1400, height: 900 } };
 const second = { id: 2, workArea: { x: -1280, y: 20, width: 1280, height: 800 } };
-function shell(initialPosition) {
+function shell(initialPosition, clipTab = false) {
   const backend = { url: 'http://127.0.0.1:8810' };
   const ipcMain = Object.assign(new EventEmitter(), {
     handle(name, fn) {
@@ -29,9 +29,9 @@ function shell(initialPosition) {
   };
   const screen = Object.assign(new EventEmitter(), {
     getAllDisplays: () => state.displays,
-    getDisplayNearestPoint: () => first,
+    getDisplayNearestPoint: ({ x }) => (x < 0 && state.displays.includes(second) ? second : first),
     getDisplayMatching: ({ x }) => (x < 0 ? second : first),
-    getCursorScreenPoint: () => ({ x: 10, y: 20 }),
+    getCursorScreenPoint: () => state.pointer || { x: 10, y: 20 },
   });
   const owner = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
@@ -47,6 +47,7 @@ function shell(initialPosition) {
     screen,
     ipcMain,
     initialPosition,
+    clipTab,
     create() {
       state.windows++;
       dot = Object.assign(new EventEmitter(), {
@@ -76,6 +77,9 @@ function shell(initialPosition) {
           state.visible = false;
         },
         getBounds: () => state.bounds,
+        setShape: (rects) => {
+          state.shape = rects;
+        },
         setBounds: (b) => {
           state.bounds = b;
         },
@@ -119,7 +123,7 @@ test('Dot reuse, fold, show and hide preserve one renderer and synchronize late 
   assert.equal(open(), true);
   control.toggle();
   assert.equal(state.commands.at(-1), 'dot-collapse');
-  assert.equal(state.bounds.width, 36);
+  assert.equal(state.bounds.width, 10);
   assert.equal(state.focus, false);
   control.toggle();
   assert.equal(state.bounds.width, 430);
@@ -134,6 +138,116 @@ test('Dot reuse, fold, show and hide preserve one renderer and synchronize late 
   assert.equal(state.windows, 1);
   assert.equal(state.loads, 1);
   assert.ok(state.focus && state.visible);
+});
+
+test('Dot shrinks the actual window, previews without focus and cancels stale hover timers', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = shell();
+  const { state, control, ipcMain, event, owner } = f;
+  const tab = (action, source = event()) => ipcMain.emit('amadeus:dot-tab', source, action);
+  control.show(true);
+  f.dot.emit('ready-to-show');
+  assert.deepEqual(state.bounds, { x: 1390, y: 414, width: 10, height: 72 });
+  tab('enter', event(owner));
+  tab('enter', { ...event(), senderFrame: { ...event().senderFrame } });
+  tab('enter');
+  tab('leave');
+  t.mock.timers.tick(120);
+  assert.equal(state.bounds.width, 10);
+  tab('enter');
+  t.mock.timers.tick(120);
+  assert.deepEqual(state.bounds, { x: 1364, y: 414, width: 36, height: 72 });
+  assert.ok(!state.focus);
+  tab('leave');
+  t.mock.timers.tick(380);
+  tab('enter');
+  t.mock.timers.tick(300);
+  assert.equal(state.bounds.width, 36);
+  tab('leave');
+  t.mock.timers.tick(600);
+  assert.equal(state.bounds.width, 10);
+  tab('enter');
+  control.toggle();
+  t.mock.timers.tick(600);
+  tab('drag');
+  tab('drop');
+  assert.equal(state.bounds.width, 430);
+  assert.ok(state.focus);
+  control.hide();
+  tab('enter');
+  t.mock.timers.tick(600);
+  assert.ok(!state.visible);
+  assert.deepEqual(state.saved, []);
+});
+
+test('Windows strip clips all but ten DIP from hit testing on either side of a shared seam', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const x of [0, 1]) {
+    const f = shell({ displayId: x ? 2 : 1, x, y: 0.5 }, true);
+    const { state, control, ipcMain, event } = f;
+    const tab = (action) => ipcMain.emit('amadeus:dot-tab', event(), action);
+    control.show(true);
+    f.dot.emit('ready-to-show');
+    const shape = [{ x: x ? 26 : 0, y: 0, width: 10, height: 72 }];
+    assert.equal(state.bounds.x, x ? -36 : 0);
+    assert.deepEqual(state.shape, shape);
+    tab('enter');
+    t.mock.timers.tick(120);
+    assert.deepEqual(state.shape, []);
+    assert.equal(state.commands.at(-1), 'dot-peek');
+    tab('leave');
+    t.mock.timers.tick(560);
+    assert.deepEqual(state.shape, shape);
+    assert.equal(state.commands.at(-1), 'dot-strip');
+    tab('drag');
+    assert.deepEqual(state.shape, []);
+    tab('cancel');
+    assert.deepEqual(state.shape, shape);
+    control.toggle();
+    assert.deepEqual(state.shape, []);
+    assert.equal(state.bounds.width, 430);
+  }
+});
+
+test('Dot tab drags independently on both edges, restores its height and opens on a free drop', () => {
+  const f = shell();
+  const { state, control, ipcMain, event } = f;
+  const tab = (action, source = event()) => ipcMain.emit('amadeus:dot-tab', source, action);
+  control.show(true);
+  f.dot.emit('ready-to-show');
+  const start = state.bounds;
+  state.pointer = { x: -1275, y: 115 };
+  tab('drag', event(f.owner));
+  tab('drop');
+  assert.deepEqual(state.bounds, start);
+  tab('drag');
+  assert.equal(state.bounds.x, -1280);
+  tab('cancel');
+  assert.deepEqual(state.bounds, start);
+  tab('drag');
+  tab('drop');
+  assert.deepEqual(state.bounds, { x: -1280, y: 79, width: 10, height: 72 });
+  assert.ok(state.commands.includes('dot-edge-left'));
+  assert.equal(state.saved.length, 1);
+  const restarted = shell(state.saved[0]);
+  restarted.control.show(true);
+  assert.deepEqual(restarted.state.bounds, state.bounds);
+  control.toggle();
+  assert.deepEqual(state.bounds, { x: -1280, y: 20, width: 430, height: 760 });
+  control.toggle();
+  assert.equal(state.bounds.y, 79);
+  state.pointer = { x: 1398, y: 897 };
+  tab('drag');
+  tab('drop');
+  assert.deepEqual(state.bounds, { x: 1390, y: 828, width: 10, height: 72 });
+  assert.equal(state.commands.at(-2), 'dot-edge-right');
+  state.pointer = { x: 770, y: 78 };
+  tab('drag');
+  tab('drop');
+  assert.deepEqual(state.bounds, { x: 555, y: 54, width: 430, height: 760 });
+  assert.equal(state.commands.at(-1), 'dot-expand');
+  assert.equal(state.loads, 1);
+  assert.ok(state.focus);
 });
 
 test('Dot navigation accepts only the trusted surface and a single conversation identifier', () => {
@@ -218,14 +332,21 @@ test('preload requires an active main-window gesture to reveal Dot and synchroni
   assert.equal(await api.showDot(), false);
   document.hidden = false;
   assert.equal(await api.showDot(), true);
+  api.dotTab('enter');
   window.location.search = '?surface=dot';
   api.onCommand(() => {});
+  api.dotTab('untrusted-action');
+  api.dotTab('enter');
+  document.hidden = true;
+  api.dotTab('drag');
+  document.hidden = false;
   api.openAgent('invalid/path');
   api.openAgent('chat-7');
   assert.deepEqual(calls, [
     ['amadeus:show-dot'],
     ['on', 'amadeus:command'],
     ['amadeus:dot-ready'],
+    ['amadeus:dot-tab', 'enter'],
     ['amadeus:open-agent', 'chat-7'],
   ]);
 });
