@@ -32,7 +32,13 @@ export async function deliverFile(
   name: string,
   source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
   signal?: AbortSignal,
-  presentation?: { event: 'interaction.frame'; adapter: string; capability: string; tool: string },
+  presentation?: {
+    event: 'interaction.frame';
+    adapter: string;
+    capability: string;
+    tool: string;
+    observation?: ReturnType<typeof import('./interaction-observation.js').observationMetadata>;
+  },
 ) {
   const key = id(),
     folder = join(dirname(store.path), 'attachments', key);

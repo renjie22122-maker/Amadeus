@@ -31,8 +31,8 @@ export function TeamManagement({
       <strong>{zh ? '团队管理职责' : 'Team management responsibilities'}</strong>
       <p className="muted">
         {zh
-          ? '这是管理分工，不是成员人数，也不是专业角色模板。实际成员及任务见本轮「协作关系与成员」。'
-          : 'These are management responsibilities, not member counts or a professional role template. Actual members and tasks appear in this round’s collaboration view.'}
+          ? '同一成员可以兼任多项职责。输入 /swarm 查看成员分工、进度和待处理事项。'
+          : 'One agent can hold multiple roles. Use /swarm to view assignments, progress and pending decisions.'}
       </p>
       {groupManagementRoles(team.roles).map((group) => (
         <div className="team-management-owner" key={group.member}>
@@ -55,8 +55,8 @@ export function TeamManagement({
         <summary>{zh ? '调整管理分工（可选）' : 'Adjust responsibilities (optional)'}</summary>
         <p className="muted">
           {zh
-            ? '移交给已有成员，不创建新 Agent，也不扩大权限。复核职责不等于已完成独立验证。'
-            : 'Transfer to an existing member; no new agent or permissions. A reviewer role does not establish independent verification.'}
+            ? '仅可移交给现有活跃成员，权限保持不变。独立验证需要实际复核记录。'
+            : 'Choose an active member. Permissions stay unchanged. Independent verification requires actual review records.'}
         </p>
         {Object.entries(team.roles).map(([role, owner]) => {
           const targets = members.filter(

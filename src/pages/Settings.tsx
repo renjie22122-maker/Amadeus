@@ -8,7 +8,7 @@ import {
   type VideoAccountSettingsHandle,
 } from '../components/VideoAccountSettings';
 import { RetrievalSettings } from '../components/RetrievalSettings';
-import { ToolEcosystemSettings } from '../components/ToolEcosystemSettings';
+import { BuiltinAdapters, ToolEcosystemSettings } from '../components/ToolEcosystemSettings';
 import { McpConnectionSettings } from '../components/McpConnectionSettings';
 import { McpExamples } from '../components/McpExamples';
 import { ApprovalSettings } from '../components/ApprovalSettings';
@@ -18,10 +18,18 @@ import { reasoningName } from '../reasoning';
 import { PlugZap, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useEffect, useState, useRef } from 'react';
 import { api } from '../api';
-export function SettingsPage({ build, settings, t, refresh, notify, language }: any) {
+export function SettingsPage({
+  build,
+  settings,
+  t,
+  refresh,
+  notify,
+  language,
+  initialSection = 'models',
+}: any) {
   const videoAccounts = useRef<VideoAccountSettingsHandle>(null);
   const [base, setBase] = useState(settings);
-  const [section, setSection] = useState('models');
+  const [section, setSection] = useState<string>(initialSection);
   const zh = language === 'zh';
   const [value, setValue] = useState(() => structuredClone(settings)),
     [selected, setSelected] = useState(settings.defaultProfileId),
@@ -981,6 +989,7 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
                 ? 'Trust the configured executable or remote endpoint before enabling. Discovery and tool calls require approval.'
                 : '启用前请确认信任本地程序或远程服务。发现工具和调用工具仍需审批。'}
             </p>
+            <BuiltinAdapters value={value} setValue={setValue} zh={language === 'zh'} />
             <McpExamples
               zh={language === 'zh'}
               add={(server) => setValue({ ...value, mcp: [...value.mcp, server] })}
@@ -1101,14 +1110,23 @@ export function SettingsPage({ build, settings, t, refresh, notify, language }: 
                   <label className="checkbox">
                     <input
                       type="checkbox"
+                      id={'mcp-enabled-' + index}
                       checked={server.enabled}
                       onChange={(e) => {
                         if (
                           e.target.checked &&
                           !confirm(
-                            server.transport === 'http'
-                              ? 'Trust this endpoint to receive MCP requests and the configured credential?'
-                              : 'Trust this executable to run with host user permissions?',
+                            server.builtin === 'computer'
+                              ? language === 'zh'
+                                ? '允许助手按当前审批规则观察和操作真实 Windows 桌面？'
+                                : 'Allow observation and control of your Windows desktop under existing approval rules?'
+                              : server.builtin === 'browser'
+                                ? language === 'zh'
+                                  ? '允许助手按当前审批规则通过本机网络使用独立浏览器？'
+                                  : 'Allow a dedicated browser using the host network under existing approval rules?'
+                                : server.transport === 'http'
+                                  ? 'Trust this endpoint to receive MCP requests and the configured credential?'
+                                  : 'Trust this executable to run with host user permissions?',
                           )
                         )
                           return;

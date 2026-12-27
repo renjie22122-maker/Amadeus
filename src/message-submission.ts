@@ -1,5 +1,6 @@
 export interface SubmittedMessage {
   clientMessageId: string;
+  commandMode?: import('../shared/command-modes').CommandMode;
   text: string;
   origin: 'user' | 'resume';
   attachmentIds: string[];

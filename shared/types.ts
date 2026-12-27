@@ -241,6 +241,7 @@ export interface ContextSample {
   toolsDigest: string;
 }
 export interface Run {
+  commandMode?: import('./command-modes.js').CommandMode;
   scheduledTaskId?: string;
   termination?: {
     code: string;

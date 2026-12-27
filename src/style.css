@@ -15,3 +15,6 @@
 @import './styles/workbench.css';
 @import './styles/navigation.css';
 @import './styles/media-viewer.css';
+@import './styles/inline-completion.css';
+@import './styles/swarm.css';
+@import './styles/commands.css';

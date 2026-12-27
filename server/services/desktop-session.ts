@@ -1,5 +1,7 @@
 import sharp from 'sharp';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { captureRegion, watchWindow } from './desktop-watch.js';
 import { z } from 'zod';
 export const computerActionSchema = {
   action: z.enum([
@@ -8,6 +10,8 @@ export const computerActionSchema = {
     'activate',
     'cursor',
     'screenshot',
+    'watch',
+    'point',
     'click',
     'double_click',
     'move',
@@ -37,6 +41,10 @@ export const computerActionSchema = {
     .optional(),
   scale: z.number().min(1).max(4).default(1),
   observeAfter: z.boolean().default(false),
+  visualAfter: z.boolean().default(false),
+  until: z.enum(['stable', 'change', 'change_then_stable']).default('stable'),
+  intervalMs: z.number().int().min(150).max(2000).default(300),
+  maxFrames: z.number().int().min(2).max(12).default(6),
   condition: z
     .object({
       name: z.string().max(500).optional(),
@@ -81,9 +89,9 @@ export const computerActionSchema = {
 };
 // Each MCP connection owns its observations. IDs cannot be used in another session.
 export function createDesktopSession(
-  native: (args: Record<string, unknown>) => Promise<any>,
+  native: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<any>,
   now = Date.now,
-  sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+  sleep = (ms: number, signal?: AbortSignal): Promise<void> => delay(ms, undefined, { signal }),
 ) {
   const images = new Map<
     string,
@@ -144,24 +152,44 @@ export function createDesktopSession(
       controls: result.controls.map((e: any, elementIndex: number) => ({ ...e, elementIndex })),
     };
   }
-  async function observe(windowId: string, maxControls: number) {
-    return remember(await native({ action: 'inspect', windowId, maxControls }), windowId);
+  async function observe(windowId: string, maxControls: number, signal?: AbortSignal) {
+    return remember(await native({ action: 'inspect', windowId, maxControls }, signal), windowId);
   }
-  return async (raw: unknown) => {
+  return async (raw: unknown, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
     const a = z.object(computerActionSchema).strict().parse(raw);
     if (!['windows', 'cursor', 'screenshot'].includes(a.action) && !a.windowId)
       throw Error('DESKTOP_TARGET: select a window from windows first.');
     for (const [id, v] of observations) if (now() - v.at > 60_000) observations.delete(id);
-    if (a.region && a.action !== 'screenshot')
+    if (a.region && a.action !== 'screenshot' && a.action !== 'watch' && !a.visualAfter)
       throw Error('DESKTOP_REGION: region only applies to screenshots.');
+    if (
+      a.visualAfter &&
+      ['windows', 'cursor', 'inspect', 'screenshot', 'watch', 'point', 'wait_for'].includes(
+        a.action,
+      )
+    )
+      throw Error('DESKTOP_VISUAL: visualAfter requires a single window interaction.');
+    if (a.action === 'watch' && (a.condition || a.observeAfter))
+      throw Error('DESKTOP_VISUAL: use wait_for for UI Automation controls.');
+    if (a.action === 'watch' || a.visualAfter) {
+      const minimum = a.until === 'change' ? 2 : a.until === 'stable' ? 3 : 4;
+      if (a.maxFrames < minimum || a.timeoutMs <= a.intervalMs * (minimum - 1))
+        throw Error('DESKTOP_VISUAL: allow enough frames and time for the visual condition.');
+      if (
+        a.region &&
+        Math.round(a.region.width * a.scale) * Math.round(a.region.height * a.scale) > 16_000_000
+      )
+        throw Error('DESKTOP_REGION: output exceeds 16 million pixels.');
+    }
     if (a.action === 'wait_for' && !a.condition)
       throw Error('DESKTOP_CONDITION: wait_for requires an explicit condition.');
-    async function finish(result: any) {
+    async function verifyControls(result: any) {
       const started = now();
       if (!a.condition && !a.observeAfter) return result;
       try {
         do {
-          const observation = await observe(a.windowId!, a.maxControls);
+          const observation = await observe(a.windowId!, a.maxControls, signal);
           if (!a.condition) return { ...result, observation, applicationEffectVerified: false };
           const { state, ...match } = a.condition;
           const found = observation.controls.some(
@@ -186,9 +214,10 @@ export function createDesktopSession(
               guidance:
                 'Condition not confirmed. Inspect before deciding what to do; no input was replayed.',
             };
-          await sleep(Math.min(250, Math.max(0, a.timeoutMs - (now() - started))));
+          await sleep(Math.min(250, Math.max(0, a.timeoutMs - (now() - started))), signal);
         } while (true);
       } catch {
+        signal?.throwIfAborted();
         return {
           ...result,
           verification: { status: 'observation_failed' },
@@ -197,10 +226,58 @@ export function createDesktopSession(
         };
       }
     }
+    async function finish(result: any) {
+      const started = now();
+      const state = await verifyControls(result);
+      if (!a.visualAfter && a.action !== 'watch') return state;
+      signal?.throwIfAborted();
+      const windowId = a.windowId!;
+      images.clear();
+      if (a.action === 'watch') observations.clear();
+      const timeoutMs = Math.max(0, a.timeoutMs - Math.max(0, now() - started));
+      const { frame, visual } = await watchWindow(
+        { ...a, timeoutMs, windowId },
+        native,
+        now,
+        sleep,
+        signal,
+        result.processId,
+      );
+      const summary = {
+        ...state,
+        action: a.action,
+        windowId,
+        applicationEffectVerified: false,
+        visual,
+      };
+      if (!frame)
+        return {
+          ...summary,
+          guidance:
+            'No usable frame. Inspect the target again. Do not replay an input after an unknown result.',
+        };
+      try {
+        const picture = await screenshot(frame);
+        signal?.throwIfAborted();
+        return { ...picture, ...summary };
+      } catch {
+        signal?.throwIfAborted();
+        return {
+          ...summary,
+          visual: { ...visual, status: 'observation_failed', code: 'CAPTURE_OUTPUT' },
+          guidance: 'Image unavailable. Inspect again without replaying input.',
+        };
+      }
+    }
+    if (a.action === 'watch') return finish({ inputDispatched: false });
     if (a.action === 'wait_for') return finish({ action: a.action, inputDispatched: false });
-    if (a.action === 'click_image') {
+    function act(data: Record<string, unknown>) {
+      signal?.throwIfAborted();
+      return native(data, signal);
+    }
+    if (a.action === 'click_image' || a.action === 'point') {
       const image = a.screenshotId && images.get(a.screenshotId);
-      if (!image || image.windowId !== a.windowId || now() - image.at > 60000)
+      if (!image || image.windowId !== a.windowId || now() - image.at >= 60000)
         throw Error('DESKTOP_STALE: capture the target again.');
       if (
         a.x === undefined ||
@@ -211,15 +288,39 @@ export function createDesktopSession(
         a.y >= image.height
       )
         throw Error('DESKTOP_POINT: image pixel is outside the observed screenshot.');
+      const screenX = Math.floor(image.x + a.x / image.scaleX);
+      const screenY = Math.floor(image.y + a.y / image.scaleY);
+      if (a.action === 'point') {
+        if (a.observeAfter || a.condition || !image.capture.processId)
+          throw Error('DESKTOP_POINT: require a window screenshot with a confirmed process.');
+        const check = await act({
+          action: 'point',
+          windowId: a.windowId,
+          expectedCapture: image.capture,
+        });
+        const remaining = 60000 - (now() - image.at);
+        if (!check?.geometryMatched || remaining <= 0 || images.get(a.screenshotId!) !== image)
+          throw Error('DESKTOP_STALE: capture the target again.');
+        return {
+          action: 'point',
+          windowId: a.windowId,
+          screenshotId: a.screenshotId,
+          inputDispatched: false,
+          point: { x: a.x, y: a.y, screenX, screenY },
+          width: image.width,
+          height: image.height,
+          expiresInSeconds: Math.ceil(remaining / 1000),
+        };
+      }
       images.clear();
       observations.clear();
       return finish(
-        await native({
+        await act({
           action: 'click',
           windowId: a.windowId,
           button: a.button,
-          x: Math.floor(image.x + a.x / image.scaleX),
-          y: Math.floor(image.y + a.y / image.scaleY),
+          x: screenX,
+          y: screenY,
           expectedCapture: image.capture,
           pointerDurationMs: a.pointerDurationMs,
         }),
@@ -232,7 +333,7 @@ export function createDesktopSession(
       const previous = saved.controls[a.elementIndex];
       if (!previous?.runtimeId || previous.password || !previous.enabled)
         throw Error('DESKTOP_ELEMENT: unavailable, disabled or protected control.');
-      const fresh = await native({ action: 'inspect', windowId: a.windowId, maxControls: 1000 });
+      const fresh = await act({ action: 'inspect', windowId: a.windowId, maxControls: 1000 });
       const current = fresh.controls.find(
         (e: any) => JSON.stringify(e.runtimeId) === JSON.stringify(previous.runtimeId),
       );
@@ -251,7 +352,7 @@ export function createDesktopSession(
         throw Error('DESKTOP_TEXT: set_value requires literal text.');
       if (a.action !== 'click_element')
         return finish(
-          await native({
+          await act({
             action: a.action,
             windowId: a.windowId,
             text: a.text,
@@ -261,7 +362,7 @@ export function createDesktopSession(
           }),
         );
       return finish(
-        await native({
+        await act({
           action: 'click',
           windowId: a.windowId,
           button: a.button,
@@ -287,21 +388,19 @@ export function createDesktopSession(
       observations.clear();
       images.clear();
     }
-    const result = await native(a);
+    const result = await act(a);
     if (a.action === 'inspect') return remember(result, a.windowId!);
-    if (a.action === 'screenshot' && (a.region || a.scale !== 1)) {
-      const region = a.region || { x: 0, y: 0, width: result.width, height: result.height };
-      if (
-        region.x + region.width > result.width ||
-        region.y + region.height > result.height ||
-        region.width * region.height * a.scale * a.scale > 16000000
-      )
-        throw Error('DESKTOP_REGION: crop exceeds capture or output exceeds 16 million pixels.');
-      const width = Math.round(region.width * a.scale),
-        height = Math.round(region.height * a.scale);
+    if (a.action === 'screenshot') return screenshot(result);
+    if (['windows', 'cursor'].includes(a.action)) return result;
+    return finish(result);
+
+    async function screenshot(result: any) {
+      const { crop: region, width, height } = captureRegion(result, a.region, a.scale);
+      if (!a.region && result.width === width && result.height === height)
+        return saveImage(result, result, a.windowId);
       const image = await sharp(Buffer.from(result.image, 'base64'))
         .extract({ left: region.x, top: region.y, width: region.width, height: region.height })
-        .resize(width, height)
+        .resize(width, height, { fit: 'fill' })
         .png()
         .toBuffer();
       return saveImage(
@@ -322,8 +421,5 @@ export function createDesktopSession(
         a.windowId,
       );
     }
-    if (a.action === 'screenshot') return saveImage(result, result, a.windowId);
-    if (['windows', 'cursor'].includes(a.action)) return result;
-    return finish(result);
   };
 }

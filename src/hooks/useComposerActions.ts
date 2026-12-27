@@ -127,7 +127,11 @@ export function useComposerActions({
         creating.current = null;
       }));
   }
-  async function submit(resume?: string, retry?: PendingMessage) {
+  async function submit(
+    resume?: string,
+    retry?: PendingMessage,
+    commandMode?: import('../../shared/command-modes').CommandMode,
+  ) {
     if (busy.current || (selected && !retry && readPending(selected))) return;
     if (
       !retry &&
@@ -137,6 +141,7 @@ export function useComposerActions({
       return;
     const body = retry?.body || createSubmission(draft, detail?.attachments || [], zh, resume);
     if (!body) return;
+    if (commandMode && !resume && !retry) body.commandMode = commandMode;
     const record = retry ?? { body, draft: body.origin === 'user' ? draft : '' };
     busy.current = true;
     setSending(true);
@@ -234,7 +239,8 @@ export function useComposerActions({
     },
     startVoice: !!selected && selected === microphoneTarget && detail?.conversation.id === selected,
     voiceStarted: () => setMicrophoneTarget(null),
-    send: (resume?: string) => submit(resume),
+    send: (resume?: string, commandMode?: import('../../shared/command-modes').CommandMode) =>
+      submit(resume, undefined, commandMode),
     retrySend: () => {
       if (pending) void submit(undefined, pending);
     },

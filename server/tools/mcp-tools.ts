@@ -1,3 +1,6 @@
+import { observationMetadata } from '../services/interaction-observation.js';
+import { interactionTarget } from '../../shared/command-modes.js';
+import { checkInteractionCall } from '../services/command-mode.js';
 import { deliverFile } from '../services/file-delivery.js';
 import { z } from 'zod';
 import { basename } from 'node:path';
@@ -22,11 +25,17 @@ export function installMcp(registry: ToolRegistry) {
           id: s.id,
           name: s.name,
           capability: s.builtin || s.capability || 'general',
-          status: !s.enabled
-            ? 'disabled'
-            : c.run.depth !== 0 || c.conversation.permission === 'read-only' || c.run.recoveryOnly
+          status:
+            interactionTarget(c.run.commandMode) &&
+            s.builtin !== interactionTarget(c.run.commandMode)
               ? 'policy-blocked'
-              : 'enabled-unverified',
+              : !s.enabled
+                ? 'disabled'
+                : c.run.depth !== 0 ||
+                    c.conversation.permission === 'read-only' ||
+                    c.run.recoveryOnly
+                  ? 'policy-blocked'
+                  : 'enabled-unverified',
           next: !s.enabled
             ? 'Ask user to enable in Settings; do not bypass via shell.'
             : 'Use mcp_tools with serverId to discover actual tools under approval.',
@@ -34,7 +43,7 @@ export function installMcp(registry: ToolRegistry) {
         browser:
           'Prefer owned browser tabs for web interactions. They do not depend on desktop focus. No browser adapter listed means unconfigured, not unsupported.',
         desktop:
-          'Desktop input requires the target already foreground after approval; do not click other windows to force focus. Window screenshots default to WGC; explicit PrintWindow compatibility capture may omit GPU content. Screenshot success does not prove task success. Browser screenshots use page rendering.',
+          'Use computer_action watch for bounded observation of a named window, point on a current screenshot to guide without input, and visualAfter for feedback without replay. Desktop input requires the target already foreground after approval; do not click other windows to force focus. Window screenshots default to WGC; explicit PrintWindow compatibility capture may omit GPU content. Screenshot success does not prove task success. Browser screenshots use page rendering.',
         permissionsGranted: false,
       }),
   });
@@ -59,7 +68,13 @@ export function installMcp(registry: ToolRegistry) {
       const failures = [];
       for (const s of c.config
         .get()
-        .mcp.filter((s) => s.enabled && (!a.serverId || s.id === a.serverId))) {
+        .mcp.filter(
+          (s) =>
+            s.enabled &&
+            (!a.serverId || s.id === a.serverId) &&
+            (!interactionTarget(c.run.commandMode) ||
+              interactionTarget(c.run.commandMode) === s.builtin),
+        )) {
         await c.inputs.request(
           c.run,
           'approval',
@@ -144,6 +159,7 @@ export function installMcp(registry: ToolRegistry) {
       );
       const server = c.config.get().mcp.find((s) => s.id === a.serverId && s.enabled);
       assert(server, 'MCP_DISABLED', 'Server not enabled.');
+      checkInteractionCall(c.run.commandMode, server.builtin, a.tool, a.arguments);
       assert(
         !a.background || (!server.builtin && c.mcp.jobs),
         'MCP_BACKGROUND',
@@ -260,6 +276,12 @@ export function installMcp(registry: ToolRegistry) {
       }
       // Capture only actual returned pixels. UI persistence cannot turn an executed tool into a retry.
       if (['browser', 'computer'].includes(server.builtin || server.capability || 'general')) {
+        const observation =
+          server.builtin === 'computer' && a.tool === 'computer_action'
+            ? observationMetadata(result)
+            : undefined;
+        if (observation?.point)
+          c.store.event(c.conversation.id, c.run.id, 'interaction.point', { observation });
         const frame = result.content?.find(
           (b: any) => b.type === 'image' && typeof b.data === 'string' && b.data.length <= 35000000,
         );
@@ -277,6 +299,7 @@ export function installMcp(registry: ToolRegistry) {
               undefined,
               {
                 event: 'interaction.frame',
+                observation,
                 adapter: server.name,
                 capability: server.builtin || server.capability || 'general',
                 tool: a.tool,

@@ -1,3 +1,4 @@
+import { checkCommand } from '../services/command-mode.js';
 import { projectHistory } from './history-projector.js';
 import { automaticEffort, taskProfile } from './task-reasoning.js';
 import { outputProfile, repairEffort } from './output-policy.js';
@@ -242,6 +243,13 @@ export class Runtime implements TeamPort {
   submitMessage(conversationId: string, text: string, options: MessageOptions = {}) {
     return acceptOnce(this.store, conversationId, text, options, () => {
       const active = this.active(conversationId);
+      if (options.commandMode)
+        assert(
+          !active && options.origin !== 'resume',
+          'COMMAND_ACTIVE',
+          '当前任务结束后再启动新模式。Wait for the active task to finish.',
+          409,
+        );
       if (active)
         return {
           run: active,
@@ -287,6 +295,33 @@ export class Runtime implements TeamPort {
       'Choose a supported reasoning level.',
     );
     const latest = this.store.latestRun(conversationId);
+    if (options.commandMode) {
+      assert(
+        !options.parentRunId &&
+          !options.depth &&
+          !options.controlTicket &&
+          !options.recoveredFrom &&
+          options.chatContext === undefined &&
+          !options.scheduledTrigger &&
+          options.origin !== 'resume',
+        'COMMAND_SCOPE',
+        'Commands require a new local user turn.',
+        403,
+      );
+      assert(
+        !recoveryOnly,
+        'COMMAND_RECOVERY',
+        '请先核对未决的操作。Review unresolved operations first.',
+        409,
+      );
+      checkCommand(
+        options.commandMode,
+        message,
+        c,
+        this.config.get().mcp,
+        this.config.get().maxAgentDepth,
+      );
+    }
     const previous =
       options.fresh || options.recoveredFrom || options.origin === 'resume' || recoveryOnly
         ? latest
@@ -294,6 +329,8 @@ export class Runtime implements TeamPort {
     const now = Date.now(),
       run: Run = {
         id: options.runId || id(),
+        commandMode:
+          options.commandMode ?? (options.origin === 'resume' ? latest?.commandMode : undefined),
         scheduledTaskId: options.scheduledTrigger?.id,
         recoveredFrom: options.recoveredFrom,
         controlTicket: options.controlTicket,

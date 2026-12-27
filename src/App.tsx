@@ -39,7 +39,10 @@ import { TeamManagement } from './components/TeamManagement';
 import { TeamChat } from './components/TeamChat';
 import { ConversationStatus } from './components/ConversationStatus';
 import { DeferredFollowup, focusDeferredFollowup } from './components/DeferredFollowup';
-import { TaskBoardPanel } from './components/TaskBoardPanel';
+import { SwarmPanel } from './components/SwarmPanel';
+import type { CommandId } from './commands';
+import { primaryPlan } from './task-board-view';
+import { TaskBoardPanel, inspectTaskBoard } from './components/TaskBoardPanel';
 import { DisplaySettings } from './components/DisplaySettings';
 import { Attention } from './components/Attention';
 import { Elapsed } from './components/Elapsed';
@@ -115,6 +118,14 @@ export function App() {
     [projectFolders, setProjectFolders] = useState(''),
     [menu, setMenu] = useState<string | null>(null),
     [drag, setDrag] = useState(false);
+  const [swarmId, setSwarmId] = useState<string>();
+  const [settingsEntry, setSettingsEntry] = useState<'models' | 'mcp'>('models');
+  useEffect(() => {
+    setSwarmId(undefined);
+  }, [selected, page]);
+  useEffect(() => {
+    if (page !== 'settings') setSettingsEntry('models');
+  }, [page]);
   const [visibleTurns, setVisibleTurns] = useState(6);
   const [expandedProcesses, setExpandedProcesses] = useState<Record<string, boolean>>({});
   const jump = useCallback(
@@ -316,6 +327,94 @@ export function App() {
     commitAttachments,
   });
   const { draft, setDraft, send } = composer;
+  function composeTask(mode: 'swarm' | 'computer' | 'guide' | 'browser') {
+    setSwarmId(undefined);
+    setDraft(
+      (old) => '/' + mode + ' ' + old.replace(/^\/(?:swarm|computer|guide|browser)(?:\s+|$)/, ''),
+    );
+    requestAnimationFrame(() => draftRef.current?.focus());
+  }
+  function command(id: CommandId) {
+    const zh = language === 'zh';
+    if (id === 'computer') {
+      document.dispatchEvent(new Event('amadeus:operations'));
+      return;
+    }
+    if (id === 'agents' || id === 'swarm') {
+      if (selected && detail?.conversation.id === selected) setSwarmId(selected);
+      else composeTask('swarm');
+      return;
+    }
+    if (id === 'skills' || id === 'settings' || id === 'memory') {
+      setPage(id);
+      return;
+    }
+    if (id === 'automation') {
+      setPage('background');
+      return;
+    }
+    if (id === 'mcp') {
+      setSettingsEntry('mcp');
+      setPage('settings');
+      return;
+    }
+    if (id === 'new') {
+      void action(() => newChat(project?.id));
+      return;
+    }
+    if (id === 'model' || id === 'permissions') {
+      const trigger = document.querySelector<HTMLButtonElement>(
+        '[data-command-control="' + id + '"]',
+      );
+      if (trigger && !trigger.disabled) trigger.click();
+      else if (id === 'model') setPage('settings');
+      else notify(zh ? '打开对话后才能调整权限。' : 'Open a chat to change permissions.');
+      return;
+    }
+    if (!detail || detail.conversation.id !== selected) {
+      notify(zh ? '请先打开对话。' : 'Open a chat first.');
+      return;
+    }
+    if (id === 'board') {
+      const board = primaryPlan(detail);
+      if (board?.tasks.length) {
+        stick.current = false;
+        inspectTaskBoard({ boardId: board.id });
+      } else notify(zh ? '此对话暂无任务板。' : 'No board in this conversation.');
+      return;
+    }
+    if (id === 'fork') {
+      const last = detail.events
+        .filter(
+          (e) =>
+            e.type === 'assistant.message' &&
+            e.data.final &&
+            !e.data.incomplete &&
+            currentRuns.some((r) => r.id === e.runId && r.status === 'completed'),
+        )
+        .at(-1);
+      if (!last || running) {
+        notify(
+          zh
+            ? '请等待一轮任务完整结束后再创建分支。'
+            : 'Wait for a completed turn before branching.',
+        );
+        return;
+      }
+      void action(async () => {
+        if (!canNavigate()) return;
+        const fork = await api('/conversations/' + selected + '/fork', { eventId: last.id });
+        if (selectedRef.current === selected && pageRef.current === page)
+          navigate('chat', fork.id, true);
+        await refresh();
+      });
+      return;
+    }
+    if (id === 'context' || id === 'files') {
+      setInspectorTab(id);
+      setInspector(true);
+    }
+  }
   async function copyConversation(id: string) {
     if (copying) return;
     setCopying(id);
@@ -1074,6 +1173,7 @@ export function App() {
               fallback={<p role="status">{language === 'zh' ? '正在加载…' : 'Loading…'}</p>}
             >
               <SettingsPage
+                initialSection={settingsEntry}
                 language={language}
                 build={state.serviceBuild}
                 settings={state.settings}
@@ -1102,6 +1202,33 @@ export function App() {
         ) : (
           <WorkbenchProvider
             key={selected || 'none'}
+            tools={{
+              onCompose: composeTask,
+              onSwarm: () => command('agents'),
+              onSettings: () => command('mcp'),
+              workers: descendants.filter((r) => r.id !== run?.id && !ended(r.status)).length,
+              adapters: state.settings.mcp || [],
+              run,
+              active: !!running,
+              canAttach:
+                !!selected &&
+                conversation?.id === selected &&
+                !conversation.archived &&
+                !conversation.remoteChatOnly &&
+                !conversation.remoteMemoryOnly &&
+                !conversation.isolationId &&
+                !composer.uploading &&
+                !composer.sending &&
+                !composer.pending,
+              onAttach: (file) => composer.addFiles([file]),
+              notify,
+              onTakeover: async () => {
+                if (run && running) {
+                  await api('/runs/' + run.id + '/stop', {});
+                  await refresh();
+                }
+              },
+            }}
             events={detail?.events || []}
             zh={language === 'zh'}
           >
@@ -1222,10 +1349,13 @@ export function App() {
                         />
                         {detail.teamScheduling?.enabled && (
                           <div className="notice">
-                            Scheduling 路 max load {detail.teamScheduling.maxLoad}
+                            {language === 'zh'
+                              ? '调度 · 每人负载上限'
+                              : 'Scheduling · Maximum load'}{' '}
+                            {detail.teamScheduling.maxLoad}
                             {detail.teamScheduling.loads?.map((m) => (
                               <div key={m.runId}>
-                                {m.runId.slice(0, 8)} 路 {m.load}/{detail.teamScheduling!.maxLoad}
+                                {m.runId.slice(0, 8)} · {m.load}/{detail.teamScheduling!.maxLoad}
                               </div>
                             ))}
                             {detail.teamScheduling.blocked?.map((b) => (
@@ -1552,6 +1682,7 @@ export function App() {
                 </div>
                 <>
                   <Composer
+                    onCommand={command}
                     zh={language === 'zh'}
                     onConfigureModels={() => setPage('settings')}
                     {...composer}
@@ -1599,6 +1730,19 @@ export function App() {
           </WorkbenchProvider>
         )}
       </main>
+      {swarmId && selected === swarmId && detail?.conversation.id === swarmId && (
+        <SwarmPanel
+          key={swarmId}
+          state={state}
+          detail={detail}
+          runId={run?.id}
+          zh={language === 'zh'}
+          notify={notify}
+          t={t}
+          onClose={() => setSwarmId(undefined)}
+          onCompose={() => composeTask('swarm')}
+        />
+      )}
       {deleteTarget && (
         <Modal
           labelledBy="delete-chat-title"

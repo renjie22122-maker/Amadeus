@@ -39,6 +39,14 @@ export async function cropImage(data: Buffer, crop: ImageCrop) {
   );
   return source.extract(crop).png().toBuffer();
 }
+export function normalizedImageBounds(width: number, height: number) {
+  const ratio = Math.min(1, Math.sqrt(640000 / (width * height)), 1600 / Math.max(width, height));
+  return {
+    width: Math.max(1, Math.floor(width * ratio)),
+    height: Math.max(1, Math.floor(height * ratio)),
+    ratio,
+  };
+}
 export async function normalizeImage(data: Buffer, crop?: ImageCrop) {
   if (crop) data = await cropImage(data, crop);
   assert(data.length <= 25 * 1024 * 1024, 'IMAGE_SIZE', 'Image input exceeds 25 MB.');
@@ -58,12 +66,11 @@ export async function normalizeImage(data: Buffer, crop?: ImageCrop) {
   const rotated = [5, 6, 7, 8].includes(metadata.orientation || 1);
   const width = rotated ? metadata.height : metadata.width,
     height = rotated ? metadata.width : metadata.height;
-  const ratio = Math.min(1, Math.sqrt(640000 / (width * height)), 1600 / Math.max(width, height));
+  const { ratio, ...bounds } = normalizedImageBounds(width, height);
   const pipeline = source
     .rotate()
     .resize({
-      width: Math.max(1, Math.floor(width * ratio)),
-      height: Math.max(1, Math.floor(height * ratio)),
+      ...bounds,
       fit: 'inside',
       withoutEnlargement: true,
     })

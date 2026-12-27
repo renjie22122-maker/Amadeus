@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { commandModes } from '../../shared/command-modes.js';
 import type { Conversation, ModelMessage, Run } from '../../shared/types.js';
 import { projectHistory } from '../core/history-projector.js';
 import { continueDeferred } from '../core/deferred-continuation.js';
@@ -9,6 +10,7 @@ import { assert } from '../foundation/errors.js';
 import { id } from '../storage/store.js';
 
 const submission = z.object({
+  commandMode: z.enum(commandModes).optional(),
   text: z.string().trim().min(1).max(100000),
   maxSteps: z.number().int().min(0).max(10000).default(0),
   clientMessageId: z.string().uuid().optional(),

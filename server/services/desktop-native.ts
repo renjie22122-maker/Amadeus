@@ -82,19 +82,35 @@ async function compile() {
   await rename(temp, target);
   return target;
 }
-export async function desktopAction(action: Record<string, unknown>) {
+export async function desktopAction(action: Record<string, unknown>, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (action.action === 'screenshot' && action.windowId && action.captureBackend !== 'print-window')
-    return captureWindow(String(action.windowId));
+    return captureWindow(
+      String(action.windowId),
+      signal,
+      action.expectedProcessId as number | undefined,
+    );
   building ||= compile().catch((e) => {
     building = undefined;
     throw e;
   });
   const executable = await building;
+  signal?.throwIfAborted();
   try {
     const { stdout } = await exec(
       executable,
       [Buffer.from(JSON.stringify(action)).toString('base64')],
-      { windowsHide: true, timeout: 20000, maxBuffer: 32 * 1024 * 1024 },
+      {
+        windowsHide: true,
+        timeout: 20000,
+        maxBuffer: 32 * 1024 * 1024,
+        // Allow an in-flight input to release mouse buttons and modifier keys.
+        signal: ['screenshot', 'point', 'inspect', 'cursor', 'windows'].includes(
+          String(action.action),
+        )
+          ? signal
+          : undefined,
+      },
     );
     return JSON.parse(stdout);
   } catch (e: any) {

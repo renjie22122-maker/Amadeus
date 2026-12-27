@@ -100,6 +100,7 @@ export function ModelControl({
   }
   return (
     <ControlPopover
+      command="model"
       label={selected?.name || selected?.model || (zh ? '选择模型' : 'Choose model')}
       icon={<Bot size={16} />}
       disabled={false}

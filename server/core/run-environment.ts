@@ -19,6 +19,7 @@ import type { ToolContext } from '../tools/registry.js';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { assert } from '../foundation/errors.js';
+import { commandGuidance, modeAllows } from '../services/command-mode.js';
 import { RUNTIME_FACTS } from './context-reuse.js';
 import { followupScope } from '../services/deferred-followup.js';
 import { SYSTEM, TEAM_ENTRY, BACKGROUND_GUIDANCE, MEMBER_CONTINUITY } from './prompts.js';
@@ -125,7 +126,10 @@ export class RunEnvironment {
       queryCharacters: query.length,
     });
     const maxDepth = this.config.get().maxAgentDepth;
-    const canDelegate = run.depth < maxDepth && ctx.conversation.teamStrategy !== 'off';
+    const canDelegate =
+      run.depth < maxDepth &&
+      ctx.conversation.teamStrategy !== 'off' &&
+      modeAllows(run.commandMode, 'spawn_agent', 'coordinate');
     return (
       SYSTEM +
       '\nContinue authorized work through verification without pausing for routine reassurance, including after a recovered model error. Check prior decisions and receipts before asking again. Use reversible defaults for minor details and state material assumptions. Ask only for a missing decision that changes the result or authority. A previous answer never grants broader permissions. Respect explicit checkpoints and all host approvals. When a process needs cleanup, identify the exact task-owned job first. Never stop unrelated processes.' +
@@ -137,6 +141,8 @@ export class RunEnvironment {
       RUNTIME_FACTS +
       JSON.stringify({
         runId: run.id,
+        activeCommand: run.commandMode,
+        currentTurnInstructions: commandGuidance(run.commandMode),
         agentId: run.conversationId,
         displayName: this.config.get().agentName || 'Amadeus',
         personalAgent: personal,

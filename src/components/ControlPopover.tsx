@@ -3,11 +3,13 @@ import { createPortal } from 'react-dom';
 import { ChevronDown } from 'lucide-react';
 
 export function ControlPopover({
+  command,
   label,
   icon,
   disabled,
   children,
 }: {
+  command?: 'model' | 'permissions';
   label: string;
   icon: ReactNode;
   disabled: boolean;
@@ -57,6 +59,7 @@ export function ControlPopover({
     <>
       <button
         ref={trigger}
+        data-command-control={command}
         type="button"
         className={'control-chip' + (open ? ' active' : '')}
         disabled={disabled}

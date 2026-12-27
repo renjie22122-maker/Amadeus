@@ -1,3 +1,5 @@
+import { OperationConsole, type WorkbenchTools } from './OperationConsole';
+import { Network } from 'lucide-react';
 import { textPreviewName } from '../../shared/attachment-preview';
 import { attachmentAction } from '../attachment-action';
 import { attachmentKind } from '../attachment-kind';
@@ -269,11 +271,13 @@ function FileView({
   );
 }
 export function WorkbenchProvider({
+  tools,
   children,
   events,
   zh,
 }: {
   children: ReactNode;
+  tools?: WorkbenchTools;
   events: AgentEvent[];
   zh: boolean;
 }) {
@@ -304,13 +308,25 @@ export function WorkbenchProvider({
       window.removeEventListener('beforeunload', warn);
     };
   }, [dirty, zh]);
-  const frames = events.filter((e) => e.type === 'interaction.frame');
-  const latest = frames.at(-1);
-  const operations = events
-    .filter((e) => e.type === 'tool.started' && e.data.name === 'mcp_call')
-    .slice(-50);
-  const [frameId, setFrameId] = useState<number | null>(null);
-  const frame = frames.find((e) => e.id === frameId) || latest;
+  useEffect(() => {
+    const show = () => {
+      if (canLeave()) {
+        setDirty(false);
+        setMode('operations');
+      }
+    };
+    document.addEventListener('amadeus:operations', show);
+    return () => document.removeEventListener('amadeus:operations', show);
+  }, [dirty, zh]);
+  useEffect(() => {
+    if (
+      tools?.active &&
+      ['computer', 'guide', 'browser'].includes(tools.run?.commandMode || '') &&
+      !dirty &&
+      !matchMedia('(max-width: 900px)').matches
+    )
+      setMode('operations');
+  }, [tools?.run?.id]);
   return (
     <Context.Provider
       value={(f) => {
@@ -321,18 +337,27 @@ export function WorkbenchProvider({
       }}
     >
       <div className="workbench-shell">
-        <button
-          className="workbench-toggle"
-          onClick={() => {
-            if (canLeave()) {
-              setDirty(false);
-              setMode(mode === 'operations' ? null : 'operations');
-            }
-          }}
-        >
-          <Monitor size={15} />
-          {zh ? '操作视图' : 'Operations'}
-        </button>
+        <div className="workbench-tools">
+          {tools && (
+            <button type="button" className="workbench-toggle" onClick={tools.onSwarm}>
+              <Network size={15} /> {zh ? '协作中心' : 'Swarm'}
+              {tools.workers > 0 && <span className="worker-count">{tools.workers}</span>}
+            </button>
+          )}
+          <button
+            aria-expanded={mode === 'operations'}
+            className="workbench-toggle"
+            onClick={() => {
+              if (canLeave()) {
+                setDirty(false);
+                setMode(mode === 'operations' ? null : 'operations');
+              }
+            }}
+          >
+            <Monitor size={15} />
+            {zh ? '操作视图' : 'Operations'}
+          </button>
+        </div>
         <div
           className="workbench-layout"
           style={{ '--workbench-width': ratio + '%' } as CSSProperties}
@@ -412,59 +437,12 @@ export function WorkbenchProvider({
                     onSaved={setFile}
                   />
                 ) : (
-                  <>
-                    <p>
-                      {zh
-                        ? '显示已批准工具返回的画面，不是实时视频或隔离桌面。操作仍由 Agent 经现有审批执行。'
-                        : 'Captured frames from approved tools, not live video or an isolated desktop. Agent actions retain existing approval checks.'}
-                    </p>
-                    {frame ? (
-                      <>
-                        <select
-                          aria-label={zh ? '画面记录' : 'Captured frames'}
-                          value={frame.id}
-                          onChange={(e) => setFrameId(Number(e.target.value))}
-                        >
-                          {frames.slice(-100).map((e) => (
-                            <option key={e.id} value={e.id}>
-                              {new Date(e.createdAt).toLocaleTimeString()} · {e.data.adapter} ·{' '}
-                              {e.data.tool}
-                            </option>
-                          ))}
-                        </select>
-                        <p>
-                          {frame.data.capability} · {new Date(frame.createdAt).toLocaleString()}
-                        </p>
-                        <MediaImage
-                          className="workbench-image"
-                          src={
-                            '/api/attachments/' +
-                            encodeURIComponent(frame.data.attachment.id) +
-                            '?preview=1'
-                          }
-                          alt={zh ? '工具返回的画面' : 'Captured tool frame'}
-                        />
-                        <button onClick={() => setFrameId(null)}>
-                          {zh ? '跟随最新画面' : 'Follow latest frame'}
-                        </button>
-                      </>
-                    ) : (
-                      <p>
-                        {zh
-                          ? '当前已加载记录中没有画面。需要已配置的浏览器或桌面 MCP 返回截图。'
-                          : 'No frame in loaded history. A configured browser or desktop MCP must return a screenshot.'}
-                      </p>
-                    )}
-                    <h4>{zh ? '最近操作（最多 50 项）' : 'Recent operations (up to 50)'}</h4>
-                    {operations.map((e) => (
-                      <details key={e.id}>
-                        <summary>
-                          {new Date(e.createdAt).toLocaleTimeString()} · {e.data.arguments?.tool}
-                        </summary>
-                        <pre>{JSON.stringify(e.data.arguments, null, 2)}</pre>
-                      </details>
-                    ))}
-                  </>
+                  <OperationConsole
+                    tools={tools}
+                    events={events}
+                    zh={zh}
+                    close={() => setMode(null)}
+                  />
                 )}
               </div>
             </aside>

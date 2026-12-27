@@ -40,6 +40,7 @@ export function SecurityControl({
   ];
   return (
     <ControlPopover
+      command="permissions"
       label={
         (zh ? '权限与安全 · ' : 'Access · ') +
         (continuous ? continuousLabel : names[conversation.permission])

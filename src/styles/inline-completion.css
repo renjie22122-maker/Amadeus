@@ -1,0 +1,85 @@
+.inline-editor {
+  position: relative;
+  min-width: 0;
+}
+.inline-editor textarea {
+  display: block;
+}
+.inline-editor:has(.inline-completion[data-visible]) textarea::placeholder {
+  color: transparent;
+}
+.personal-dot .inline-editor {
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface2);
+}
+.personal-dot .inline-editor:focus-within {
+  border-color: var(--accent);
+}
+.personal-dot .inline-editor textarea {
+  border: 0;
+  background: transparent;
+  line-height: 1.5;
+}
+.inline-completion {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+.inline-completion[data-visible] {
+  visibility: visible;
+}
+.inline-mirror {
+  position: absolute;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.inline-mirror .inline-prefix,
+.inline-mirror .inline-suffix,
+.personal-dot .inline-mirror span {
+  font: inherit;
+  color: var(--text);
+}
+.inline-prefix {
+  visibility: hidden;
+}
+.inline-suffix {
+  opacity: 0.55;
+}
+.inline-completion button {
+  vertical-align: 0.08em;
+  margin-inline-start: 6px;
+  min-width: 34px;
+  padding: 1px 6px;
+  pointer-events: auto;
+  color: var(--muted);
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.inline-completion button:hover {
+  border-color: var(--muted);
+}
+.inline-completion kbd {
+  font: inherit;
+}
+.inline-completion button span {
+  display: none;
+}
+@media (pointer: coarse), (max-width: 520px) {
+  .inline-completion button {
+    padding: 3px 9px;
+  }
+  .inline-completion button kbd {
+    display: none;
+  }
+  .inline-completion button span {
+    display: inline;
+  }
+}

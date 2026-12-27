@@ -8,6 +8,7 @@ export async function bundleServer(source, destination) {
   const entries = [
     'server/main',
     'server/interactive-mcp',
+    'server/services/desktop-native',
     'server/services/document-worker',
     'server/services/office-worker',
   ];

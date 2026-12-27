@@ -1,42 +1,13 @@
 import { SpecialistsPanel } from './SpecialistsPanel';
 import { ActionRulesPanel } from './ActionRulesPanel';
 export function ToolEcosystemSettings({ value, setValue, zh }: any) {
-  const add = (builtin: string) =>
-    setValue({
-      ...value,
-      mcp: [
-        ...value.mcp,
-        {
-          id: crypto.randomUUID(),
-          name: builtin === 'browser' ? 'Browser · isolated profile' : 'Computer · Windows host',
-          command: '',
-          args: [],
-          enabled: false,
-          builtin,
-          capability: builtin,
-        },
-      ],
-    });
   return (
     <section className="panel">
       <h2>{zh ? '工具生态与自动规则' : 'Tool ecosystem and rules'}</h2>
       <p className="muted">
         {zh
-          ? '扩展默认关闭；启用后仍逐次审核操作。浏览器使用独立配置，但网络是宿主网络；桌面后端操作真实 Windows 桌面，不是虚拟机。'
-          : 'Extensions start disabled; operations retain approval. Browser profiles are separate but use host networking. Computer control operates the real Windows desktop, not a VM.'}
-      </p>
-      <div className="row">
-        <button onClick={() => add('browser')}>
-          {zh ? '添加内置浏览器' : 'Add browser adapter'}
-        </button>
-        <button onClick={() => add('computer')}>
-          {zh ? '添加 Windows 桌面' : 'Add Windows computer adapter'}
-        </button>
-      </div>
-      <p className="muted">
-        {zh
-          ? '在下方 MCP 列表启用并保存。浏览器在 Windows 使用 Edge，其他平台需要已安装的 Playwright Chromium；不会自动下载。需要隔离桌面时，请配置你信任的 VM MCP 后端。'
-          : 'Enable and save the entry in MCP settings below. Browser uses Edge on Windows or an installed Playwright Chromium elsewhere; no automatic downloads. Configure a trusted VM MCP backend for an isolated desktop.'}
+          ? '桌面和浏览器工具可在 MCP 页配置。'
+          : 'Configure desktop and browser adapters under MCP.'}
       </p>
       <SpecialistsPanel value={value} setValue={setValue} zh={zh} />
       <ActionRulesPanel value={value} setValue={setValue} zh={zh} />
@@ -202,5 +173,61 @@ export function ToolEcosystemSettings({ value, setValue, zh }: any) {
         </button>
       </details>
     </section>
+  );
+}
+
+export function BuiltinAdapters({ value, setValue, zh }: any) {
+  const select = (builtin: 'computer' | 'browser') => {
+    const index = value.mcp.findIndex((s: { builtin?: string }) => s.builtin === builtin);
+    const id = 'mcp-enabled-' + (index < 0 ? value.mcp.length : index);
+    if (index < 0)
+      setValue({
+        ...value,
+        mcp: [
+          ...value.mcp,
+          {
+            id: crypto.randomUUID(),
+            name: builtin === 'browser' ? 'Browser · isolated profile' : 'Computer · Windows host',
+            command: '',
+            args: [],
+            enabled: false,
+            builtin,
+            capability: builtin,
+          },
+        ],
+      });
+    requestAnimationFrame(() => {
+      const input = document.getElementById(id);
+      input?.scrollIntoView({ block: 'center' });
+      input?.focus({ preventScroll: true });
+    });
+  };
+  return (
+    <div className="panel">
+      <strong>{zh ? '内置操作工具' : 'Built-in controls'}</strong>
+      <p className="muted">
+        {zh
+          ? '桌面工具可操作真实 Windows 桌面。独立浏览器使用本机网络。新增工具默认关闭，核对后勾选启用并保存，操作仍需按当前权限审批。'
+          : 'Computer controls the real Windows desktop. Browser uses a separate profile and the host network. New entries start disabled. Review, enable and save. Existing approval rules apply.'}
+      </p>
+      <div className="row">
+        {(['computer', 'browser'] as const).map((builtin) => {
+          const label =
+            builtin === 'computer'
+              ? zh
+                ? 'Windows 桌面'
+                : 'Windows desktop'
+              : zh
+                ? '内置浏览器'
+                : 'Browser';
+          const exists = value.mcp.some((s: { builtin?: string }) => s.builtin === builtin);
+          return (
+            <button type="button" key={builtin} onClick={() => select(builtin)}>
+              {(exists ? (zh ? '配置' : 'Configure') : zh ? '添加' : 'Add') + ' ' + label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 }

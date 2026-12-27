@@ -4,6 +4,7 @@ import type { Store } from '../storage/store.js';
 import { assert } from '../foundation/errors.js';
 
 export interface MessageOptions {
+  commandMode?: import('../../shared/command-modes.js').CommandMode;
   clientMessageId?: string;
   attachmentIds?: string[];
   maxSteps?: number;
@@ -46,6 +47,7 @@ export function acceptOnce(
       options.attachmentIds,
       options.maxSteps || 0,
       options.origin || 'user',
+      ...(options.commandMode ? [options.commandMode] : []),
     ]);
     if (key) {
       const prior = store.maybe<{ fingerprint: string; receipt: Receipt }>('message-receipt', key);

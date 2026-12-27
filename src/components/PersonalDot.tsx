@@ -1,4 +1,5 @@
 import { RunReceipt } from './RunReceipt';
+import { InlineEditor, completionSuffix } from './InlineEditor';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 const BrowserVoiceChat = lazy(() =>
   import('./BrowserVoiceChat').then((m) => ({ default: m.BrowserVoiceChat })),
@@ -62,11 +63,30 @@ export function PersonalDot() {
   const [text, setText] = useState(''),
     [sending, setSending] = useState(false);
   const [assist, setAssist] = useState('off');
+  const draftRef = useRef<HTMLTextAreaElement>(null);
   const [composing, setComposing] = useState(false);
   const [suggestion, setSuggestion] = useState<{ draft: string; value: string } | null>(null);
   const [assistError, setAssistError] = useState('');
   const dismissed = useRef('');
   const conversationId: string | undefined = snapshot?.identity?.conversationId;
+  const activeSuggestion =
+    !composing && suggestion?.draft === text && !binding && !choices && !sending && mode === '聊天'
+      ? suggestion.value
+      : '';
+  const completion =
+    assist === 'sentence' || assist === 'paragraph' ? completionSuffix(text, activeSuggestion) : '';
+  const suffix =
+    completion && assist === 'paragraph' ? '\n\n' + completion.trimStart() : completion;
+  const correction =
+    assist === 'grammar' && activeSuggestion
+      ? text.slice(0, Math.max(0, text.length - 2000)) + activeSuggestion
+      : '';
+  const canCorrect = correction && correction.length <= 10000;
+  const applySuggestion = (next: string) => {
+    dismissed.current = next;
+    setText(next);
+    setSuggestion(null);
+  };
   const [pending, setPending] = useState<PendingMessage | null>(null);
   const dispatching = useRef(false);
   const scope = useRef<string | undefined>(undefined);
@@ -418,9 +438,9 @@ export function PersonalDot() {
               <small>停顿后将最近 2,000 个字符发送给当前会话模型，可能产生费用。</small>
             )}
             {assistError && <small role="status">{assistError}</small>}
-            {suggestion?.draft === text && suggestion && (
+            {canCorrect && (
               <aside className="dot-suggestion">
-                {suggestion.value}
+                {activeSuggestion}
                 <small>Tab 采纳 · Esc 忽略</small>
               </aside>
             )}
@@ -438,46 +458,50 @@ export function PersonalDot() {
                 void send();
               }}
             >
-              <textarea
-                rows={3}
-                aria-label="发送消息"
-                value={text}
-                maxLength={10000}
-                disabled={!snapshot?.identity || sending || binding || !!choices || !!pending}
-                onChange={(e) => setText(e.target.value)}
-                spellCheck
-                onCompositionStart={() => setComposing(true)}
-                onCompositionEnd={() => setComposing(false)}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || composing) return;
-                  if (
-                    suggestion &&
-                    suggestion.draft === text &&
-                    (e.key === 'Escape' ||
-                      (e.key === 'Tab' &&
-                        !e.shiftKey &&
-                        e.currentTarget.selectionStart === text.length &&
-                        e.currentTarget.selectionEnd === text.length))
-                  ) {
-                    e.preventDefault();
-                    const next =
-                      e.key === 'Escape'
-                        ? text
-                        : assist === 'grammar'
-                          ? text.slice(0, Math.max(0, text.length - 2000)) + suggestion.value
-                          : text + (assist === 'paragraph' ? '\n\n' : '') + suggestion.value;
-                    dismissed.current = next;
-                    setText(next);
-                    setSuggestion(null);
-                    return;
-                  }
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void send();
-                  }
-                }}
-                placeholder={mode === '聊天' ? '说点什么…' : '粘贴材料或输入要求…'}
-              />
+              <InlineEditor
+                input={draftRef}
+                draft={text}
+                suffix={text.length + suffix.length <= 10000 ? suffix : ''}
+                zh
+                onAccept={applySuggestion}
+                onDismiss={() => applySuggestion(text)}
+              >
+                <textarea
+                  ref={draftRef}
+                  rows={3}
+                  aria-label="发送消息"
+                  value={text}
+                  maxLength={10000}
+                  disabled={!snapshot?.identity || sending || binding || !!choices || !!pending}
+                  onChange={(e) => setText(e.target.value)}
+                  spellCheck
+                  onCompositionStart={() => setComposing(true)}
+                  onCompositionEnd={() => setComposing(false)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || composing || e.keyCode === 229) return;
+                    if (
+                      canCorrect &&
+                      !e.ctrlKey &&
+                      !e.metaKey &&
+                      !e.altKey &&
+                      (e.key === 'Escape' ||
+                        (e.key === 'Tab' &&
+                          !e.shiftKey &&
+                          e.currentTarget.selectionStart === text.length &&
+                          e.currentTarget.selectionEnd === text.length))
+                    ) {
+                      e.preventDefault();
+                      applySuggestion(e.key === 'Escape' ? text : correction);
+                      return;
+                    }
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      void send();
+                    }
+                  }}
+                  placeholder={mode === '聊天' ? '说点什么…' : '粘贴材料或输入要求…'}
+                />
+              </InlineEditor>
               <button
                 disabled={
                   sending ||

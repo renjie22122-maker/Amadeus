@@ -54,9 +54,16 @@ public class DesktopBridge {
  }
  static int pointerSteps=0;static long pointerElapsed=0;
  static RECT? inputBounds=null;
+ static uint inputPid=0;
+ static uint ProcessFor(IntPtr handle){
+  uint pid;
+  if(GetWindowThreadProcessId(handle,out pid)==0||pid==0)throw new Exception("CAPTURE_CHANGED: target process unavailable");
+  return pid;
+ }
  static void CheckTarget(Dictionary<string,object>a){
   var h=new IntPtr(Int64.Parse(Text(a,"windowId")));
   if(GetForegroundWindow()!=h)throw new Exception("Target lost foreground; stopped input");
+  if(inputPid!=0&&ProcessFor(h)!=inputPid)throw new Exception("DESKTOP_STALE: target process changed during input");
   if(inputBounds.HasValue){RECT r;var expected=inputBounds.Value;
    if(!GetWindowRect(h,out r)||r.L!=expected.L||r.T!=expected.T||r.R!=expected.R||r.B!=expected.B)throw new Exception("DESKTOP_STALE: target moved or resized during input; stopped");
   }
@@ -86,7 +93,7 @@ public class DesktopBridge {
   try {SetProcessDPIAware(); var a=json.Deserialize<Dictionary<string,object>>(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(args[0])));
    string action=Text(a,"action"); var bounds=SystemInformation.VirtualScreen;
    if(action=="windows"){var windows=new List<object>();EnumWindows((h,p)=>{if(IsWindowVisible(h)){var title=new StringBuilder(1024);GetWindowText(h,title,title.Capacity);uint pid;GetWindowThreadProcessId(h,out pid);RECT r;if(GetWindowRect(h,out r)&&r.R>r.L&&r.B>r.T)windows.Add(new {windowId=h.ToInt64().ToString(),title=title.ToString(),processId=pid,foreground=h==GetForegroundWindow(),ownerWindowId=GetWindow(h,4).ToInt64().ToString(),minimized=IsIconic(h),x=r.L,y=r.T,width=r.R-r.L,height=r.B-r.T});}return true;},IntPtr.Zero);Console.WriteLine(json.Serialize(new {windows=windows}));return 0;}
-   if(action=="activate"){var h=new IntPtr(Int64.Parse(Text(a,"windowId")));if(!IsWindow(h))throw new Exception("Window unavailable");if(IsIconic(h))ShowWindow(h,9);SetForegroundWindow(h);Thread.Sleep(100);if(GetForegroundWindow()!=h)throw new Exception("ACTIVATION_DENIED: Windows did not grant foreground; no input sent");Console.WriteLine(json.Serialize(new {activated=true,windowId=Text(a,"windowId")}));return 0;}
+   if(action=="activate"){var h=new IntPtr(Int64.Parse(Text(a,"windowId")));if(!IsWindow(h))throw new Exception("Window unavailable");var pid=ProcessFor(h);if(IsIconic(h))ShowWindow(h,9);SetForegroundWindow(h);Thread.Sleep(100);if(GetForegroundWindow()!=h||ProcessFor(h)!=pid)throw new Exception("ACTIVATION_DENIED: Windows did not grant foreground; no input sent");Console.WriteLine(json.Serialize(new {activated=true,windowId=Text(a,"windowId"),processId=pid}));return 0;}
    if(action=="inspect"){
     var handle=new IntPtr(Int64.Parse(Text(a,"windowId")));if(!IsWindow(handle))throw new Exception("Window unavailable");
     var root=AutomationElement.FromHandle(handle);var queue=new Queue<AutomationElement>();queue.Enqueue(root);var controls=new List<object>();var timer=Stopwatch.StartNew();bool incomplete=false;
@@ -110,11 +117,13 @@ public class DesktopBridge {
    }
    if(action=="cursor"){Console.WriteLine(json.Serialize(new {x=Cursor.Position.X,y=Cursor.Position.Y}));return 0;}
    if(action=="screenshot"){
-    bool window=a.ContainsKey("windowId");IntPtr handle=IntPtr.Zero;
+    bool window=a.ContainsKey("windowId");IntPtr handle=IntPtr.Zero;uint pid=0;
     if(window){
      handle=new IntPtr(Int64.Parse(Text(a,"windowId")));RECT r;
      if(!IsWindow(handle)||!IsWindowVisible(handle)||!GetWindowRect(handle,out r))throw new Exception("CAPTURE_UNAVAILABLE: window is closed or hidden");
      if(IsIconic(handle))throw new Exception("CAPTURE_MINIMIZED: restore the window before capturing");
+     pid=ProcessFor(handle);
+     if(a.ContainsKey("expectedProcessId")&&Convert.ToUInt32(a["expectedProcessId"])!=pid)throw new Exception("CAPTURE_CHANGED: target process changed");
      bounds=Rectangle.FromLTRB(r.L,r.T,r.R,r.B);
     }
     if(bounds.Width<=0||bounds.Height<=0||(long)bounds.Width*bounds.Height>16000000)throw new Exception("CAPTURE_SIZE: invalid dimensions or more than 16 million pixels");
@@ -130,20 +139,26 @@ public class DesktopBridge {
         if(b.GetPixel(x,y).ToArgb()!=Color.FromArgb(255,1,254,3).ToArgb()){painted=true;break;}
       if(!painted)throw new Exception("CAPTURE_EMPTY: application did not paint window pixels");
       RECT after;
-      if(!IsWindow(handle)||IsIconic(handle)||!GetWindowRect(handle,out after)||after.L!=bounds.Left||after.T!=bounds.Top||after.R!=bounds.Right||after.B!=bounds.Bottom)
+      if(!IsWindow(handle)||!IsWindowVisible(handle)||IsIconic(handle)||ProcessFor(handle)!=pid||!GetWindowRect(handle,out after)||after.L!=bounds.Left||after.T!=bounds.Top||after.R!=bounds.Right||after.B!=bounds.Bottom)
        throw new Exception("CAPTURE_CHANGED: window changed during capture; inspect before retrying");
      }else g.CopyFromScreen(bounds.Left,bounds.Top,0,0,bounds.Size);
      b.Save(stream,ImageFormat.Png);
-     Console.WriteLine(json.Serialize(new {image=Convert.ToBase64String(stream.ToArray()),x=bounds.Left,y=bounds.Top,width=bounds.Width,height=bounds.Height,capture=window?"window-print":"visible-screen",windowId=window?handle.ToInt64().ToString():null,contentVerified=false,limitations=window?"PrintWindow is application-dependent; black, stale or incomplete frames remain possible. Not Windows.Graphics.Capture.":"Visible desktop pixels only."}));
+     Console.WriteLine(json.Serialize(new {image=Convert.ToBase64String(stream.ToArray()),x=bounds.Left,y=bounds.Top,width=bounds.Width,height=bounds.Height,capture=window?"window-print":"visible-screen",windowId=window?handle.ToInt64().ToString():null,processId=pid,contentVerified=false,limitations=window?"PrintWindow is application-dependent; black, stale or incomplete frames remain possible. Not Windows.Graphics.Capture.":"Visible desktop pixels only."}));
     }return 0;}
    {
     var h=new IntPtr(Int64.Parse(Text(a,"windowId")));RECT r;
-    if(!IsWindow(h)||GetForegroundWindow()!=h||!GetWindowRect(h,out r))throw new Exception("Target must be the existing foreground window; no input sent");
+    if(!IsWindow(h)||!IsWindowVisible(h)||IsIconic(h)||!GetWindowRect(h,out r))throw new Exception("DESKTOP_STALE: target unavailable");
+    if(action!="point"&&GetForegroundWindow()!=h)throw new Exception("Target must be the existing foreground window; no input sent");
+    inputPid=ProcessFor(h);
     if(a.ContainsKey("expectedCapture")){
      var expected=(Dictionary<string,object>)a["expectedCapture"];var actual=r;
      if(Text(expected,"backend")=="windows-graphics-capture"&&DwmGetWindowAttribute(h,9,out actual,Marshal.SizeOf(typeof(RECT)))<0)throw new Exception("DESKTOP_STALE: capture bounds unavailable");
-     uint pid;GetWindowThreadProcessId(h,out pid);
+     uint pid=ProcessFor(h);
      if(actual.L!=Number(expected,"x")||actual.T!=Number(expected,"y")||actual.R-actual.L!=Number(expected,"width")||actual.B-actual.T!=Number(expected,"height")||(expected.ContainsKey("processId")&&expected["processId"]!=null&&Convert.ToUInt32(expected["processId"])!=pid))throw new Exception("DESKTOP_STALE: captured window moved, resized or changed process");
+    }
+    if(action=="point"){
+     if(!a.ContainsKey("expectedCapture")||ProcessFor(h)!=inputPid)throw new Exception("DESKTOP_STALE: missing or changed screenshot");
+     Console.WriteLine(json.Serialize(new {geometryMatched=true,inputDispatched=false}));return 0;
     }
     inputBounds=r;
     bounds=Rectangle.Intersect(bounds,Rectangle.FromLTRB(r.L,r.T,r.R,r.B));
@@ -173,7 +188,7 @@ public class DesktopBridge {
    }
    else if(action=="scroll"){int delta=Number(a,"delta");if(Math.Abs(delta)>1200)throw new Exception("Scroll too large");CheckTarget(a);var point=Cursor.Position;if(!bounds.Contains(point)||GetAncestor(WindowFromPoint(point),2)!=new IntPtr(Int64.Parse(Text(a,"windowId"))))throw new Exception("Scroll cursor is outside or covered; move inside target first");mouse_event(a.ContainsKey("horizontal")&&Convert.ToBoolean(a["horizontal"])?4096u:2048u,0,0,unchecked((uint)delta),UIntPtr.Zero);}
    else throw new Exception("Unsupported action");
-   Console.WriteLine(json.Serialize(new {completed=true,inputDispatched=true,applicationEffectVerified=false,action=action,pointerSteps=pointerSteps,pointerElapsedMs=pointerElapsed}));return 0;
+   Console.WriteLine(json.Serialize(new {completed=true,inputDispatched=true,processId=inputPid,applicationEffectVerified=false,action=action,pointerSteps=pointerSteps,pointerElapsedMs=pointerElapsed}));return 0;
   }catch(Exception e){Console.Error.WriteLine(e.Message);return 1;}
  }
 }

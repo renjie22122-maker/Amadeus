@@ -373,6 +373,24 @@ else {
       window.webContents.on('will-redirect', (event, url) => {
         if (!backend.url || new URL(url).origin !== backend.url) event.preventDefault();
       });
+      // Keep display-capture denied. A single-window preview never grants a renderer
+      // the ability to select a desktop source or call arbitrary native actions.
+      if (process.platform === 'win32') {
+        const { installWindowPreview } = await import('./backend.mjs');
+        installWindowPreview({
+          owner: window,
+          backend,
+          ipcMain,
+          dialog,
+          desktopCapturer,
+          nativeImage,
+          async desktopAction(request, signal) {
+            process.env.AGENTDEMO_DATA_DIR ||= directory;
+            const native = await import('../build/server/services/desktop-native.js');
+            return native.desktopAction(request, signal);
+          },
+        });
+      }
       const session = window.webContents.session;
       // Copy, notifications and user-initiated fullscreen belong to the app shell.
       // Previews and attachments share the session but must not inherit its grants.

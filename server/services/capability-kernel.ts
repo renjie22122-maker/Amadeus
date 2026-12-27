@@ -1,3 +1,4 @@
+import { modeAllows } from './command-mode.js';
 import { socialChatTools } from './chat-access.js';
 import { deferOutcomeReview } from './outcome-review.js';
 import type { ToolContext } from '../contracts/tool-context.js';
@@ -13,6 +14,7 @@ export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolS
     settings.dockerImage,
   ]);
   const tests: [boolean, string][] = [
+    [!modeAllows(ctx.run.commandMode, name, effect), 'command-mode'],
     [
       !!ctx.store?.maybe('chat-proactive-run', ctx.run.id) &&
         ![
@@ -100,6 +102,8 @@ export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolS
 /** Recovery guidance only; admission still uses the live capability decision. */
 export function admissionGuidance(reason: string) {
   switch (reason) {
+    case 'command-mode':
+      return 'This tool is outside the active command. Stay within the selected mode and do not bypass it.';
     case 'recovery-read-only':
       return 'Inspect uncertain operations using read tools. Execution and memory-check dispositions are deferred during recovery. Report unresolved outcomes without retrying or asking for approval.';
     case 'read-only':

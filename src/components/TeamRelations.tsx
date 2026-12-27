@@ -1,6 +1,7 @@
 import { RelationGraph } from './RelationGraph';
 
 import { useState } from 'react';
+import { statusLabel } from '../swarm';
 import { GitBranch, ListTree, MessagesSquare, ArrowRight } from 'lucide-react';
 import type { ConversationDetail, RunView, UiState } from '../types';
 import { communicationEdges, relationTree } from '../team-relations';
@@ -18,7 +19,7 @@ export function TeamRelations({
   detail: ConversationDetail;
   views: Record<string, ConversationDetail>;
   zh: boolean;
-  onMember: (conversationId: string) => void;
+  onMember: (runId: string) => void;
 }) {
   const [tab, setTab] = useState<'agents' | 'tasks' | 'messages'>('agents');
   const [taskId, setTaskId] = useState('');
@@ -29,27 +30,12 @@ export function TeamRelations({
   const name = (id: string) => {
     const run = runs.find((r) => r.id === id);
     return (
+      detail.teamMembers?.find((m) => m.runId === id)?.name ||
       state.conversations.find((c) => c.id === run?.conversationId)?.title ||
       label('Unavailable member', '成员记录不可用')
     );
   };
-  const status = (s: string) =>
-    zh
-      ? (
-          {
-            running: '执行中',
-            pending: '待开始',
-            completed: '已完成',
-            done: '已完成',
-            failed: '失败',
-            interrupted: '已中断',
-            blocked: '受阻',
-            waiting_user: '等待回复',
-            waiting_approval: '等待审批',
-            queued: '排队中',
-          } as Record<string, string>
-        )[s] || s
-      : s.replaceAll('_', ' ');
+  const status = (s: string) => statusLabel(s, zh);
   const edges = communicationEdges(
     runs,
     [...detail.events, ...Object.values(views).flatMap((v) => v.events)],
@@ -58,7 +44,7 @@ export function TeamRelations({
   const chosen = tasks.find((t) => t.id === taskId);
   const member = (id: string) => {
     const run = runs.find((r) => r.id === id);
-    if (run) onMember(run.conversationId);
+    if (run) onMember(run.id);
   };
   const rows = relationTree(runs);
   const limit = expanded ? Infinity : 30;
@@ -108,8 +94,8 @@ export function TeamRelations({
       <p className="muted">
         {tab === 'agents'
           ? label(
-              'Arrows show creation/delegation. Peer team roles do not change these recorded origins. Click a node to filter activity.',
-              '箭头表示创建／委派关系，平级团队角色不改变记录中的创建来源。点击节点筛选工作记录。',
+              'Arrows show creation/delegation. Peer team roles do not change these recorded origins. Select a member to inspect activity.',
+              '箭头表示创建／委派关系，平级团队角色不改变记录中的创建来源。点击节点查看成员工作记录。',
             )
           : tab === 'tasks'
             ? label(
@@ -117,8 +103,8 @@ export function TeamRelations({
                 '前置任务 → 后续任务。点击任务查看验收要求和负责人。',
               )
             : label(
-                'Sender → recipient; numbers count recorded submissions, not read receipts.',
-                '发送者 → 接收者；数字为已记录提交次数，不代表已读。',
+                'Sender → recipient. Counts reflect loaded submissions only.',
+                '发送者 → 接收者。数字统计已加载的消息提交次数。',
               )}
       </p>
       {tab === 'tasks' && !tasks.length && (
@@ -146,7 +132,9 @@ export function TeamRelations({
             ? tasks.map((task) => ({
                 id: task.id,
                 label: task.title,
-                subtitle: status(task.status) + (task.owner ? ' · ' + name(task.owner) : ''),
+                subtitle:
+                  status(task.status === 'done' && task.gap ? 'review' : task.status) +
+                  (task.owner ? ' · ' + name(task.owner) : ''),
               }))
             : runs.map((run) => ({ id: run.id, label: name(run.id), subtitle: status(run.status) }))
         }
@@ -166,8 +154,8 @@ export function TeamRelations({
           <div className="team-relation-tree">
             <p className="muted">
               {label(
-                'Indentation shows delegation, not task dependencies. Select a member to filter their activity below.',
-                '缩进表示委派上下级，不代表任务先后。点击成员可筛选下方工作记录。',
+                'Indentation shows delegation, not task dependencies. Select a member to inspect activity.',
+                '缩进表示委派上下级，不代表任务先后。点击成员查看工作记录。',
               )}
             </p>
             {rows.slice(0, limit).map(({ run, level, missingParent }) => (
@@ -227,7 +215,7 @@ export function TeamRelations({
                 >
                   <strong>{task.title}</strong>
                   <small>
-                    {status(task.status)} ·{' '}
+                    {status(task.status === 'done' && task.gap ? 'review' : task.status)} ·{' '}
                     {task.owner ? name(task.owner) : label('Unassigned', '待分配')}
                   </small>
                 </button>

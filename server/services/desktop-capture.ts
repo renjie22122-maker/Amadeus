@@ -91,14 +91,24 @@ export async function prepareDesktopCapture() {
   });
   return preparing;
 }
-export async function captureWindow(windowId: string) {
+export async function captureWindow(
+  windowId: string,
+  signal?: AbortSignal,
+  expectedProcessId?: number,
+) {
   const executable = await prepareDesktopCapture();
+  signal?.throwIfAborted();
   try {
-    const { stdout } = await exec(executable, [windowId], {
-      windowsHide: true,
-      timeout: 18000,
-      maxBuffer: 32 * 1024 * 1024,
-    });
+    const { stdout } = await exec(
+      executable,
+      expectedProcessId === undefined ? [windowId] : [windowId, String(expectedProcessId)],
+      {
+        windowsHide: true,
+        signal,
+        timeout: 18000,
+        maxBuffer: 32 * 1024 * 1024,
+      },
+    );
     return JSON.parse(stdout);
   } catch (e: any) {
     throw Error(

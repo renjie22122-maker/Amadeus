@@ -4,6 +4,21 @@ contextBridge.exposeInMainWorld(
   'amadeusDesktop',
   Object.freeze({
     platform: process.platform,
+    ...(process.platform === 'win32'
+      ? {
+          startWindowPreview() {
+            if (window !== window.top || !navigator.userActivation?.isActive || document.hidden)
+              return Promise.resolve(null);
+            return ipcRenderer.invoke('amadeus:window-preview');
+          },
+          windowFrame(id) {
+            return ipcRenderer.invoke('amadeus:window-frame', id);
+          },
+          stopWindowPreview(id) {
+            return ipcRenderer.invoke('amadeus:window-stop', id);
+          },
+        }
+      : {}),
     setDotCollapsed(value) {
       return ipcRenderer.invoke('amadeus:dot-collapse', value);
     },

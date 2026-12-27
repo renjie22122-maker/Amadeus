@@ -1,4 +1,8 @@
+import { useCommandMenu } from './CommandMenu';
+import type { CommandId } from '../commands';
+import type { CommandMode } from '../../shared/command-modes';
 import { useComposerHeight } from '../use-composer-height';
+import { InlineEditor, completionSuffix } from './InlineEditor';
 import { ModelControl } from './ModelControl';
 import { AttachmentPreview } from './AttachmentPreview';
 import { useState, useRef, useEffect } from 'react';
@@ -24,7 +28,8 @@ interface ComposerProps {
   run: RunView | undefined;
   running: boolean | undefined;
   detail: ConversationDetail | null;
-  send: (text?: string) => Promise<void>;
+  send: (text?: string, mode?: CommandMode) => Promise<void>;
+  onCommand?: (id: CommandId) => void;
   draft: string;
   setDraft: Dispatch<SetStateAction<string>>;
   drag: boolean;
@@ -61,6 +66,7 @@ interface ComposerProps {
 }
 export function Composer({
   ensureConversation,
+  onCommand,
   onConfigureModels,
   run,
   running,
@@ -145,10 +151,19 @@ export function Composer({
     () => localStorage.getItem('amadeus-next-prompt') === 'on',
   );
   const [composing, setComposing] = useState(false);
-  const [candidate, setCandidate] = useState<{ key: string; text: string } | null>(null);
+  const [candidate, setCandidate] = useState<{
+    scope: string;
+    prefix: string;
+    text: string;
+  } | null>(null);
   const skipped = useRef('');
-  const suggestionFor = (text: string) =>
-    JSON.stringify([conversation?.id, conversation?.profileId, run?.id, run?.status, text]);
+  const suggestionScope = JSON.stringify([
+    conversation?.id,
+    conversation?.profileId,
+    run?.id,
+    run?.status,
+  ]);
+  const suggestionFor = (text: string) => suggestionScope + text;
   const suggestionKey = suggestionFor(draft);
   const eligible =
     localChat &&
@@ -160,15 +175,27 @@ export function Composer({
     !composing &&
     !uploading &&
     !pending &&
+    !draft.trimStart().startsWith('/') &&
     (running ? !!draft.trim() : run?.status === 'completed');
   useEffect(() => {
     setCandidate(null);
     skipped.current = '';
   }, [conversation?.id, conversation?.profileId]);
+  // Typing into a prediction consumes its matching prefix without requesting another turn.
+  const matching =
+    candidate?.scope === suggestionScope &&
+    draft.startsWith(candidate.prefix) &&
+    candidate.text.startsWith(draft);
   const visibleCandidate =
-    suggestEnabled && eligible && candidate?.key === suggestionKey ? candidate.text : '';
+    suggestEnabled && eligible && matching ? candidate.text.slice(draft.length) : '';
   useEffect(() => {
-    if (!suggestEnabled || !eligible || skipped.current === suggestionKey || !conversation?.id)
+    if (
+      !suggestEnabled ||
+      !eligible ||
+      matching ||
+      skipped.current === suggestionKey ||
+      !conversation?.id
+    )
       return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
@@ -185,8 +212,12 @@ export function Composer({
           {},
           controller.signal,
         );
-        if (!controller.signal.aborted)
-          setCandidate({ key: suggestionKey, text: result.suggestion });
+        if (!controller.signal.aborted) {
+          const suffix = completionSuffix(draft, result.suggestion);
+          setCandidate(
+            suffix ? { scope: suggestionScope, prefix: draft, text: draft + suffix } : null,
+          );
+        }
       } catch {
         /* Suggestions are optional. The draft stays editable on failure. */
       }
@@ -195,16 +226,41 @@ export function Composer({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [suggestEnabled, eligible, suggestionKey, conversation?.id, conversation?.profileId, draft]);
+  }, [
+    suggestEnabled,
+    eligible,
+    matching,
+    suggestionScope,
+    suggestionKey,
+    conversation?.id,
+    conversation?.profileId,
+    draft,
+  ]);
   const blocked = !ready || sending || uploading || modelSaving || optionSaving || !!pending;
+  const menu = useCommandMenu({
+    draft,
+    setDraft,
+    zh,
+    input: draftRef,
+    skills: state.skills,
+    adapters: state.settings.mcp || [],
+    disabled: blocked || preview,
+    composing,
+    onCommand,
+    onMode: (mode) => void send(undefined, mode),
+    running,
+  });
   const canSend =
     !blocked &&
-    !attachmentIssue &&
-    !pasteFailure &&
-    !!state.settings.profiles.length &&
-    (!!draft.trim() || detail?.attachments.some((a) => !a.messageEventId));
+    (menu.local ||
+      (!menu.missing &&
+        !(running && menu.mode) &&
+        !attachmentIssue &&
+        !pasteFailure &&
+        !!state.settings.profiles.length &&
+        (!!draft.trim() || detail?.attachments.some((a) => !a.messageEventId))));
   const sendReady = () => {
-    if (canSend && !modelBusy.current) void send();
+    if (canSend && !modelBusy.current && !menu.submit()) void send();
   };
   const selectedProfile = conversation
     ? profile
@@ -371,79 +427,77 @@ export function Composer({
               </details>
             </div>
           )}
-          {visibleCandidate && (
-            <small className="composer-suggestion" aria-live="polite">
-              {visibleCandidate} <kbd>Tab</kbd>
-            </small>
-          )}
+          {menu.panel}
           {preview && <DraftPreview text={draft} />}
-          <textarea
+          <InlineEditor
+            input={draftRef}
+            draft={draft}
+            suffix={visibleCandidate}
+            zh={zh}
             hidden={preview}
-            ref={draftRef}
-            readOnly={sending}
-            aria-label={zh ? '消息' : 'Message'}
-            value={draft}
-            placeholder={running ? t('draft') : t('ask')}
-            onChange={(e) => setDraft(e.target.value)}
-            onPaste={(e) => {
-              if (sending) {
-                e.preventDefault();
-                return;
-              }
-              const images = Array.from(e.clipboardData.files);
-              if (images.length) {
-                e.preventDefault();
-                void action(() => addFiles(images));
-                return;
-              }
-              const text = e.clipboardData.getData('text/plain');
-              if (shouldAttachPaste(text)) {
-                e.preventDefault();
-                if (uploading || pasteFailure) {
-                  setDraft((d) => d + text);
+            onAccept={(next) => {
+              skipped.current = suggestionFor(next);
+              setCandidate(null);
+              setDraft(next);
+            }}
+            onDismiss={() => {
+              skipped.current = suggestionKey;
+              setCandidate(null);
+            }}
+          >
+            <textarea
+              hidden={preview}
+              ref={draftRef}
+              {...menu.aria}
+              readOnly={sending}
+              aria-label={zh ? '消息' : 'Message'}
+              value={draft}
+              placeholder={running ? t('draft') : t('ask')}
+              onChange={(e) => setDraft(e.target.value)}
+              onPaste={(e) => {
+                if (sending) {
+                  e.preventDefault();
                   return;
                 }
-                void attachText(text);
-              } else if (hasMarkdown(text)) {
-                e.preventDefault();
-                setDraft(
-                  insertPaste(
-                    draft,
-                    text,
-                    e.currentTarget.selectionStart,
-                    e.currentTarget.selectionEnd,
-                  ),
-                );
-                setPreview(true);
-              }
-            }}
-            onCompositionStart={() => setComposing(true)}
-            onCompositionEnd={() => setComposing(false)}
-            onKeyDown={(e) => {
-              if (
-                !e.nativeEvent.isComposing &&
-                visibleCandidate &&
-                (e.key === 'Escape' ||
-                  (e.key === 'Tab' &&
-                    !e.shiftKey &&
-                    e.currentTarget.selectionStart === draft.length &&
-                    e.currentTarget.selectionEnd === draft.length))
-              ) {
-                e.preventDefault();
-                if (e.key === 'Tab') {
-                  const next = draft + visibleCandidate;
-                  skipped.current = suggestionFor(next);
-                  setDraft(next);
-                } else skipped.current = suggestionKey;
-                setCandidate(null);
-                return;
-              }
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                sendReady();
-              }
-            }}
-          />
+                const images = Array.from(e.clipboardData.files);
+                if (images.length) {
+                  e.preventDefault();
+                  void action(() => addFiles(images));
+                  return;
+                }
+                const text = e.clipboardData.getData('text/plain');
+                if (shouldAttachPaste(text)) {
+                  e.preventDefault();
+                  if (uploading || pasteFailure) {
+                    setDraft((d) => d + text);
+                    return;
+                  }
+                  void attachText(text);
+                } else if (hasMarkdown(text)) {
+                  e.preventDefault();
+                  setDraft(
+                    insertPaste(
+                      draft,
+                      text,
+                      e.currentTarget.selectionStart,
+                      e.currentTarget.selectionEnd,
+                    ),
+                  );
+                  setPreview(true);
+                }
+              }}
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={() => setComposing(false)}
+              onKeyDown={(e) => {
+                if (composing || e.nativeEvent.isComposing || e.keyCode === 229 || menu.key(e))
+                  return;
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  sendReady();
+                }
+              }}
+            />
+          </InlineEditor>
           {more && (
             <div
               id="composer-options"
@@ -531,6 +585,7 @@ export function Composer({
                 }}
               />
 
+              {menu.trigger}
               <ModelControl
                 key={conversation?.id || 'new'}
                 profiles={state.settings.profiles}

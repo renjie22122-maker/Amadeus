@@ -53,9 +53,11 @@ internal static class Program {
   if(r.R<=r.L||r.B<=r.T||(long)(r.R-r.L)*(r.B-r.T)>16000000)throw new Exception("CAPTURE_SIZE: invalid bounds or more than 16 million pixels");
   return r;
  }
- static async Task<object> Capture(nint h) {
+ static async Task<object> Capture(nint h,uint? expectedProcessId) {
   SetProcessDpiAwarenessContext(new nint(-4));
   var before=Bounds(h);
+  if(GetWindowThreadProcessId(h,out var pid)==0||pid==0||(expectedProcessId.HasValue&&pid!=expectedProcessId.Value))
+   throw new Exception("CAPTURE_CHANGED: target process unavailable or changed");
   if(!GraphicsCaptureSession.IsSupported())throw new Exception("CAPTURE_UNSUPPORTED: Windows Graphics Capture unavailable");
   var item=Item(h);
   using var device=Device();
@@ -76,11 +78,12 @@ internal static class Program {
   encoder.SetSoftwareBitmap(bitmap);await encoder.FlushAsync();
   stream.Seek(0);using var reader=new DataReader(stream.GetInputStreamAt(0));
   await reader.LoadAsync((uint)stream.Size);byte[] bytes=new byte[(int)stream.Size];reader.ReadBytes(bytes);
-  GetWindowThreadProcessId(h,out var pid);
+  if(GetWindowThreadProcessId(h,out var latest)==0||latest!=pid)
+   throw new Exception("CAPTURE_CHANGED: target process changed during capture");
   return new { processId=pid,image=Convert.ToBase64String(bytes),x=after.L,y=after.T,width=bitmap.PixelWidth,height=bitmap.PixelHeight,windowId=h.ToInt64().ToString(),capture="windows-graphics-capture",contentVerified=false,frameTimestampTicks=frame.SystemRelativeTime.Ticks,limitations="Fresh compositor frame; protected content, secure desktops and application rendering defects may still produce unavailable or blank content. No screen or PrintWindow fallback." };
  }
  [MTAThread] static int Main(string[] args) {
-  try {var result=Capture(new nint(long.Parse(args[0]))).WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();Console.WriteLine(JsonSerializer.Serialize(result));return 0;}
+  try {var result=Capture(new nint(long.Parse(args[0])),args.Length>1?uint.Parse(args[1]):null).WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();Console.WriteLine(JsonSerializer.Serialize(result));return 0;}
   catch(Exception e){Console.Error.WriteLine(e.Message);return 1;}
  }
 }
