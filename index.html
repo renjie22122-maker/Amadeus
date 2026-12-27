@@ -4,15 +4,20 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#111216" />
+    <script>
+      // Mark the floating window before first paint, before the React bundle loads.
+      if (window.amadeusDesktop && location.search === '?surface=dot')
+        document.documentElement.dataset.surface = 'dot';
+    </script>
     <title>Amadeus</title>
   </head>
   <body>
     <div id="root">
       <div
+        class="startup-panel"
         role="status"
         style="
           min-height: 90vh;
-          display: grid;
           place-content: center;
           text-align: center;
           background: #111216;
@@ -29,6 +34,17 @@
       body {
         margin: 0;
         background: #111216;
+      }
+      :root[data-surface='dot'],
+      :root[data-surface='dot'] body {
+        background: transparent;
+        color-scheme: normal;
+      }
+      .startup-panel {
+        display: grid;
+      }
+      :root[data-surface='dot'] .startup-panel {
+        display: none;
       }
       .boot-spinner {
         display: block;

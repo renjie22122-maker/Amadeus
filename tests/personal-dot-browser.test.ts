@@ -224,12 +224,17 @@ test('Dot edge strip fits both sides and reports hover before expanding on click
   // On Windows the native window stays 36 DIP and the shell clips all but the strip.
   await page.evaluate("window.notifyDot('dot-strip')");
   await expect(tab).toHaveCSS('width', '10px');
+  await expect(tab).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(tab).toHaveCSS('border-left-width', '0px');
+  await expect(badge).toHaveCSS('height', '36px');
   await expect(tab.locator('svg')).toBeHidden();
   assert.equal((await tab.boundingBox())?.x, 26);
   await page.evaluate("window.notifyDot('dot-edge-left')");
   await expect(tab).toHaveAttribute('data-edge', 'left');
   assert.equal((await tab.boundingBox())?.x, 0);
   await page.mouse.move(5, 25);
+  await expect(tab).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(tab).toHaveCSS('border-right-width', '0px');
   await page.mouse.down();
   await page.mouse.move(15, 45);
   await page.mouse.up();

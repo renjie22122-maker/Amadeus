@@ -7,13 +7,12 @@ const App = lazy(() => import('./App').then((m) => ({ default: m.App })));
 const PersonalDot = lazy(() =>
   import('./components/PersonalDot').then((m) => ({ default: m.PersonalDot })),
 );
-const dot =
-  'amadeusDesktop' in window && new URLSearchParams(location.search).get('surface') === 'dot';
+const dot = document.documentElement.dataset.surface === 'dot';
 if ('amadeusDesktop' in window) document.documentElement.dataset.desktop = 'true';
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <AppBoundary>
-      <Suspense fallback={<div role="status">Loading...</div>}>
+      <Suspense fallback={dot ? null : <div role="status">Loading...</div>}>
         {dot ? <PersonalDot /> : <App />}
       </Suspense>
     </AppBoundary>

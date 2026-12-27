@@ -346,6 +346,11 @@
   background: #3e3955;
   color: white;
 }
+.dot-tab[data-tucked='true'] {
+  background: transparent;
+  border: 0;
+  transition: none;
+}
 .dot-tab:focus-visible {
   outline: 2px solid #b5a3fe;
   outline-offset: -3px;
@@ -373,13 +378,16 @@
     display: none;
   }
   .dot-tab span[data-state] {
-    width: 3px;
+    width: 5px;
     min-width: 0;
-    height: 29px;
+    height: 36px;
     max-height: 80%;
     font-size: 0;
     padding: 0;
-    box-shadow: none;
+    box-shadow: 0 0 0 1px #493b7980;
+  }
+  .dot-tab span[data-state='idle'] {
+    background: #b8a3ff;
   }
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -400,6 +408,7 @@
   display: none !important;
 }
 .personal-dot {
+  color-scheme: dark;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -413,6 +422,9 @@
   color: var(--text);
   font-size: 14px;
   line-height: 1.45;
+}
+:root[data-theme='light'] .personal-dot {
+  color-scheme: light;
 }
 .personal-dot * {
   box-sizing: border-box;

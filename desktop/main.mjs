@@ -150,6 +150,9 @@ else {
             frame: false,
             // Keep the native hit region aligned with Dot's visible edge.
             thickFrame: false,
+            transparent: true,
+            backgroundColor: '#00000000',
+            hasShadow: false,
             resizable: false,
             show: false,
             title: 'Amadeus Dot',

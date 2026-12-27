@@ -487,6 +487,48 @@ try {
     (await desktop.waitForEvent('window', { timeout: 30000 }));
   const tab = dotPage.getByRole('button', { name: '展开 Amadeus Dot' });
   const edgeTab = dotPage.locator('button.dot-tab');
+  async function checkDotPixels(width) {
+    // Inspect only our isolated renderer, not the desktop underneath it.
+    // Wait for Chromium to composite the resize, including the hover transition.
+    const deadline = Date.now() + 3500;
+    let sample;
+    do {
+      const box = await edgeTab.boundingBox();
+      if (!box) throw Error('Missing Dot tab');
+      const left = (await edgeTab.getAttribute('data-edge')) === 'left';
+      sample = await desktop.evaluate(
+        async ({ BrowserWindow }, { box, left }) => {
+          const dot = BrowserWindow.getAllWindows().find((w) =>
+            w.webContents.getURL().endsWith('/?surface=dot'),
+          );
+          const image = await dot.webContents.capturePage();
+          const pixels = image.toBitmap();
+          const { width, height } = image.getSize();
+          const scale = Math.sqrt(pixels.length / (4 * width * height));
+          const stride = Math.round(width * scale);
+          const ratio = stride / dot.getContentBounds().width;
+          const alpha = (x, y) =>
+            pixels[4 * (Math.floor(y * ratio) * stride + Math.floor(x * ratio)) + 3];
+          const edge = left ? box.x + box.width - 2 : box.x + 1;
+          const center = box.x + box.width / 2;
+          return {
+            corner: alpha(edge, 1),
+            end: alpha(center, 7),
+            middle: alpha(center, box.height / 2),
+          };
+        },
+        { box, left },
+      );
+      if (
+        sample.corner <= 5 &&
+        sample.middle >= 220 &&
+        (width === 10 ? sample.end <= 5 : sample.end >= 220)
+      )
+        return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    } while (Date.now() < deadline);
+    assert.fail('Dot alpha at ' + width + ' DIP ' + JSON.stringify(sample));
+  }
   async function checkEdgeTab(width) {
     await dotPage.waitForFunction(
       (target) => {
@@ -516,6 +558,7 @@ try {
     const left = bounds.x - area.x + tabBox.x;
     const right = area.width - left - tabBox.width;
     assert.ok(Math.min(Math.abs(left), Math.abs(right)) <= 2, 'Dot must dock to a work area edge');
+    if (process.platform === 'win32') await checkDotPixels(width);
   }
   // Moving the physical pointer onto a ten-DIP edge is unreliable on desktop
   // runners. Deliver both native and React pointer transitions to the button.
