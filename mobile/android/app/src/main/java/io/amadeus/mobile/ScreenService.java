@@ -17,23 +17,36 @@ public class ScreenService extends AccessibilityService {
 
   @Override
   public void onDestroy() {
-    instance = null;
+    if (instance == this) {
+      PhoneControl.interrupt();
+      instance = null;
+    }
     super.onDestroy();
   }
 
   @Override
-  public void onAccessibilityEvent(AccessibilityEvent event) {}
+  public void onAccessibilityEvent(AccessibilityEvent event) {
+    if (event != null && event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+      PhoneControl.foregroundChanged(event.getPackageName());
+  }
 
   @Override
-  public void onInterrupt() {}
+  public void onInterrupt() {
+    PhoneControl.interrupt();
+  }
 
   Object perform(String action, JSONObject args) throws Exception {
+    String session = DotService.screenSession();
     CompletableFuture<Object> result = new CompletableFuture<>();
     new Handler(Looper.getMainLooper())
         .post(
             () -> {
               try {
-                if (!DotService.active) throw new Exception("Control session stopped");
+                if (result.isDone()
+                    || PhoneControl.active()
+                    || !DotService.screenAllowed(session)
+                    || getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
+                  throw new Exception("Control session stopped");
                 if (action.equals("screen.read")) {
                   JSONArray nodes = new JSONArray();
                   visit(getRootInActiveWindow(), nodes, 0);
@@ -95,7 +108,11 @@ public class ScreenService extends AccessibilityService {
                 result.completeExceptionally(e);
               }
             });
-    return result.get(8, TimeUnit.SECONDS);
+    try {
+      return result.get(8, TimeUnit.SECONDS);
+    } finally {
+      result.cancel(false);
+    }
   }
 
   void visit(AccessibilityNodeInfo node, JSONArray out, int depth) throws Exception {

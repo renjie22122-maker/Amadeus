@@ -23,6 +23,7 @@ test('swarm prioritizes decisions, isolates rounds, and only requests selected a
     stdin: {
       contents: `import {createRoot} from 'react-dom/client';
     import {SwarmPanel} from './src/components/SwarmPanel';
+    import {useSwarmViews} from './src/hooks/useSwarmViews';
     const root=createRoot(document.getElementById('root'));
     function run(id,conversationId,status,parentRunId=null){return {id,conversationId,status,parentRunId,createdAt:1,updatedAt:2,modelCalls:3}}
     const old=run('old','main','completed'),lead=run('lead','main','running');
@@ -33,6 +34,12 @@ test('swarm prioritizes decisions, isolates rounds, and only requests selected a
       teamSpace:{id:'lead',roles:{reviewer:'critic'},closed:{},messages:[{id:'a',at:100,sender:'editor',recipients:['critic'],text:'请核验初稿'}]}};
     const mount=(empty=false)=>root.render(<SwarmPanel key={String(empty)} state={empty?{...state,runs:[lead]}:state} detail={detail} runId="lead" zh t={s=>s} notify={()=>{}} onClose={()=>root.render(null)} onCompose={()=>window.composed=true}/>);
     mount();window.showEmpty=()=>mount(true);
+    function TestMembers({done}) {
+      const members=Array.from({length:70},(_,i)=>run('member'+i,'child'+i,i===69 && !done?'running':'completed'));
+      const {views,error}=useSwarmViews(members,true);
+      return <output id="member-count">{Object.keys(views).length} {views.member69?.runs?.[0]?.status} {error}</output>;
+    }
+    window.members=done=>root.render(<TestMembers done={done}/>);
    `,
       resolveDir: process.cwd(),
       loader: 'tsx',
@@ -48,6 +55,8 @@ test('swarm prioritizes decisions, isolates rounds, and only requests selected a
     writes: string[] = [],
     errors: string[] = [];
   const origin = 'http://swarm.test';
+  let finalRead = false;
+  let finalAttempts = 0;
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('dialog', (d) => void d.dismiss());
   await page.route('**/*', async (route) => {
@@ -60,6 +69,14 @@ test('swarm prioritizes decisions, isolates rounds, and only requests selected a
     const id = url.pathname.split('/').at(-1),
       runId = url.searchParams.get('runId');
     requests.push(runId || '');
+    if (runId?.startsWith('member')) {
+      if (runId === 'member69' && finalRead && ++finalAttempts === 1)
+        return route.fulfill({ status: 503, json: { error: 'transient' } });
+      const status = runId === 'member69' && !finalRead ? 'running' : 'completed';
+      return route.fulfill({
+        json: { conversation: { id }, runs: [{ id: runId, status }], events: [] },
+      });
+    }
     return route.fulfill({
       json: {
         conversation: { id },
@@ -137,6 +154,15 @@ test('swarm prioritizes decisions, isolates rounds, and only requests selected a
   assert(await page.evaluate(() => (window as any).composed));
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
+  await page.evaluate(() => (window as any).members(false));
+  await expect(page.locator('#member-count')).toContainText('70 running', { timeout: 20000 });
+  requests.length = 0;
+  finalRead = true;
+  await page.evaluate(() => (window as any).members(true));
+  await expect(page.locator('#member-count')).toContainText('部分成员');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.locator('#member-count')).toContainText('70 completed');
+  assert.deepEqual(requests, ['member69', 'member69']);
   assert.deepEqual(errors, []);
   assert.deepEqual(writes, []);
 });

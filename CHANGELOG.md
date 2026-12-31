@@ -4,6 +4,17 @@
 
 Entries below describe repository changes, not a semantic-version release series. Historical test counts belong to their recorded runs.
 
+## 0.2.0 — Ongoing goals and client recovery
+
+- Same-chat local schedules can pin their source plan. Wakes check goal identity, revision, workspace, dependencies and current artifacts. Reserved dispatches recheck deadlines and execution windows on recovery. Held operations list related tasks and potential independent checks. Unknown effects remain protected against automatic replay.
+- Optional cumulative goal budgets cover multiple wakes, member calls and time between wakes. Per-run limits still apply. Unknown cost stays unknown. Queued requests recheck model selection at dispatch. Explicitly skipped commands end before backend probes.
+- Model capacity now informs the tool definition budget. Discover additional tools as needed. Workflow steps can reference bounded full results while models receive previews. Limits and permission changes invalidate references. Image receipts identify delivered and omitted inputs.
+- Filtered copies remain the default. Optional private Git worktrees record the filtered snapshot including visible uncommitted files, retain size limits and check merge conflicts. Worktrees do not isolate processes.
+- Conversation views locate older messages, refresh member outcomes and summarize delivery from loaded records. Standalone desktop encrypts main and Dot drafts with OS protection when available. Disable persistence from Edit. Without OS protection, drafts stay in memory. Check uncertain submissions by original request ID.
+- Android retains a separate version, 0.3.2-preview. Paired devices page through history, open full approvals on demand, inspect plans and submit explicit decisions within the granted scopes. Review oversized requests on the computer.
+- Large new checkpoints share immutable blocks within a conversation. Existing history remains readable without bulk conversion or deletion. Run `node scripts/checkpoint-report.mjs <database-path>` for read-only payload totals excluding reference indexes, attachments and WAL. Older builds cannot read the new format. Preserve new data separately and restore a consistent pre-upgrade backup before downgrading.
+- Windows setup includes pre-upgrade backups, version checks and file integrity checks. Use `pnpm package:desktop --current` to package the repository version. Omitting the flag increments the patch number. Installer distribution remains separate from source deployment.
+
 ## 2026-12-12 — Task execution, editing and recovery
 
 - In Skills, use **Check local versions** to compare imported folders with each local `SKILL.md`. The list shows version changes, changed content, invalid entries and missing files. Reimport older entries to register checksums. Reimport verifies the checked revision and keeps the prior enabled state and categories. Supporting files are read on demand. Managed packages use the existing version selector.

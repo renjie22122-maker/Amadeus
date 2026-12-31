@@ -36,8 +36,9 @@ public final class ReminderReceiver extends BroadcastReceiver {
     }
     long at = args.getLong("at");
     String title = args.getString("title");
-    if (at <= System.currentTimeMillis() || title.isBlank() || title.length() > 500)
-      throw new Exception("请提供将来的提醒时间和有效标题");
+    if (at <= System.currentTimeMillis()
+        || title.codePoints().allMatch(Character::isWhitespace)
+        || title.length() > 500) throw new Exception("请提供将来的提醒时间和有效标题");
     if (android.os.Build.VERSION.SDK_INT >= 33
         && c.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
             != android.content.pm.PackageManager.PERMISSION_GRANTED)

@@ -1,6 +1,23 @@
-Amadeus personal agent and Android preview
+Amadeus Mobile 0.3.2-preview · Android 11+
 
-This is a locally hosted persistent agent. The computer must stay awake and Amadeus must remain running. Closing the desktop window keeps the backend running; Quit stops it. The Android companion shares the primary conversation and configured model, not a separate cloud model.
+安装和保留旧版数据
+先安装文件名中含 update 的安装包。它沿用 io.amadeus.mobile，需要与手机上的旧版签名兼容。若手机提示无法安装，请保留原应用，不要清除数据。文件名中含 parallel 的共存包会安装「Amadeus 共存版」，使用独立的 io.amadeus.mobile.parallel。两者的聊天、密钥、配对和无障碍授权相互独立。以后更新请沿用同一分支、同一签名。
+
+Windows 本地打包
+用 PowerShell 7.3+ 运行 mobile/Build-Preview.ps1，指定 Android SDK、JDK 17 和已有的本机 Android 调试签名。可通过 -PreviousApk 指定已知旧版 APK 核对证书。输出在 release，供个人测试。请妥善保留签名文件，勿把签名文件放到仓库。其他电脑和 CI 生成的临时调试签名可能不同。
+
+手机直连
+1. 首次打开选择「配置直连模型」，填写兼容 Chat Completions 的 HTTPS 服务地址、模型名称和密钥。选择支持工具调用的模型，勾选「允许聊天请求工具」。手机需要连接模型服务，电脑可以关机。
+2. 在普通对话中可以打开「手机助手」或切换成「仅聊天」。助手能做计划、整理本机笔记与待办、创建提醒等。请查看授权内容及工具回执。按停止按钮可以终止后续步骤，已经产生的效果会保留。
+3. 要操作其他应用，在输入框写任务，例如“打开时钟，切到秒表，核对是否归零，不要开始计时”。点「操作手机」，根据系统提示亲自启用无障碍服务，再次点「操作手机」，选择时钟并确认。仅在自己的设备上使用。若系统不允许，请使用其他本机工具。
+4. 本轮只授权一个应用，最长五分钟。手机会把可访问的控件、坐标和可见文字传给你配置的模型。屏幕可能含私人信息，避免在敏感页面使用。手机不采集屏幕截图。模型的回复、任务计划及操作状态会保存在本机，模型服务商可能保留收到的数据。请按需关闭无障碍服务。
+5. 点击、列表滚动、输入和返回需要在悬浮条逐步确认。核对时页面变化会使旧请求失效。按「停止任务」可接管。密码、验证码、登录、付款、发送、删除等操作自行完成。敏感页面识别有局限，请仔细核对。仅支持提供可访问控件的应用，游戏画布、部分网页和系统受保护页面可能不可用。
+6. 直连执行有轮次、重复请求和超时限制。长文本遇到明确长度截断，最多再续写四次，续写禁用工具。系统终止进程后，不会自动重放操作。手机直连执行和电脑长期值守分别运行。
+
+连接电脑
+切换到「连接电脑」后，在「设备与连接」完成配对。在电脑会话里可查看任务、处理审批和发送附件。使用电脑上的项目、模型和长期任务时电脑须保持在线。手机直连的屏幕任务不能与电脑常驻控制会话同时开启。切换设备后，草稿和待发送项按电脑和配对凭据区分。旧版无法确认归属的记录不会自动转交或重发。
+
+The phone can connect directly to a model over HTTPS or act as a paired companion. The following desktop instructions apply to paired mode. Closing the desktop window keeps the backend running. Quit stops it.
 
 Desktop setup
 1. Build the normal project (pnpm build). Use the desktop app, or run mobile/Start-Preview.ps1 for a separate preview on http://127.0.0.1:8820 with independent data. The preview copies existing local model settings once; it does not copy conversations.

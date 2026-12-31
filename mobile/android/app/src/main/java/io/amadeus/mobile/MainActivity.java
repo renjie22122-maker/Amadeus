@@ -23,6 +23,237 @@ public class MainActivity extends Activity {
   final LinkedHashMap<String, View> messageViews = new LinkedHashMap<>();
   final HashMap<String, String> messageContents = new HashMap<>();
   boolean responding;
+  boolean revealLatest = true;
+
+  void latest() {
+    revealLatest = false;
+    messages.post(() -> scroll.scrollTo(0, Math.max(0, messages.getHeight() - scroll.getHeight())));
+  }
+
+  String preview = "", phase = "", boundPair = "", lastError = "";
+  int failures;
+  TextView controlChip, modeChip, taskChip;
+  View sendButton, stopButton, downButton;
+  AlertDialog actionDialog;
+  volatile boolean stopRequested;
+
+  String pairScope() {
+    PairScope p = AgentClient.current(this);
+    return PairedOutbox.prefix(p.url, p.encrypted);
+  }
+
+  boolean paired() {
+    return getSharedPreferences("pair", 0).contains("token");
+  }
+
+  String selectionPref() {
+    return localMode ? "localId" : boundPair + "active";
+  }
+
+  String draftKey() {
+    return (localMode ? "local:" : boundPair) + conversationId;
+  }
+
+  void restoreDraft() {
+    SharedPreferences prefs = getSharedPreferences("chat-drafts", 0);
+    String key = draftKey();
+    String draft = prefs.getString(key, "");
+    if (localMode && !conversationId.isEmpty() && !prefs.contains(key))
+      draft = prefs.getString(conversationId, "");
+    input.setText(draft);
+    input.setSelection(input.length());
+  }
+
+  void busy() {
+    boolean stop = localMode ? sending : responding;
+    stopButton.setVisibility(stop ? View.VISIBLE : View.GONE);
+    sendButton.setVisibility(stop ? View.GONE : View.VISIBLE);
+    sendButton.setEnabled(!sending);
+    sendButton.setAlpha(sending ? .45f : 1f);
+    controlChip.setVisibility(localMode ? View.VISIBLE : View.GONE);
+    modeChip.setText(localMode ? "手机直连 ▾" : "连接电脑 ▾");
+    if (localMode && state.optJSONObject("conversation") == null) searchChip.setText("手机助手 ▾");
+    searchChip.setVisibility(View.VISIBLE);
+    if (!localMode) taskChip.setVisibility(View.GONE);
+  }
+
+  void stopCurrent() {
+    if (localMode) {
+      if (!sending) return;
+      stopRequested = true;
+      PhoneControl.finish(this);
+      local.stop();
+      if (actionDialog != null) actionDialog.cancel();
+      status.setText("正在停止，已完成的操作不会撤销");
+      return;
+    }
+    if (conversationId.isEmpty() || !boundPair.equals(pairScope())) return;
+    String selected = conversationId;
+    int gen = selectionGeneration;
+    new AlertDialog.Builder(this)
+        .setTitle("停止电脑上的当前任务？")
+        .setMessage(title.getText())
+        .setNegativeButton("取消", null)
+        .setPositiveButton(
+            "停止",
+            (d, w) -> {
+              if (gen != selectionGeneration || !boundPair.equals(pairScope())) return;
+              try {
+                AgentClient client = new AgentClient(this).freeze();
+                work(
+                    () -> {
+                      client.call("/v1/stop", new JSONObject().put("conversationId", selected));
+                      runOnUiThread(this::refresh);
+                    });
+              } catch (Exception e) {
+                notice("请检查电脑连接");
+              }
+            })
+        .show();
+  }
+
+  String controlHost() throws Exception {
+    JSONObject cfg = local.config(), chat = state.optJSONObject("conversation");
+    if (!localMode
+        || chat == null
+        || !chat.optString("roleId").isEmpty()
+        || !chat.optBoolean("agentEnabled", true)
+        || !cfg.optBoolean("tools", true)
+        || cfg.optString("model").codePoints().allMatch(Character::isWhitespace))
+      throw new Exception();
+    return cfg.getString("model") + "（" + cfg.getString("base") + "）";
+  }
+
+  void control() {
+    if (sending) {
+      if (PhoneControl.active()) stopCurrent();
+      else notice("请先完成当前回复");
+      return;
+    }
+    if (switching || conversationId.isEmpty()) {
+      notice("正在打开对话");
+      return;
+    }
+    if (input.getText().toString().trim().isEmpty()) {
+      EditText value = new EditText(this);
+      value.setHint("例如，打开计算器，帮我算 36 × 12");
+      value.setMinLines(2);
+      new AlertDialog.Builder(this)
+          .setTitle("希望手机完成什么？")
+          .setView(value)
+          .setMessage("下一步由你选定一个应用。可以先输入任务，再点「操作手机」。")
+          .setNegativeButton("取消", null)
+          .setPositiveButton(
+              "继续",
+              (d, w) -> {
+                if (value.getText().toString().codePoints().allMatch(Character::isWhitespace))
+                  return;
+                input.setText(value.getText().toString());
+                input.setSelection(input.length());
+                control();
+              })
+          .show();
+      return;
+    }
+    try {
+      PhoneControl.choose(this, controlHost());
+    } catch (Exception e) {
+      agentOptions();
+    }
+  }
+
+  void agentOptions() {
+    if (sending) {
+      showTask();
+      return;
+    }
+    JSONObject chat = state.optJSONObject("conversation");
+    if (chat == null) return;
+    if (!chat.optString("roleId").isEmpty()) {
+      notice("角色聊天不启用手机工具，请新建普通对话");
+      return;
+    }
+    try {
+      JSONObject cfg = local.config();
+      if (cfg.optString("base").isEmpty() || !cfg.optBoolean("tools", true)) {
+        new AlertDialog.Builder(this)
+            .setTitle("配置手机助手")
+            .setMessage("需要支持工具调用的模型。请在模型设置里启用手机工具，保存后返回。草稿会为你保留。")
+            .setPositiveButton("模型设置", (d, w) -> localSettings())
+            .setNegativeButton("取消", null)
+            .show();
+        return;
+      }
+    } catch (Exception e) {
+      localSettings();
+      return;
+    }
+    boolean on = chat.optBoolean("agentEnabled", true);
+    new AlertDialog.Builder(this)
+        .setTitle("当前对话 · " + (on ? "手机助手" : "仅聊天"))
+        .setMessage("手机助手可以制定计划、整理笔记和待办，调用设备工具前会请你确认。屏幕操作需要另点「操作手机」并选定应用。")
+        .setPositiveButton(on ? "切换为仅聊天" : "启用手机助手", (d, w) -> updateOption("agentEnabled", !on))
+        .setNegativeButton("关闭", null)
+        .setNeutralButton("任务记录", (d, w) -> showTask())
+        .show();
+  }
+
+  static String actionText(String text) {
+    return text.replace("手机操作 · ", "")
+        .replace("screen.read", "读取界面")
+        .replace("screen.click", "点击控件")
+        .replace("screen.tap", "点按控件")
+        .replace("screen.swipe", "滑动列表")
+        .replace("screen.scroll", "滚动列表")
+        .replace("screen.input", "填写内容")
+        .replace("screen.back", "返回上一级")
+        .replace("screen.home", "回到主屏")
+        .replace("app.open", "打开应用")
+        .replace("todo.list", "查看待办")
+        .replace("todo.create", "添加待办")
+        .replace("todo.complete", "完成待办")
+        .replace("notes.list", "查看笔记")
+        .replace("notes.create", "新建笔记");
+  }
+
+  void showTask() {
+    if (!localMode) {
+      try {
+        new RemoteProgress(this, new AgentClient(this).freeze()).open();
+      } catch (Exception e) {
+        notice("请检查电脑连接");
+      }
+      return;
+    }
+    JSONObject t = PhoneTaskLog.get(this, conversationId);
+    JSONArray steps = t.optJSONArray("steps"), records = t.optJSONArray("receipts");
+    StringBuilder s = new StringBuilder();
+    if (sending) s.append(phase).append("\n\n");
+    if (steps != null)
+      for (int i = 0; i < steps.length(); i++) {
+        JSONObject step = steps.optJSONObject(i);
+        s.append(step.optBoolean("done") ? "✓  " : "○  ")
+            .append(step.optString("title"))
+            .append("\n");
+        if (step.has("evidence")) s.append("    ").append(step.optString("evidence")).append("\n");
+      }
+    if (records != null)
+      for (int i = 0; i < records.length(); i++) {
+        JSONObject r = records.optJSONObject(i);
+        s.append("\n")
+            .append(actionText(r.optString("action")))
+            .append(" · ")
+            .append(r.optString("status"));
+      }
+    AlertDialog.Builder b =
+        new AlertDialog.Builder(this)
+            .setTitle("本机最近一次任务")
+            .setMessage(s.length() == 0 ? "还没有操作记录" : s.toString())
+            .setNegativeButton("关闭", null);
+    if (sending) b.setPositiveButton("停止任务", (d, w) -> stopCurrent());
+    b.show();
+  }
+
   boolean localMode;
   volatile int selectionGeneration;
   AgentClient refreshClient;
@@ -93,7 +324,20 @@ public class MainActivity extends Activity {
     super.onCreate(saved);
     local = new LocalChat(this);
     local.toolExecutor = this::confirmLocalAction;
-    localMode = getSharedPreferences("chat-ui", 0).getBoolean("localMode", false);
+    boundPair = pairScope();
+    localMode = getSharedPreferences("chat-ui", 0).getBoolean("localMode", !paired());
+    getSharedPreferences("chat-ui", 0).edit().putBoolean("localMode", localMode).apply();
+    local.observer =
+        (id, detail, text) ->
+            runOnUiThread(
+                () -> {
+                  if (!isDestroyed() && sending && localMode && conversationId.equals(id)) {
+                    phase = detail;
+                    preview = text;
+                    if (visible) render();
+                  }
+                });
+    getWindow().setDecorFitsSystemWindows(false);
     boolean dark =
         (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
             == Configuration.UI_MODE_NIGHT_YES;
@@ -124,11 +368,14 @@ public class MainActivity extends Activity {
     header.setPadding(dp(8), dp(6), dp(8), dp(6));
     header.addView(icon("menu", "打开会话侧栏", this::drawer));
     LinearLayout heading = vertical();
-    title = label("Amadeus", 21, fg);
+    title = label("Amadeus", 18, fg);
     title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
     title.setSingleLine(true);
     title.setEllipsize(TextUtils.TruncateAt.END);
     model = label("连接你的个人助手  ▾", 12, muted);
+    model.setSingleLine(true);
+    model.setEllipsize(TextUtils.TruncateAt.END);
+    heading.setGravity(Gravity.CENTER_VERTICAL);
     heading.addView(title);
     heading.addView(model);
     heading.setPadding(dp(8), 0, 0, 0);
@@ -152,13 +399,33 @@ public class MainActivity extends Activity {
     messages = vertical();
     messages.setPadding(dp(20), dp(12), dp(20), dp(20));
     scroll.addView(messages);
-    root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+    FrameLayout timeline = new FrameLayout(this);
+    timeline.addView(scroll);
+    downButton = icon("down", "回到最新消息", this::latest);
+    downButton.setBackground(ChatUi.rounded(surface, 24, this));
+    downButton.setElevation(dp(3));
+    downButton.setVisibility(View.GONE);
+    FrameLayout.LayoutParams dl =
+        new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.BOTTOM | Gravity.END);
+    dl.setMargins(0, 0, dp(12), dp(4));
+    timeline.addView(downButton, dl);
+    scroll.setOnScrollChangeListener(
+        (v, x, y, oldX, oldY) ->
+            downButton.setVisibility(
+                messages.getHeight() - scroll.getHeight() - y > dp(130)
+                    ? View.VISIBLE
+                    : View.GONE));
+    root.addView(timeline, new LinearLayout.LayoutParams(-1, 0, 1));
     LinearLayout bottom = vertical();
     bottom.setPadding(dp(12), dp(6), dp(12), dp(10));
     outboxNotice = label("上一条消息结果待确认 · 点击核对", 14, accent);
     outboxNotice.setPadding(dp(14), dp(12), dp(14), dp(12));
     outboxNotice.setVisibility(View.GONE);
     outboxNotice.setOnClickListener(v -> reviewPending());
+    taskChip = ChatUi.action(this, "", accent);
+    taskChip.setVisibility(View.GONE);
+    taskChip.setOnClickListener(v -> showTask());
+    bottom.addView(taskChip);
     bottom.addView(outboxNotice);
     attachment = label("", 12, accent);
     attachment.setPadding(dp(14), dp(4), dp(14), dp(4));
@@ -191,23 +458,31 @@ public class MainActivity extends Activity {
     ChatUi.Icon send =
         new ChatUi.Icon(this, "send", "发送消息", dark ? 0xff202124 : 0xffffffff, this::send);
     send.setBackground(ChatUi.rounded(accent, 24, this));
+    sendButton = send;
+    stopButton =
+        new ChatUi.Icon(this, "stop", "停止当前任务", dark ? 0xff202124 : 0xffffffff, this::stopCurrent);
+    stopButton.setBackground(ChatUi.rounded(accent, 24, this));
+    actions.addView(stopButton);
     actions.addView(send);
     composer.addView(actions);
     LinearLayout choices = new LinearLayout(this);
     reasoningChip = label("思考 · 自动 ▾", 13, muted);
     searchChip = label("联网搜索 · 开", 13, muted);
-    for (TextView chip : new TextView[] {reasoningChip, searchChip}) {
-      chip.setPadding(dp(12), dp(10), dp(12), dp(10));
+    modeChip = label("", 13, accent);
+    controlChip = label("操作手机", 13, accent);
+    modeChip.setOnClickListener(v -> modeDialog());
+    controlChip.setOnClickListener(v -> control());
+    for (TextView chip : new TextView[] {modeChip, controlChip, searchChip, reasoningChip}) {
+      chip.setGravity(Gravity.CENTER);
+      chip.setMinHeight(dp(44));
+      chip.setPadding(dp(8), dp(8), dp(8), dp(8));
       choices.addView(chip);
     }
     reasoningChip.setOnClickListener(v -> reasoningOptions());
     searchChip.setOnClickListener(
         v -> {
           if (localMode) {
-            new AlertDialog.Builder(this)
-                .setMessage("手机直连可通过已配置的 MCP 搜索工具获取网页资料。需自行连接提供搜索能力的服务；模型本身不会因此自动具备实时搜索。")
-                .setPositiveButton("知道了", null)
-                .show();
+            agentOptions();
             return;
           }
           JSONObject chat = state.optJSONObject("conversation");
@@ -221,11 +496,14 @@ public class MainActivity extends Activity {
                   enabled ? "关闭搜索" : "开启搜索", (d, w) -> updateOption("webSearch", !enabled))
               .show();
         });
-    composer.addView(choices);
+    HorizontalScrollView chips = new HorizontalScrollView(this);
+    chips.setHorizontalScrollBarEnabled(false);
+    chips.addView(choices);
+    composer.addView(chips);
+    busy();
     bottom.addView(composer);
     root.addView(bottom);
-    conversationId =
-        getSharedPreferences("chat-ui", 0).getString(localMode ? "localId" : "conversationId", "");
+    conversationId = getSharedPreferences("chat-ui", 0).getString(selectionPref(), "");
     input.addTextChangedListener(
         new TextWatcher() {
           public void beforeTextChanged(CharSequence s, int a, int c, int f) {}
@@ -233,13 +511,13 @@ public class MainActivity extends Activity {
           public void onTextChanged(CharSequence s, int a, int b, int c) {
             getSharedPreferences("chat-drafts", 0)
                 .edit()
-                .putString(conversationId, s.toString())
+                .putString(draftKey(), s.toString())
                 .apply();
           }
 
           public void afterTextChanged(Editable e) {}
         });
-    input.setText(getSharedPreferences("chat-drafts", 0).getString(conversationId, ""));
+    restoreDraft();
     speech =
         new TextToSpeech(
             this,
@@ -251,123 +529,75 @@ public class MainActivity extends Activity {
   }
 
   Object confirmLocalAction(JSONObject command) throws Exception {
+    String cap = command.optString("capability");
+    if (cap.equals("app.open") || cap.startsWith("screen.")) return PhoneControl.run(this, command);
+    if (PhoneControl.active() || stopRequested) return "Denied: control task only";
     CompletableFuture<Object> result = new CompletableFuture<>();
     runOnUiThread(
         () -> {
-          if (isDestroyed() || !visible) {
+          if (isDestroyed() || !visible || local.cancelled || result.isDone()) {
             result.complete("Not executed: open Amadeus to confirm");
             return;
           }
-          new AlertDialog.Builder(this)
-              .setTitle("允许手机执行？")
-              .setMessage(
-                  command.optString("capability")
-                      + "\n"
-                      + command.optJSONObject("args")
-                      + "\n由本机执行，结果将返回当前模型服务。")
-              .setNegativeButton("取消", (d, w) -> result.complete("User declined; not executed"))
-              .setOnCancelListener(d -> result.complete("User declined; not executed"))
-              .setPositiveButton(
-                  "允许一次",
-                  (d, w) -> {
-                    if (result.isDone() || local.cancelled) return;
-                    network.execute(
-                        () -> {
-                          try {
-                            if (local.cancelled || result.isDone()) {
-                              result.complete("Cancelled; not executed");
-                              return;
-                            }
-                            String receipt = command.optString("id");
-                            getSharedPreferences("local-action-receipts", 0)
-                                .edit()
-                                .putString(receipt, "started; never automatically replay")
-                                .commit();
-                            Object value =
-                                command.optString("capability").equals("mcp.request")
-                                    ? local.mcp.action(command.getJSONObject("args"))
-                                    : PhoneActions.run(this, command);
-                            getSharedPreferences("local-action-receipts", 0)
-                                .edit()
-                                .putString(receipt, String.valueOf(value))
-                                .apply();
-                            result.complete(value);
-                          } catch (Exception e) {
-                            result.complete("Not completed or outcome unknown: " + e.getMessage());
-                          }
-                        });
-                  })
-              .show();
+          phase = "等待你确认 · " + cap;
+          actionDialog =
+              new AlertDialog.Builder(this)
+                  .setTitle("允许手机执行？")
+                  .setMessage(
+                      command.optString("capability")
+                          + "\n"
+                          + command.optJSONObject("args")
+                          + "\n由本机执行，结果将返回当前模型服务。")
+                  .setNegativeButton("取消", (d, w) -> result.complete("User declined; not executed"))
+                  .setOnCancelListener(d -> result.complete("User declined; not executed"))
+                  .setPositiveButton(
+                      "允许一次",
+                      (d, w) -> {
+                        if (result.isDone()
+                            || local.cancelled
+                            || !visible
+                            || System.currentTimeMillis() >= command.optLong("expiresAt")) {
+                          result.complete("Expired; not executed");
+                          return;
+                        }
+                        network.execute(
+                            () -> {
+                              try {
+                                if (local.cancelled || result.isDone()) {
+                                  result.complete("Cancelled; not executed");
+                                  return;
+                                }
+                                String receipt = command.optString("id");
+                                getSharedPreferences("local-action-receipts", 0)
+                                    .edit()
+                                    .putString(receipt, "started; never automatically replay")
+                                    .commit();
+                                Object value =
+                                    command.optString("capability").equals("mcp.request")
+                                        ? local.mcp.action(command.getJSONObject("args"))
+                                        : PhoneActions.runLocal(this, command);
+                                getSharedPreferences("local-action-receipts", 0)
+                                    .edit()
+                                    .putString(receipt, "returned")
+                                    .apply();
+                                result.complete(value);
+                              } catch (Exception e) {
+                                result.complete(
+                                    "Not completed or outcome unknown: " + e.getMessage());
+                              }
+                            });
+                      })
+                  .show();
         });
     try {
       return result.get(120, TimeUnit.SECONDS);
     } catch (Exception e) {
       result.complete("Expired; not executed");
-      throw e;
-    }
-  }
-
-  void richView(String text, boolean html) {
-    // Keep large payloads out of Binder transactions.
-    if (text.length() > 150000) {
-      Toast.makeText(this, "内容过长，请复制后打开", Toast.LENGTH_SHORT).show();
-      return;
-    }
-    startActivity(
-        new Intent(this, RichMessageActivity.class).putExtra("text", text).putExtra("html", html));
-  }
-
-  void codeBlocks(LinearLayout wrap, TextView plain, String text) {
-    java.util.regex.Matcher m =
-        java.util.regex.Pattern.compile("(?s)```([^\n]*)\n(.*?)```").matcher(text);
-    if (!m.find()) return;
-    plain.setVisibility(View.GONE);
-    int end = 0;
-    do {
-      if (m.start() > end) {
-        TextView p = label("", 16, fg);
-        p.setText(ChatUi.markdown(text.substring(end, m.start())));
-        p.setTextIsSelectable(true);
-        p.setLineSpacing(dp(5), 1);
-        wrap.addView(p);
-      }
-      String language = m.group(1).trim(), code = m.group(2);
-      LinearLayout block = vertical();
-      block.setPadding(dp(14), dp(8), dp(14), dp(12));
-      block.setBackground(ChatUi.rounded(surface, 16, this));
-      LinearLayout bar = new LinearLayout(this);
-      TextView lang = label(language.isEmpty() ? "代码" : language, 12, muted);
-      bar.addView(lang, new LinearLayout.LayoutParams(0, dp(40), 1));
-      TextView copy = label("复制代码", 13, accent);
-      copy.setPadding(dp(8), dp(8), dp(8), dp(8));
-      copy.setOnClickListener(
-          v -> {
-            ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
-                .setPrimaryClip(ClipData.newPlainText("code", code));
-            Toast.makeText(this, "代码已复制", Toast.LENGTH_SHORT).show();
+      runOnUiThread(
+          () -> {
+            if (actionDialog != null) actionDialog.dismiss();
           });
-      bar.addView(copy);
-      if (language.equalsIgnoreCase("html")) {
-        TextView preview = label("静态预览", 13, accent);
-        preview.setPadding(dp(8), dp(8), dp(8), dp(8));
-        preview.setOnClickListener(v -> richView(code, true));
-        bar.addView(preview);
-      }
-      block.addView(bar);
-      HorizontalScrollView horizontal = new HorizontalScrollView(this);
-      TextView source = label(code, 14, fg);
-      source.setTypeface(Typeface.MONOSPACE);
-      source.setTextIsSelectable(true);
-      horizontal.addView(source);
-      block.addView(horizontal);
-      wrap.addView(block);
-      end = m.end();
-    } while (m.find());
-    if (end < text.length()) {
-      TextView p = label("", 16, fg);
-      p.setText(ChatUi.markdown(text.substring(end)));
-      p.setTextIsSelectable(true);
-      wrap.addView(p);
+      throw e;
     }
   }
 
@@ -383,19 +613,7 @@ public class MainActivity extends Activity {
             localMode ? 1 : 0,
             (dialog, which) -> {
               dialog.dismiss();
-              localMode = which == 1;
-              getSharedPreferences("chat-ui", 0).edit().putBoolean("localMode", localMode).apply();
-              index = new JSONObject();
-              select(
-                  getSharedPreferences("chat-ui", 0)
-                      .getString(localMode ? "localId" : "conversationId", ""));
-              loadIndex(null);
-              if (localMode) {
-                try {
-                  if (local.config().optString("base").isEmpty()) localSettings();
-                } catch (Exception ignored) {
-                }
-              }
+              changeMode(which == 1);
             })
         .setNegativeButton("取消", null)
         .show();
@@ -411,38 +629,64 @@ public class MainActivity extends Activity {
 
   void sendLocal() {
     String text = input.getText().toString().trim(), selected = conversationId;
-    if (text.isEmpty() || selected.isEmpty()) return;
+    if (text.isEmpty() || selected.isEmpty() || sending) {
+      PhoneControl.finish(this);
+      return;
+    }
+    try {
+      if (local.config().optString("base").codePoints().allMatch(Character::isWhitespace)) {
+        PhoneControl.finish(this);
+        localSettings();
+        return;
+      }
+    } catch (Exception e) {
+      PhoneControl.finish(this);
+      notice("请核对手机模型设置");
+      return;
+    }
+    local.savedConversationId = "";
+    local.cancelled = false;
+    revealLatest = true;
     sending = true;
+    stopRequested = false;
+    lastError = "";
+    preview = "";
+    phase = "正在连接模型…";
+    busy();
     input.setEnabled(false);
     status.setVisibility(View.VISIBLE);
-    status.setText("手机正在请求模型…");
+    status.setText(phase);
     generationNetwork.execute(
         () -> {
           try {
-            local.send(selected, text);
-            runOnUiThread(
-                () -> {
-                  if (conversationId.equals(selected)) input.setText("");
-                });
+            if (!stopRequested) local.send(selected, text);
           } catch (Exception e) {
-            runOnUiThread(
-                () -> {
-                  if (!isDestroyed()) {
-                    status.setVisibility(View.VISIBLE);
-                    status.setText(e.getMessage());
-                  }
-                });
+            String message = e.getMessage();
+            runOnUiThread(() -> lastError = message == null ? "本轮已中断" : message);
           } finally {
-            sending = false;
             runOnUiThread(
                 () -> {
-                  if (!isDestroyed()) {
-                    input.setEnabled(true);
-                    refresh();
-                  }
+                  PhoneControl.completed(this);
+                  sending = false;
+                  if (isDestroyed()) return;
+                  if (!visible) revealLatest = true;
+                  if (localMode
+                      && conversationId.equals(selected)
+                      && selected.equals(local.savedConversationId)
+                      && input.getText().toString().trim().equals(text)) input.setText("");
+                  input.setEnabled(true);
+                  phase = "";
+                  preview = "";
+                  responding = false;
+                  busy();
+                  refresh();
                 });
           }
         });
+  }
+
+  void pairing() {
+    startActivity(new Intent(this, SettingsActivity.class).putExtra("page", "设备与连接"));
   }
 
   void settings() {
@@ -512,38 +756,79 @@ public class MainActivity extends Activity {
     messages.removeAllViews();
     messageViews.clear();
     messageContents.clear();
+    boolean ready = false;
+    try {
+      ready = !local.config().optString("base").codePoints().allMatch(Character::isWhitespace);
+    } catch (Exception ignored) {
+    }
     LinearLayout hero = vertical();
-    hero.setPadding(dp(4), dp(48), dp(4), dp(28));
-    TextView mark = label("✦", 42, accent);
-    hero.addView(mark);
-    TextView hello = label("你好，\n有什么我能帮你的？", 32, fg);
+    hero.setPadding(dp(2), dp(26), dp(2), dp(20));
+    ImageView mark = new ImageView(this);
+    mark.setImageResource(R.drawable.app_icon);
+    hero.addView(mark, new LinearLayout.LayoutParams(dp(48), dp(48)));
+    TextView hello = label(localMode ? "今天想做点什么？" : "继续电脑上的工作", 26, fg);
     hello.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-    hello.setPadding(0, dp(18), 0, dp(22));
+    hello.setPadding(0, dp(18), 0, dp(9));
     hero.addView(hello);
-    TextView description = label("从一个想法开始。", 16, muted);
-    description.setLineSpacing(dp(5), 1);
+    TextView description =
+        label(
+            localMode
+                ? (ready ? "用手机对话，或指定一个应用完成任务。" : "连接模型 API 后，即可独立对话和使用手机工具。")
+                : (paired() ? "接收任务进度、处理审批，或发送照片和文件。" : "配对后可查看对话、发送附件和处理审批。"),
+            15,
+            muted);
+    description.setLineSpacing(dp(4), 1);
     hero.addView(description);
     messages.addView(hero);
-    for (String suggestion : new String[] {"一起梳理一个想法", "帮我研究一个问题", "继续推进我的长期目标"}) {
-      TextView chip = label(suggestion + "  ↗", 14, fg);
-      chip.setPadding(dp(18), dp(14), dp(18), dp(14));
-      chip.setBackground(ChatUi.rounded(surface, 24, this));
-      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-      lp.setMargins(0, dp(8), 0, 0);
-      messages.addView(chip, lp);
-      chip.setOnClickListener(
-          v -> {
-            input.setText(suggestion);
-            input.requestFocus();
-          });
+    if (localMode) {
+      if (!ready) welcomeRow("配置直连模型", "选择服务商并填写 API 密钥", this::localSettings);
+      welcomeRow("操作手机", "选择应用，逐步确认点击和输入", this::control);
+      if (ready) welcomeRow("整理待办", "查看我的待办，按优先级安排今天", () -> suggest("请查看本机待办，帮我规划今天的时间。"));
+      else welcomeRow("连接电脑", "使用电脑上的项目与助手", () -> changeMode(false));
+    } else {
+      if (!paired()) welcomeRow("配对电脑", "输入电脑端提供的配对信息", this::pairing);
+      else welcomeRow("继续上次任务", "查看已有计划与未完成事项", () -> suggest("请先核对当前任务的进度和未完成事项，再建议下一步。"));
+      welcomeRow("手机直连", "无需电脑在线", () -> changeMode(true));
     }
-    if (!localMode && !getSharedPreferences("pair", 0).contains("token")) {
-      TextView connect = label("连接电脑 →", 16, accent);
-      connect.setPadding(0, dp(24), 0, dp(8));
-      connect.setOnClickListener(v -> settings());
-      messages.addView(connect);
-      status.setText("尚未连接 · 在设置中完成一次配对即可");
+  }
+
+  void welcomeRow(String label, String hint, Runnable action) {
+    LinearLayout row = new LinearLayout(this);
+    row.setGravity(Gravity.CENTER_VERTICAL);
+    row.setPadding(dp(16), dp(12), dp(16), dp(12));
+    LinearLayout text = vertical();
+    text.addView(label(label, 16, fg));
+    TextView h = label(hint, 13, muted);
+    h.setPadding(0, dp(4), 0, 0);
+    text.addView(h);
+    row.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
+    row.addView(label("›", 23, accent));
+    row.setBackground(ChatUi.rounded(surface, 18, this));
+    row.setOnClickListener(v -> action.run());
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+    lp.setMargins(0, dp(9), 0, 0);
+    messages.addView(row, lp);
+  }
+
+  void suggest(String text) {
+    if (input.length() == 0) input.setText(text);
+    input.setSelection(input.length());
+    input.requestFocus();
+  }
+
+  void changeMode(boolean direct) {
+    if (sending) {
+      notice("请先停止当前回复");
+      return;
     }
+    localMode = direct;
+    boundPair = pairScope();
+    index = new JSONObject();
+    SharedPreferences p = getSharedPreferences("chat-ui", 0);
+    p.edit().putBoolean("localMode", direct).apply();
+    select(p.getString(selectionPref(), ""));
+    if (!direct && !paired()) pairing();
+    else loadIndex(null);
   }
 
   String path(String base) {
@@ -551,6 +836,7 @@ public class MainActivity extends Activity {
   }
 
   void refresh() {
+    if (isDestroyed() || (!localMode && !boundPair.equals(pairScope()))) return;
     final int requestGeneration = selectionGeneration;
     if (localMode) {
       if (!loading.compareAndSet(false, true)) return;
@@ -566,14 +852,24 @@ public class MainActivity extends Activity {
                         || !localMode
                         || requestGeneration != selectionGeneration
                         || !conversationId.equals(selected)) return;
-                    conversationId = next.optString("id");
+                    if (selected.isEmpty()) {
+                      String typed = input.getText().toString();
+                      conversationId = next.optString("id");
+                      if (!typed.isEmpty()) {
+                        getSharedPreferences("chat-drafts", 0)
+                            .edit()
+                            .remove("local:")
+                            .putString(draftKey(), typed)
+                            .apply();
+                      }
+                    }
                     getSharedPreferences("chat-ui", 0)
                         .edit()
                         .putString("localId", conversationId)
                         .apply();
                     switching = false;
                     state = snapshot;
-                    title.setText("Amadeus · 手机独立");
+                    failures = 0;
                     render();
                   });
             } catch (Exception e) {
@@ -596,6 +892,16 @@ public class MainActivity extends Activity {
     if (!getSharedPreferences("pair", 0).contains("token") || !loading.compareAndSet(false, true))
       return;
     String selected = conversationId;
+    final JSONObject cached = state;
+    final boolean same =
+        cached.optBoolean("compact")
+            && cached.optJSONObject("conversation") != null
+            && selected.equals(cached.optJSONObject("conversation").optString("id"))
+            && cached.has("events");
+    final String stateUrl =
+        "/v1/state?compact=1"
+            + (selected.isEmpty() ? "" : "&conversationId=" + android.net.Uri.encode(selected))
+            + (same ? "&known=" + cached.optLong("cursor") : "");
     int generation = selectionGeneration;
     final AgentClient reader;
     try {
@@ -611,32 +917,32 @@ public class MainActivity extends Activity {
             () -> {
               if (generation != selectionGeneration) return;
               try {
-                JSONObject next =
-                    reader.call(
-                        selected.isEmpty() ? "/v1/state" : "/v1/state?conversationId=" + selected,
-                        null);
+                JSONObject next = reader.call(stateUrl, null);
+                if (same && next.optBoolean("unchanged"))
+                  next.put("events", cached.getJSONArray("events"));
                 runOnUiThread(
                     () -> {
                       if (isDestroyed()
                           || generation != selectionGeneration
                           || localMode
+                          || !reader.matchesCurrent()
                           || !visible
                           || !conversationId.equals(selected)) return;
                       switching = false;
+                      failures = 0;
                       state = next;
                       JSONObject chat = next.optJSONObject("conversation");
                       if (chat != null) {
                         String resolved = chat.optString("id");
                         if (!conversationId.equals(resolved)) {
                           conversationId = resolved;
-                          if (input.length() == 0)
-                            input.setText(getSharedPreferences("chat-drafts", 0).getString(resolved, ""));
+                          restoreDraft();
                           updateAttachments();
                         }
-                        title.setText("Amadeus · 连接电脑");
+
                         getSharedPreferences("chat-ui", 0)
                             .edit()
-                            .putString("conversationId", conversationId)
+                            .putString(selectionPref(), conversationId)
                             .apply();
                       }
                       render();
@@ -646,7 +952,8 @@ public class MainActivity extends Activity {
                     () -> {
                       if (!isDestroyed() && visible && generation == selectionGeneration) {
                         status.setVisibility(View.VISIBLE);
-                        status.setText("连接未完成 · 将自动重试，轻点可立即重试");
+                        failures = Math.min(5, failures + 1);
+                        status.setText("连接中断 · 将自动重试，轻点立即重连");
                         status.setOnClickListener(v -> refresh());
                       }
                     });
@@ -661,7 +968,7 @@ public class MainActivity extends Activity {
 
   void loadIndex(Runnable done) {
     boolean selectedMode = localMode;
-    String selectedHost = getSharedPreferences("pair", 0).getString("url", "");
+    int requested = selectionGeneration;
     final AgentClient indexClient;
     try {
       indexClient = selectedMode ? null : new AgentClient(this).freeze();
@@ -677,10 +984,10 @@ public class MainActivity extends Activity {
               () -> {
                 if (isDestroyed()
                     || selectedMode != localMode
-                    || (!selectedMode
-                        && !selectedHost.equals(
-                            getSharedPreferences("pair", 0).getString("url", "")))) return;
+                    || requested != selectionGeneration
+                    || (!selectedMode && !indexClient.matchesCurrent())) return;
                 index = value;
+                if (visible) render();
                 if (done != null) done.run();
               });
         });
@@ -697,34 +1004,75 @@ public class MainActivity extends Activity {
       running = !Arrays.asList("completed", "failed", "interrupted", "cancelled").contains(phase);
     }
     responding = running;
-    status.setVisibility(View.VISIBLE);
+    busy();
+    if (localMode && sending && !preview.codePoints().allMatch(Character::isWhitespace)) {
+      try {
+        streams =
+            new JSONArray().put(new JSONObject().put("messageId", "local").put("text", preview));
+      } catch (JSONException ignored) {
+      }
+    }
+    boolean pending = approvals != null && approvals.length() > 0;
+    String detail = "";
+    if (localMode) {
+      if (runs != null && runs.length() > 0)
+        detail = runs.optJSONObject(runs.length() - 1).optString("detail");
+      if (sending) detail = actionText(phase);
+      else if (!lastError.codePoints().allMatch(Character::isWhitespace)) detail = lastError;
+      String summary = PhoneTaskLog.summary(PhoneTaskLog.get(this, conversationId));
+      taskChip.setText(summary + "  ·  查看记录 ›");
+      taskChip.setVisibility(summary.isEmpty() ? View.GONE : View.VISIBLE);
+    } else {
+      taskChip.setText("电脑任务进度与历史 ›");
+      taskChip.setVisibility(state.optBoolean("compact") ? View.VISIBLE : View.GONE);
+    }
+    status.setVisibility(pending || running || !detail.isEmpty() ? View.VISIBLE : View.GONE);
+    status.setTextColor(pending ? accent : muted);
     status.setText(
-        approvals != null && approvals.length() > 0
-            ? "需要你确认 · 点击查看"
-            : running ? "正在处理 · 你可以离开，任务会继续" : localMode ? "手机独立对话 · 无需电脑在线" : "已切换 · 当前对话已同步");
+        pending
+            ? "待处理 " + approvals.length() + " 项   ·   轻点查看 ›"
+            : !detail.isEmpty() ? detail : "电脑正在处理任务…");
     status.setOnClickListener(
         v -> {
-          if (state.optJSONArray("inputs") != null && state.optJSONArray("inputs").length() > 0)
-            approvals();
+          if (pending) approvals();
+          else if (localMode) showTask();
         });
     JSONArray profiles = index.optJSONArray("models");
     JSONObject chat = state.optJSONObject("conversation");
     if (chat != null) {
+      String name = chat.optString("title", "");
+      title.setText(
+          name.codePoints().allMatch(Character::isWhitespace) || "New chat".equals(name)
+              ? "新对话"
+              : name);
       reasoningChip.setText("思考 · " + reasoningName(chat.optString("reasoning", "auto")) + " ▾");
+      boolean toolsEnabled = true;
+      if (localMode)
+        try {
+          toolsEnabled = local.config().optBoolean("tools", true);
+        } catch (Exception ignored) {
+          toolsEnabled = false;
+        }
       searchChip.setText(
-          localMode ? "搜索 · 需 MCP" : "联网搜索 · " + (chat.optBoolean("webSearch", true) ? "开" : "关"));
+          localMode
+              ? (!chat.optString("roleId").codePoints().allMatch(Character::isWhitespace)
+                  ? "角色聊天"
+                  : toolsEnabled && chat.optBoolean("agentEnabled", true) ? "手机助手 ▾" : "仅聊天 ▾")
+              : "联网搜索 · " + (chat.optBoolean("webSearch", true) ? "开" : "关"));
     }
     if (profiles != null && chat != null)
       for (int i = 0; i < profiles.length(); i++) {
         JSONObject p = profiles.optJSONObject(i);
         if (p.optString("id").equals(chat.optString("profileId")))
-          model.setText(p.optString("name") + "  ▾");
+          model.setText(p.optString("name", "选择模型") + "  ▾");
       }
     String fingerprint = String.valueOf(events) + String.valueOf(streams);
     if (fingerprint.equals(renderKey)) return;
     renderKey = fingerprint;
     boolean nearBottom =
-        scroll.getChildCount() == 0
+        revealLatest
+            || messageViews.isEmpty()
+            || scroll.getChildCount() == 0
             || scroll.getChildAt(0).getHeight() - scroll.getHeight() - scroll.getScrollY()
                 < dp(120);
     LinkedHashSet<String> retained = new LinkedHashSet<>();
@@ -734,12 +1082,45 @@ public class MainActivity extends Activity {
       for (int i = 0; i < events.length(); i++) {
         JSONObject event = events.optJSONObject(i), data = event.optJSONObject("data");
         String type = event.optString("type");
+        if (data != null && data.optBoolean("phoneAction")) {
+          int start = i;
+          StringBuilder details = new StringBuilder();
+          while (i < events.length()) {
+            JSONObject item = events.optJSONObject(i).optJSONObject("data");
+            if (item == null || !item.optBoolean("phoneAction")) break;
+            if (details.length() > 0) details.append("\n");
+            details.append(actionText(item.optString("text")));
+            i++;
+          }
+          String key = "tools:" + event.optString("id", String.valueOf(start));
+          String value = details.toString();
+          retained.add(key);
+          View row = messageViews.get(key);
+          if (row == null || !value.equals(messageContents.get(key))) {
+            if (row != null) messages.removeView(row);
+            TextView summary = ChatUi.action(this, "手机操作  " + (i - start) + " 项   ›", muted);
+            summary.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            summary.setOnClickListener(
+                v ->
+                    new AlertDialog.Builder(this)
+                        .setTitle("操作记录")
+                        .setMessage(value)
+                        .setPositiveButton("关闭", null)
+                        .show());
+            messageViews.put(key, summary);
+            messageContents.put(key, value);
+            messages.addView(summary, Math.min(count, messages.getChildCount()));
+          }
+          count++;
+          i--;
+          continue;
+        }
         if (data != null
             && data.has("text")
             && (type.equals("user.message") || type.equals("assistant.message"))) {
           reconcileMessage(
               "event:" + event.optString("id", String.valueOf(i)),
-              data.optString("text"),
+              data.optString("text") + (data.optBoolean("incomplete") ? "\n\n（回复未完成）" : ""),
               type.equals("user.message"),
               false,
               retained,
@@ -768,7 +1149,7 @@ public class MainActivity extends Activity {
       }
     }
     if (count == 0) welcome();
-    else if (nearBottom) scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+    else if (nearBottom) latest();
   }
 
   void reconcileMessage(
@@ -796,7 +1177,7 @@ public class MainActivity extends Activity {
     wrap.setPadding(user ? dp(36) : 0, dp(10), 0, dp(14));
     TextView body = label("", 16, fg);
     body.setTag("message-body");
-    body.setText(partial ? text : ChatUi.markdown(text));
+    body.setText(partial ? text : user ? ChatUi.markdown(text) : "");
     body.setLineSpacing(dp(5), 1);
     body.setTextIsSelectable(true);
     body.setMovementMethod(LinkMovementMethod.getInstance());
@@ -811,49 +1192,56 @@ public class MainActivity extends Activity {
     }
     wrap.addView(body);
     if (!user && !partial) {
-      codeBlocks(wrap, body, text);
-      TextView formatted = label("查看公式与完整排版 ↗", 12, accent);
-      formatted.setPadding(0, dp(12), 0, dp(4));
-      formatted.setOnClickListener(v -> richView(text, false));
-      wrap.addView(formatted);
-      TextView options = label("复制    朗读    分享", 12, muted);
-      options.setPadding(0, dp(12), 0, 0);
-      options.setOnClickListener(
+      ChatUi.renderMessage(wrap, body, text, fg, surface, muted, accent);
+      LinearLayout options = new LinearLayout(this);
+      TextView copy = ChatUi.action(this, "复制", muted),
+          read = ChatUi.action(this, "完整排版", accent),
+          more = ChatUi.action(this, "更多", muted);
+      copy.setOnClickListener(v -> ChatUi.copy(this, text, "回复"));
+      read.setOnClickListener(v -> RichMessageActivity.open(this, text, false));
+      more.setOnClickListener(
           v ->
               new AlertDialog.Builder(this)
                   .setItems(
-                      new String[] {"复制回复", "朗读回复", "分享回复"},
-                      (d, which) -> {
-                        if (which == 0) {
-                          ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
-                              .setPrimaryClip(ClipData.newPlainText("Amadeus", text));
-                          Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
-                        } else if (which == 1)
-                          speech.speak(
-                              text.substring(
-                                  0,
-                                  Math.min(text.length(), TextToSpeech.getMaxSpeechInputLength())),
-                              TextToSpeech.QUEUE_FLUSH,
-                              null,
-                              "reply");
-                        else
+                      new String[] {speech != null && speech.isSpeaking() ? "停止朗读" : "朗读", "分享"},
+                      (d, i) -> {
+                        if (i == 0 && speech != null) {
+                          if (speech.isSpeaking()) speech.stop();
+                          else
+                            speech.speak(
+                                LocalReply.head(text, TextToSpeech.getMaxSpeechInputLength()),
+                                TextToSpeech.QUEUE_FLUSH,
+                                null,
+                                "reply");
+                        } else if (i == 1) {
+                          if (text.length() > 90000) {
+                            notice("内容较长，请复制后分段分享");
+                            return;
+                          }
                           startActivity(
                               Intent.createChooser(
                                   new Intent(Intent.ACTION_SEND)
                                       .setType("text/plain")
                                       .putExtra(Intent.EXTRA_TEXT, text),
                                   "分享回复"));
+                        }
                       })
                   .show());
+      options.addView(copy);
+      options.addView(read);
+      options.addView(more);
       wrap.addView(options);
     }
     return wrap;
   }
 
   void select(String id) {
-    String key =
-        (localMode ? "local" : getSharedPreferences("pair", 0).getString("url", "")) + ":" + id;
-    if (switching && key.equals(selectionKey)) {
+    if (sending) {
+      notice("请先完成本轮或停止任务");
+      return;
+    }
+    String key = (localMode ? "local:" : boundPair) + id;
+    if (switching && key.equals(selectionKey) && loading.get()) {
       Toast.makeText(this, "正在打开，请稍候", Toast.LENGTH_SHORT).show();
       return;
     }
@@ -867,25 +1255,32 @@ public class MainActivity extends Activity {
     selectionGeneration++;
     if (refreshJob != null) refreshJob.cancel(true);
     if (refreshClient != null) refreshClient.cancelRead();
-    switching = true;
+    revealLatest = true;
+    switching = localMode || paired();
+    responding = false;
+    busy();
+    failures = 0;
+    lastError = "";
+    preview = "";
+    phase = "";
     loading.set(false);
     conversationId = id;
     renderKey = "";
     state = new JSONObject();
-    getSharedPreferences("chat-ui", 0)
-        .edit()
-        .putString(localMode ? "localId" : "conversationId", id)
-        .apply();
-    input.setText(getSharedPreferences("chat-drafts", 0).getString(id, ""));
+    getSharedPreferences("chat-ui", 0).edit().putString(selectionPref(), id).apply();
+    restoreDraft();
+    title.setText("Amadeus");
+    model.setText(localMode ? "手机直连 ▾" : "连接电脑 ▾");
     welcome();
     status.setVisibility(View.VISIBLE);
-    status.setText(localMode ? "正在打开手机对话…" : "正在从电脑加载对话…");
+    status.setText(localMode ? "正在打开手机对话…" : paired() ? "正在从电脑加载对话…" : "未连接电脑");
     int requested = selectionGeneration;
     handler.postDelayed(
         () -> {
           if (switching && requested == selectionGeneration && !isDestroyed()) {
             status.setVisibility(View.VISIBLE);
-            status.setText("电脑响应较慢 · 请保持连接，无需重复点击");
+            status.setText("对话仍在加载，轻点重试");
+            status.setOnClickListener(v -> refresh());
           }
         },
         3500);
@@ -894,6 +1289,10 @@ public class MainActivity extends Activity {
   }
 
   void send() {
+    if (!localMode && !paired()) {
+      pairing();
+      return;
+    }
     if (switching) {
       Toast.makeText(this, "对话正在加载，完成后即可发送", Toast.LENGTH_SHORT).show();
       return;
@@ -904,6 +1303,14 @@ public class MainActivity extends Activity {
     }
     if (localMode) {
       sendLocal();
+      return;
+    }
+    if (!paired()) {
+      pairing();
+      return;
+    }
+    if (!boundPair.equals(pairScope())) {
+      changeMode(false);
       return;
     }
     if (conversationId.isEmpty()) {
@@ -917,8 +1324,8 @@ public class MainActivity extends Activity {
     }
     try {
       String value = input.getText().toString().trim();
-      JSONArray files = new JSONArray(
-          getSharedPreferences("chat-attachments", 0).getString(conversationId, "[]"));
+      JSONArray files =
+          new JSONArray(getSharedPreferences("chat-attachments", 0).getString(draftKey(), "[]"));
       if (value.isEmpty() && files.length() == 0) return;
       if (value.isEmpty()) value = "请分析我上传的附件。";
       String invalid = PairedOutbox.validation(value, files.length());
@@ -928,12 +1335,13 @@ public class MainActivity extends Activity {
       }
       JSONArray ids = new JSONArray();
       for (int i = 0; i < files.length(); i++) ids.put(files.getJSONObject(i).getString("id"));
-      String raw = new JSONObject()
-          .put("requestId", UUID.randomUUID().toString())
-          .put("conversationId", conversationId)
-          .put("text", value)
-          .put("attachmentIds", ids)
-          .toString();
+      String raw =
+          new JSONObject()
+              .put("requestId", UUID.randomUUID().toString())
+              .put("conversationId", conversationId)
+              .put("text", value)
+              .put("attachmentIds", ids)
+              .toString();
       String slot = outboxKey();
       if (!getSharedPreferences("outbox", 0).edit().putString(slot, raw).commit())
         throw new Exception("无法保存待发送消息，请检查手机存储。");
@@ -991,11 +1399,12 @@ public class MainActivity extends Activity {
       detail = "原记录格式已损坏，请先检查电脑上的聊天记录。";
       canCheck = false;
     }
-    AlertDialog.Builder dialog = new AlertDialog.Builder(this)
-        .setTitle("确认消息是否已送达")
-        .setMessage(detail + "\n\n核对前不会重发。移出待确认列表会保留当前草稿。")
-        .setNegativeButton("稍后", null)
-        .setNeutralButton("已核对，移出列表", (d, w) -> releasePending(slot, raw));
+    AlertDialog.Builder dialog =
+        new AlertDialog.Builder(this)
+            .setTitle("确认消息是否已送达")
+            .setMessage(detail + "\n\n核对前不会重发。移出待确认列表会保留当前草稿。")
+            .setNegativeButton("稍后", null)
+            .setNeutralButton("已核对，移出列表", (d, w) -> releasePending(slot, raw));
     if (canCheck) dialog.setPositiveButton("查询电脑回执", (d, w) -> dispatchPending(slot, raw, true));
     dialog.show();
   }
@@ -1008,7 +1417,9 @@ public class MainActivity extends Activity {
   }
 
   void dispatchPending(String slot, String raw, boolean checking) {
-    if (sending || localMode || !slot.equals(outboxKey())
+    if (sending
+        || localMode
+        || !slot.equals(outboxKey())
         || !raw.equals(getSharedPreferences("outbox", 0).getString(slot, null))) return;
     try {
       JSONObject payload = new JSONObject(raw);
@@ -1018,70 +1429,83 @@ public class MainActivity extends Activity {
       AgentClient client = new AgentClient(this).freeze();
       if (!slot.equals(PairedOutbox.key(client.frozenBase, client.frozenPair, selected))) return;
       sending = true;
+      busy();
       updateOutbox();
       input.setEnabled(false);
       status.setVisibility(View.VISIBLE);
       status.setText(checking ? "正在查询回执…" : "正在发送…");
-      work(() -> {
-        JSONObject reply = null;
-        Exception problem = null;
-        try {
-          reply = checking
-              ? client.call("/v1/message/" + requestId, null)
-              : client.call("/v1/message", payload);
-        } catch (Exception e) {
-          problem = e;
-        }
-        final JSONObject result = reply;
-        final Exception error = problem;
-        runOnUiThread(() -> {
-          if (isDestroyed()) return;
-          sending = false;
-          input.setEnabled(true);
-          updateOutbox();
-          if (!client.matchesCurrent() || !raw.equals(
-              getSharedPreferences("outbox", 0).getString(slot, null))) return;
-          boolean current = !localMode && selected.equals(conversationId);
-          if (!checking && error instanceof AgentClient.HttpFailure failure
-              && PairedOutbox.rejected(failure.status, failure.code)) {
-            releasePending(slot, raw);
-            if (current) notice("电脑未接收消息，草稿已保留。 " + failure.getMessage());
-            return;
-          }
-          String outcome = result == null ? "" : result.optString("status");
-          if ("accepted".equals(outcome)) {
+      work(
+          () -> {
+            JSONObject reply = null;
+            Exception problem = null;
             try {
-              acknowledgePending(slot, raw, payload, selected, current);
+              reply =
+                  checking
+                      ? client.call("/v1/message/" + requestId, null)
+                      : client.call("/v1/message", payload);
             } catch (Exception e) {
-              notice("电脑已接收，请核对草稿和附件。");
+              problem = e;
             }
-          } else if (current && checking && PairedOutbox.mayRetry(slot, outboxKey(), outcome)) {
-            new AlertDialog.Builder(this)
-                .setTitle("电脑未查到此请求")
-                .setMessage("将使用原请求编号和原内容重试。新编辑的草稿不会被发送。")
-                .setPositiveButton("重试原消息", (d,w) -> dispatchPending(slot, raw, false))
-                .setNegativeButton("稍后", null)
-                .setNeutralButton("保留草稿，移出列表", (d,w) -> releasePending(slot, raw))
-                .show();
-          } else if (current) {
-            notice(error == null
-                ? "电脑尚未确认结果，请在电脑上检查本次任务。"
-                : "无法确认消息是否送达。请点击待确认消息查询回执。");
-          }
-        });
-      });
+            final JSONObject result = reply;
+            final Exception error = problem;
+            runOnUiThread(
+                () -> {
+                  if (isDestroyed()) return;
+                  sending = false;
+                  busy();
+                  input.setEnabled(true);
+                  updateOutbox();
+                  if (!localMode && !boundPair.equals(pairScope())) {
+                    changeMode(false);
+                    return;
+                  }
+                  if (!client.matchesCurrent()
+                      || !raw.equals(getSharedPreferences("outbox", 0).getString(slot, null)))
+                    return;
+                  boolean current = !localMode && selected.equals(conversationId);
+                  if (!checking
+                      && error instanceof AgentClient.HttpFailure failure
+                      && PairedOutbox.rejected(failure.status, failure.code)) {
+                    releasePending(slot, raw);
+                    if (current) notice("电脑未接收消息，草稿已保留。 " + failure.getMessage());
+                    return;
+                  }
+                  String outcome = result == null ? "" : result.optString("status");
+                  if ("accepted".equals(outcome)) {
+                    try {
+                      acknowledgePending(slot, raw, payload, selected, current);
+                    } catch (Exception e) {
+                      notice("电脑已接收，请核对草稿和附件。");
+                    }
+                  } else if (current
+                      && checking
+                      && PairedOutbox.mayRetry(slot, outboxKey(), outcome)) {
+                    new AlertDialog.Builder(this)
+                        .setTitle("电脑未查到此请求")
+                        .setMessage("将使用原请求编号和原内容重试。新编辑的草稿不会被发送。")
+                        .setPositiveButton("重试原消息", (d, w) -> dispatchPending(slot, raw, false))
+                        .setNegativeButton("稍后", null)
+                        .setNeutralButton("保留草稿，移出列表", (d, w) -> releasePending(slot, raw))
+                        .show();
+                  } else if (current) {
+                    notice(error == null ? "电脑尚未确认结果，请在电脑上检查本次任务。" : "无法确认消息是否送达。请点击待确认消息查询回执。");
+                  }
+                });
+          });
     } catch (Exception e) {
       sending = false;
+      busy();
       input.setEnabled(true);
       notice("连接或待发送记录不可用，请核对配对信息。");
       updateOutbox();
     }
   }
 
-  void acknowledgePending(String slot, String raw, JSONObject payload, String selected,
-      boolean current) throws Exception {
+  void acknowledgePending(
+      String slot, String raw, JSONObject payload, String selected, boolean current)
+      throws Exception {
     SharedPreferences filePrefs = getSharedPreferences("chat-attachments", 0);
-    JSONArray remaining = new JSONArray(filePrefs.getString(selected, "[]"));
+    JSONArray remaining = new JSONArray(filePrefs.getString(slot, "[]"));
     JSONArray sent = payload.optJSONArray("attachmentIds");
     if (sent != null)
       for (int i = remaining.length() - 1; i >= 0; i--)
@@ -1090,11 +1514,11 @@ public class MainActivity extends Activity {
             remaining.remove(i);
             break;
           }
-    if (!filePrefs.edit().putString(selected, remaining.toString()).commit())
+    if (!filePrefs.edit().putString(slot, remaining.toString()).commit())
       throw new Exception("无法保存附件状态");
     SharedPreferences drafts = getSharedPreferences("chat-drafts", 0);
-    if (PairedOutbox.sameDraft(drafts.getString(selected, ""), payload.getString("text"))) {
-      drafts.edit().remove(selected).apply();
+    if (PairedOutbox.sameDraft(drafts.getString(slot, ""), payload.getString("text"))) {
+      drafts.edit().remove(slot).apply();
       if (current) input.setText("");
     }
     releasePending(slot, raw);
@@ -1111,7 +1535,7 @@ public class MainActivity extends Activity {
 
   void computers() {
     if (sending) {
-      Toast.makeText(this, "请先停止当前回复", Toast.LENGTH_SHORT).show();
+      notice("请先停止当前回复");
       return;
     }
     work(
@@ -1129,16 +1553,11 @@ public class MainActivity extends Activity {
                       .setItems(
                           names,
                           (d, which) -> {
-                            if (which == 0) {
-                              localMode = true;
-                              getSharedPreferences("chat-ui", 0)
-                                  .edit()
-                                  .putBoolean("localMode", true)
-                                  .apply();
-                              select(getSharedPreferences("chat-ui", 0).getString("localId", ""));
-                              loadIndex(null);
-                            } else if (which == 1) settings();
-                            else
+                            if (which == 0) changeMode(true);
+                            else if (which == 1) {
+                              if (localMode && !paired()) changeMode(false);
+                              else pairing();
+                            } else
                               work(
                                   () -> {
                                     stopService(new Intent(this, DotService.class));
@@ -1146,19 +1565,43 @@ public class MainActivity extends Activity {
                                         .choose(devices.getJSONObject(which - 2).getString("url"));
                                     runOnUiThread(
                                         () -> {
-                                          localMode = false;
-                                          getSharedPreferences("chat-ui", 0)
-                                              .edit()
-                                              .putBoolean("localMode", false)
-                                              .apply();
-                                          index = new JSONObject();
-                                          select("");
-                                          loadIndex(null);
+                                          changeMode(false);
                                         });
                                   });
                           })
                       .show());
         });
+  }
+
+  void shortcuts() {
+    String[] choices = {
+      "设备与工作区", "笔记与资料库", "手机项目", "自定义助手", "跨对话记忆", "手机 MCP 与记忆", "酒馆 · 角色与世界", "工具与设置", "常驻助手"
+    };
+    new AlertDialog.Builder(this)
+        .setTitle("工作台")
+        .setItems(
+            localMode ? Arrays.copyOf(choices, 8) : choices,
+            (d, i) -> {
+              switch (i) {
+                case 0 -> computers();
+                case 1 -> library("notes");
+                case 2 -> library("projects");
+                case 3 -> library("assistants");
+                case 4 -> memory();
+                case 5 ->
+                    startActivity(
+                        new Intent(this, MobileExtensionsActivity.class)
+                            .putExtra("conversationId", localMode ? conversationId : ""));
+                case 6 -> startActivity(new Intent(this, TavernActivity.class));
+                case 7 -> settings();
+                case 8 -> {
+                  JSONObject identity = state.optJSONObject("identity");
+                  if (identity != null) select(identity.optString("conversationId"));
+                  else notice("请先连接电脑");
+                }
+              }
+            })
+        .show();
   }
 
   void drawer() {
@@ -1174,56 +1617,6 @@ public class MainActivity extends Activity {
           panel.addView(brand);
           drawerRow(
               panel,
-              "tavern",
-              "酒馆 · 角色与世界",
-              () -> {
-                dialog.dismiss();
-                startActivity(new Intent(this, TavernActivity.class));
-              });
-          drawerRow(
-              panel,
-              "tools",
-              "手机 MCP 与记忆",
-              () -> {
-                dialog.dismiss();
-                startActivity(
-                    new Intent(this, MobileExtensionsActivity.class)
-                        .putExtra("conversationId", localMode ? conversationId : ""));
-              });
-          drawerRow(
-              panel,
-              "folder",
-              localMode ? "手机独立 · 切换设备" : "连接电脑 · 切换设备",
-              () -> {
-                dialog.dismiss();
-                computers();
-              });
-          drawerRow(
-              panel,
-              "folder",
-              "笔记与资料库",
-              () -> {
-                dialog.dismiss();
-                library("notes");
-              });
-          drawerRow(
-              panel,
-              "folder",
-              "手机项目",
-              () -> {
-                dialog.dismiss();
-                library("projects");
-              });
-          drawerRow(
-              panel,
-              "tools",
-              "自定义助手",
-              () -> {
-                dialog.dismiss();
-                library("assistants");
-              });
-          drawerRow(
-              panel,
               "plus",
               "新对话",
               () -> {
@@ -1232,25 +1625,16 @@ public class MainActivity extends Activity {
               });
           drawerRow(
               panel,
-              "orbit",
-              "常驻助手",
+              "folder",
+              "工作台与工具",
               () -> {
                 dialog.dismiss();
-                JSONObject identity = state.optJSONObject("identity");
-                if (identity != null) select(identity.optString("conversationId"));
-              });
-          drawerRow(
-              panel,
-              "memory",
-              "跨对话记忆",
-              () -> {
-                dialog.dismiss();
-                memory();
+                shortcuts();
               });
           drawerRow(
               panel,
               "tools",
-              "工具与设置",
+              "设置",
               () -> {
                 dialog.dismiss();
                 settings();
@@ -1262,7 +1646,7 @@ public class MainActivity extends Activity {
           search.setHintTextColor(muted);
           search.setHint("搜索会话");
           panel.addView(search);
-          ScrollView listScroll = new ScrollView(this);
+
           LinearLayout list = vertical();
           panel.addView(list);
           Runnable populate =
@@ -1270,50 +1654,56 @@ public class MainActivity extends Activity {
                 list.removeAllViews();
                 JSONArray chats = index.optJSONArray("conversations"),
                     projects = index.optJSONArray("projects");
-                String query = search.getText().toString().toLowerCase(Locale.ROOT);
-                TextView section = label("最近对话", 12, muted);
-                section.setPadding(dp(8), dp(20), 0, dp(8));
-                list.addView(section);
+                String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+                ArrayList<JSONObject> sorted = new ArrayList<>();
                 if (chats != null)
-                  for (int i = chats.length() - 1; i >= 0; i--) {
-                    JSONObject c = chats.optJSONObject(i);
-                    if (c.isNull("projectId")
-                        && c.optString("title").toLowerCase(Locale.ROOT).contains(query))
-                      drawerRow(
-                          list,
-                          "chat",
-                          c.optString("title"),
-                          () -> {
-                            dialog.dismiss();
-                            select(c.optString("id"));
-                          });
-                  }
-                if (projects != null)
-                  for (int i = 0; i < projects.length(); i++) {
-                    JSONObject p = projects.optJSONObject(i);
+                  for (int i = 0; i < chats.length(); i++)
+                    if (chats.optJSONObject(i) != null) sorted.add(chats.optJSONObject(i));
+                sorted.sort(
+                    Comparator.comparing((JSONObject o) -> o.optBoolean("pinned"))
+                        .thenComparingLong(o -> o.optLong("updatedAt"))
+                        .reversed());
+                for (int group = -1; group < (projects == null ? 0 : projects.length()); group++) {
+                  JSONObject p = group < 0 ? null : projects.optJSONObject(group);
+                  if (p == null) {
+                    TextView section = label("最近对话", 13, muted);
+                    section.setPadding(dp(8), dp(16), 0, dp(6));
+                    list.addView(section);
+                  } else if (query.isEmpty()
+                      || p.optString("name").toLowerCase(Locale.ROOT).contains(query))
                     drawerRow(
                         list,
                         "folder",
-                        p.optString("name"),
+                        p.optString("name") + "  ＋",
                         () -> {
                           dialog.dismiss();
                           createChat(p.optString("id"));
                         });
-                    if (chats != null)
-                      for (int j = chats.length() - 1; j >= 0; j--) {
-                        JSONObject c = chats.optJSONObject(j);
-                        if (p.optString("id").equals(c.optString("projectId"))
-                            && c.optString("title").toLowerCase(Locale.ROOT).contains(query))
-                          drawerRow(
-                              list,
-                              "chat",
-                              "  " + c.optString("title"),
-                              () -> {
-                                dialog.dismiss();
-                                select(c.optString("id"));
-                              });
-                      }
+                  for (JSONObject c : sorted) {
+                    if (p == null
+                        ? !c.isNull("projectId")
+                        : !p.optString("id").equals(c.optString("projectId"))) continue;
+                    String name = c.optString("title");
+                    if (name.equals("New chat")
+                        || name.codePoints().allMatch(Character::isWhitespace)) name = "新对话";
+                    if (!name.toLowerCase(Locale.ROOT).contains(query)) continue;
+                    drawerRow(
+                        list,
+                        "chat",
+                        (c.optBoolean("pinned") ? "置顶 · " : "")
+                            + (p != null && !query.isEmpty() ? p.optString("name") + " / " : "")
+                            + name,
+                        () -> {
+                          dialog.dismiss();
+                          select(c.optString("id"));
+                        });
+                    if (c.optString("id").equals(conversationId))
+                      list.getChildAt(list.getChildCount() - 1)
+                          .setBackground(ChatUi.rounded(bg, 14, this));
                   }
+                }
+                if (list.getChildCount() == 1)
+                  list.addView(label(query.isEmpty() ? "暂无对话" : "没有找到对话", 14, muted));
               };
           search.addTextChangedListener(
               new TextWatcher() {
@@ -1326,10 +1716,11 @@ public class MainActivity extends Activity {
                 public void afterTextChanged(Editable e) {}
               });
           populate.run();
-          loadIndex(
-              () -> {
-                if (dialog.isShowing()) populate.run();
-              });
+          if (localMode || paired())
+            loadIndex(
+                () -> {
+                  if (dialog.isShowing()) populate.run();
+                });
           ScrollView drawerScroll = new ScrollView(this);
           drawerScroll.addView(panel);
           dialog.setContentView(drawerScroll);
@@ -1359,11 +1750,22 @@ public class MainActivity extends Activity {
   }
 
   void newChat() {
-
+    if (sending) {
+      notice("请先结束当前请求");
+      return;
+    }
+    if (!localMode && !paired()) {
+      pairing();
+      return;
+    }
     loadIndex(
         () -> {
           JSONArray projects = index.optJSONArray("projects");
-          String[] choices = new String[(projects == null ? 0 : projects.length()) + 1];
+          if (projects == null || projects.length() == 0) {
+            createChat(null);
+            return;
+          }
+          String[] choices = new String[projects.length() + 1];
           choices[0] = "普通聊天";
           for (int i = 1; i < choices.length; i++)
             choices[i] = "项目 · " + projects.optJSONObject(i - 1).optString("name");
@@ -1385,7 +1787,7 @@ public class MainActivity extends Activity {
     }
     creatingChat = true;
     final boolean mode = localMode;
-    final String host = getSharedPreferences("pair", 0).getString("url", "");
+    int requested = selectionGeneration;
     status.setVisibility(View.VISIBLE);
     status.setText("正在创建对话…");
     final AgentClient client;
@@ -1408,10 +1810,9 @@ public class MainActivity extends Activity {
                             .put("projectId", project == null ? JSONObject.NULL : project));
             runOnUiThread(
                 () -> {
-                  if (mode == localMode
-                      && (mode
-                          || host.equals(getSharedPreferences("pair", 0).getString("url", ""))))
-                    select(chat.optString("id"));
+                  if (requested == selectionGeneration
+                      && mode == localMode
+                      && (mode || client.matchesCurrent())) select(chat.optString("id"));
                 });
           } finally {
             runOnUiThread(() -> creatingChat = false);
@@ -1438,15 +1839,27 @@ public class MainActivity extends Activity {
 
   void updateOption(String key, Object value) {
     String selected = conversationId;
-    work(
-        () -> {
-          if (localMode) local.update(selected, key, value);
-          else
-            new AgentClient(this)
-                .call(
-                    "/v1/conversations/" + selected + "/update", new JSONObject().put(key, value));
-          runOnUiThread(this::refresh);
-        });
+    boolean mode = localMode;
+    int requested = selectionGeneration;
+    if (selected.codePoints().allMatch(Character::isWhitespace)
+        || switching
+        || (!mode && !boundPair.equals(pairScope()))) return;
+    try {
+      AgentClient client = mode ? null : new AgentClient(this).freeze();
+      work(
+          () -> {
+            if (mode) local.update(selected, key, value);
+            else
+              client.call(
+                  "/v1/conversations/" + selected + "/update", new JSONObject().put(key, value));
+            runOnUiThread(
+                () -> {
+                  if (requested == selectionGeneration) refresh();
+                });
+          });
+    } catch (Exception e) {
+      notice("请检查连接");
+    }
   }
 
   void reasoningOptions() {
@@ -1495,17 +1908,7 @@ public class MainActivity extends Activity {
               .setItems(
                   names,
                   (d, which) ->
-                      work(
-                          () -> {
-                            new AgentClient(this)
-                                .call(
-                                    "/v1/conversations/" + conversationId + "/update",
-                                    new JSONObject()
-                                        .put(
-                                            "profileId",
-                                            values.getJSONObject(which).getString("id")));
-                            refresh();
-                          }))
+                      updateOption("profileId", values.optJSONObject(which).optString("id")))
               .show();
         });
   }
@@ -1514,13 +1917,15 @@ public class MainActivity extends Activity {
     if (localMode) {
       new AlertDialog.Builder(this)
           .setItems(
-              new String[] {"切换聊天模式", "模型连接设置", "本机记忆与 MCP", "停止回复", "手机工具与权限"},
+              new String[] {"切换聊天模式", "模型连接设置", "本机记忆与 MCP", sending ? "停止回复" : "任务记录", "手机工具与权限"},
               (d, which) -> {
                 if (which == 0) modeDialog();
                 else if (which == 1) localSettings();
                 else if (which == 2) memory();
-                else if (which == 3) local.stop();
-                else settings();
+                else if (which == 3) {
+                  if (sending) stopCurrent();
+                  else showTask();
+                } else settings();
               })
           .show();
       return;
@@ -1537,34 +1942,10 @@ public class MainActivity extends Activity {
                     .setView(value)
                     .setNegativeButton("取消", null)
                     .setPositiveButton(
-                        "保存",
-                        (a, b) ->
-                            work(
-                                () -> {
-                                  new AgentClient(this)
-                                      .call(
-                                          "/v1/conversations/" + conversationId + "/update",
-                                          new JSONObject()
-                                              .put("title", value.getText().toString()));
-                                  refresh();
-                                }))
+                        "保存", (a, b) -> updateOption("title", value.getText().toString().trim()))
                     .show();
-              } else if (which == 1)
-                work(
-                    () -> {
-                      new AgentClient(this)
-                          .call(
-                              "/v1/conversations/" + conversationId + "/update",
-                              new JSONObject().put("pinned", true));
-                      runOnUiThread(() -> status.setText("已置顶"));
-                    });
-              else if (which == 2)
-                work(
-                    () -> {
-                      new AgentClient(this)
-                          .call("/v1/stop", new JSONObject().put("conversationId", conversationId));
-                      refresh();
-                    });
+              } else if (which == 1) updateOption("pinned", true);
+              else if (which == 2) stopCurrent();
               else if (which == 5) modeDialog();
               else if (which == 3) refresh();
               else settings();
@@ -1575,7 +1956,9 @@ public class MainActivity extends Activity {
   void attachments() {
     if (localMode) {
       new AlertDialog.Builder(this)
-          .setMessage("独立模式当前支持文字对话。照片与文件分析请切换连接电脑模式。")
+          .setTitle("手机直连")
+          .setMessage("可在工作台导入笔记和管理资料。发送照片和文件给电脑助手，请切换至连接电脑。")
+          .setNeutralButton("工作台", (d, w) -> shortcuts())
           .setPositiveButton("知道了", null)
           .show();
       return;
@@ -1619,7 +2002,7 @@ public class MainActivity extends Activity {
 
   void tools() {
     if (localMode) {
-      settings();
+      shortcuts();
       return;
     }
     new AlertDialog.Builder(this)
@@ -1645,30 +2028,47 @@ public class MainActivity extends Activity {
   void approvals() {
     JSONArray list = state.optJSONArray("inputs");
     if (list == null || list.length() == 0) return;
-    JSONObject q = list.optJSONObject(0);
-    EditText answer = new EditText(this);
-    answer.setHint("补充回答（可选）");
-    new AlertDialog.Builder(this)
-        .setTitle("需要你的确认")
-        .setMessage(q.toString())
-        .setView(answer)
-        .setNegativeButton("拒绝", (d, w) -> respond(q, false, answer.getText().toString()))
-        .setPositiveButton("允许 / 回答", (d, w) -> respond(q, true, answer.getText().toString()))
-        .show();
+    if (state.optBoolean("compact")) {
+      try {
+        new RemoteProgress(this, new AgentClient(this).freeze()).approvals(list);
+      } catch (Exception e) {
+        notice("请检查电脑连接");
+      }
+      return;
+    }
+    reviewInputs(list);
   }
 
-  void respond(JSONObject q, boolean allow, String answer) {
-    work(
-        () -> {
-          new AgentClient(this)
-              .call(
-                  "/v1/input",
-                  new JSONObject()
-                      .put("id", q.getString("id"))
-                      .put("allow", allow)
-                      .put("answer", answer));
-          refresh();
-        });
+  void reviewInputs(JSONArray list) {
+    if (list == null || list.length() == 0) return;
+    int requested = selectionGeneration;
+    try {
+      AgentClient client = new AgentClient(this).freeze();
+      ApprovalSheet.show(
+          this,
+          list,
+          (q, allow, answer) -> {
+            if (!client.matchesCurrent()
+                || requested != selectionGeneration
+                || localMode
+                || !visible) {
+              notice("连接或对话已变化，请重新核对");
+              return;
+            }
+            work(
+                () -> {
+                  client.call(
+                      "/v1/input",
+                      new JSONObject()
+                          .put("id", q.getString("id"))
+                          .put("allow", allow)
+                          .put("answer", answer));
+                  runOnUiThread(this::refresh);
+                });
+          });
+    } catch (Exception e) {
+      notice("请检查电脑连接");
+    }
   }
 
   void memory() {
@@ -1678,11 +2078,22 @@ public class MainActivity extends Activity {
               .putExtra("conversationId", conversationId));
       return;
     }
+    int requested = selectionGeneration;
+    String request = path("/v1/memory");
+    final AgentClient client;
+    try {
+      client = new AgentClient(this).freeze();
+    } catch (Exception e) {
+      notice("请先连接电脑");
+      return;
+    }
     work(
         () -> {
-          JSONObject data = new AgentClient(this).call(path("/v1/memory"), null);
+          JSONObject data = client.call(request, null);
           runOnUiThread(
               () -> {
+                if (!visible || requested != selectionGeneration || !client.matchesCurrent())
+                  return;
                 JSONArray items = data.optJSONArray("memories");
                 String[] names = new String[(items == null ? 0 : items.length()) + 2];
                 names[0] = data.optBoolean("automatic") ? "关闭自动记忆与回忆" : "开启跨对话记忆";
@@ -1696,14 +2107,22 @@ public class MainActivity extends Activity {
                         names,
                         (dialog, which) -> {
                           if (which == 0)
-                            memoryAction("policy", null, null, !data.optBoolean("automatic"), null);
-                          else if (which == 1) editMemory(null);
+                            memoryAction(
+                                requested,
+                                client,
+                                "policy",
+                                null,
+                                null,
+                                !data.optBoolean("automatic"),
+                                null);
+                          else if (which == 1) editMemory(requested, client, null);
                           else {
                             JSONObject item = items.optJSONObject(which - 2);
                             new AlertDialog.Builder(this)
                                 .setTitle("管理记忆")
                                 .setMessage(item.optString("content"))
-                                .setNeutralButton("修改", (d, w) -> editMemory(item))
+                                .setNeutralButton(
+                                    "修改", (d, w) -> editMemory(requested, client, item))
                                 .setNegativeButton("关闭", null)
                                 .setPositiveButton(
                                     "删除",
@@ -1715,6 +2134,8 @@ public class MainActivity extends Activity {
                                                 "删除",
                                                 (x, y) ->
                                                     memoryAction(
+                                                        requested,
+                                                        client,
                                                         "forget",
                                                         item.optString("id"),
                                                         null,
@@ -1730,7 +2151,7 @@ public class MainActivity extends Activity {
         });
   }
 
-  void editMemory(JSONObject item) {
+  void editMemory(int requested, AgentClient client, JSONObject item) {
     EditText value = new EditText(this);
     if (item != null) value.setText(item.optString("content"));
     new AlertDialog.Builder(this)
@@ -1741,6 +2162,8 @@ public class MainActivity extends Activity {
             "保存",
             (d, w) ->
                 memoryAction(
+                    requested,
+                    client,
                     item == null ? "create" : "update",
                     item == null ? null : item.optString("id"),
                     value.getText().toString(),
@@ -1749,19 +2172,30 @@ public class MainActivity extends Activity {
         .show();
   }
 
-  void memoryAction(String action, String id, String content, Boolean enabled, Integer revision) {
+  void memoryAction(
+      int requested,
+      AgentClient client,
+      String action,
+      String id,
+      String content,
+      Boolean enabled,
+      Integer revision) {
+    if (requested != selectionGeneration || !client.matchesCurrent() || !visible) {
+      notice("对话已变化，请重新查看记忆");
+      return;
+    }
+    String selected = conversationId;
     work(
         () -> {
-          new AgentClient(this)
-              .call(
-                  "/v1/memory",
-                  new JSONObject()
-                      .put("action", action)
-                      .put("conversationId", conversationId)
-                      .put("id", id)
-                      .put("content", content)
-                      .put("enabled", enabled)
-                      .put("revision", revision));
+          client.call(
+              "/v1/memory",
+              new JSONObject()
+                  .put("action", action)
+                  .put("conversationId", selected)
+                  .put("id", id)
+                  .put("content", content)
+                  .put("enabled", enabled)
+                  .put("revision", revision));
           runOnUiThread(() -> status.setText("记忆设置已保存 · 与电脑同步"));
         });
   }
@@ -1771,17 +2205,25 @@ public class MainActivity extends Activity {
         public void run() {
           if (visible) {
             refresh();
-            handler.postDelayed(this, responding ? 900 : 5000);
+            handler.postDelayed(
+                this,
+                failures > 0
+                    ? Math.min(60000, 2000L << failures)
+                    : responding || sending ? 1100 : localMode ? 15000 : 5000);
           }
         }
       };
 
   void updateAttachments() {
     updateOutbox();
+    if (localMode) {
+      attachment.setVisibility(View.GONE);
+      return;
+    }
+    String fileKey = draftKey();
     try {
       JSONArray files =
-          new JSONArray(
-              getSharedPreferences("chat-attachments", 0).getString(conversationId, "[]"));
+          new JSONArray(getSharedPreferences("chat-attachments", 0).getString(draftKey(), "[]"));
       if (files.length() > 0) {
         attachment.setText("已添加 " + files.length() + " 个附件 · 点击管理");
         attachment.setVisibility(View.VISIBLE);
@@ -1795,10 +2237,11 @@ public class MainActivity extends Activity {
                   .setItems(
                       names,
                       (d, index) -> {
+                        if (!fileKey.equals(draftKey()) || !boundPair.equals(pairScope())) return;
                         files.remove(index);
                         getSharedPreferences("chat-attachments", 0)
                             .edit()
-                            .putString(conversationId, files.toString())
+                            .putString(fileKey, files.toString())
                             .commit();
                         updateAttachments();
                       })
@@ -1815,6 +2258,15 @@ public class MainActivity extends Activity {
   protected void onResume() {
     super.onResume();
     visible = true;
+    if (sending) revealLatest = true;
+    if (!boundPair.equals(pairScope()) && !localMode) {
+      if (!sending) {
+        boundPair = pairScope();
+        index = new JSONObject();
+        select(getSharedPreferences("chat-ui", 0).getString(selectionPref(), ""));
+      }
+    }
+    if (!sending || !localMode) renderKey = "";
     updateAttachments();
     handler.post(poll);
     if (localMode || getSharedPreferences("pair", 0).contains("token")) loadIndex(null);
@@ -1829,6 +2281,8 @@ public class MainActivity extends Activity {
 
   @Override
   protected void onDestroy() {
+    PhoneControl.finish(this);
+    local.observer = null;
     handler.removeCallbacksAndMessages(null);
     if (refreshClient != null) refreshClient.cancelRead();
     refreshNetwork.shutdownNow();

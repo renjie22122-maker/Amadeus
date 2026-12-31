@@ -41,6 +41,11 @@ export interface TeamPort {
   wait(parent: Run, keys: string[], signal: AbortSignal): Promise<unknown>;
   message(parent: Run, key: string, message: string): void;
 }
+export interface WorkflowTransfer {
+  /** Only the current host workflow can consume full text. Never persist it in a preview. */
+  workflowSpill?: { id: string; bytes: number; full?: string };
+  imageDelivery?: { indices: number[]; omitted: number; reason?: 'WORKFLOW_IMAGE_LIMIT' };
+}
 export interface ToolContext {
   /** Host-only snapshot for a direct read of a declared task artifact. */
   artifactRead?: { path: string; hash?: string };
@@ -52,11 +57,13 @@ export interface ToolContext {
     name: string,
     args: Record<string, unknown>,
     index: number,
-  ) => Promise<{
-    content: string;
-    outcome?: import('../../shared/types.js').ToolOutcome;
-    eventId: number;
-  }>;
+  ) => Promise<
+    WorkflowTransfer & {
+      content: string;
+      outcome?: import('../../shared/types.js').ToolOutcome;
+      eventId: number;
+    }
+  >;
   invokeRead?: (
     name: string,
     args: Record<string, unknown>,

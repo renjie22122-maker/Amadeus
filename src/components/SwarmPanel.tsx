@@ -19,7 +19,7 @@ export function SwarmPanel(props: SwarmProps & { onClose: () => void; onCompose?
   const { detail, state, zh, runId, onClose, onCompose } = props;
   const [selected, setSelected] = useState('');
   const rounds = (detail.runs || state.runs).filter(
-    (r) => r.conversationId === detail.conversation.id,
+    (r) => !r.parentRunId && r.conversationId === detail.conversation.id,
   );
   const latest = runId || rounds.at(-1)?.id;
   const parents = new Set(state.runs.map((r) => r.parentRunId));

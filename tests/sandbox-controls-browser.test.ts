@@ -104,7 +104,16 @@ test('command controls distinguish host review from isolation and test only save
   const run = page.getByRole('button', { name: '检查已保存的执行环境' });
   const save = page.getByRole('button', { name: 'save', exact: true });
   await expect(page.getByRole('radio', { name: /宿主执行 · 无沙箱/ })).toBeChecked();
+  const workspace = page.getByRole('combobox', { name: /协作成员的可写工作区/ });
+  await workspace.selectOption('git');
+  await expect(workspace).toHaveValue('git');
   await page.getByRole('combobox', { name: /宿主命令限制/ }).selectOption('manual');
+  await expect(workspace).toHaveValue('copy');
+  await expect(workspace.locator('option[value="git"]')).toHaveJSProperty('disabled', true);
+  await page
+    .getByRole('group', { name: '持续目标累计预算' })
+    .getByRole('spinbutton', { name: '模型请求次数' })
+    .fill('45');
   await expect(page.locator('.execution-guard')).toContainText('持续值守时会暂缓');
   await page.getByRole('radio', { name: /Docker/ }).check();
   await page.getByRole('combobox', { name: /Docker 工作区/ }).selectOption('snapshot');
@@ -118,6 +127,8 @@ test('command controls distinguish host review from isolation and test only save
   await save.click();
   await expect(run).toBeEnabled();
   assert.deepEqual(saved, {
+    memberWorkspace: 'copy',
+    goalBudget: { maxRequests: 45 },
     hostCommandPolicy: 'manual',
     commandBackend: 'docker',
     dockerWorkspace: 'snapshot',

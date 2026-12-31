@@ -37,7 +37,7 @@ import { Embeddings } from '../services/embedding.js';
 import { admissionGuidance, capabilityDecision } from '../services/capability-kernel.js';
 import { deferOutcomeReview, uncertainEffects } from '../services/outcome-review.js';
 import { memoryActivity } from '../services/memory-activity.js';
-import { relatedToolNames } from './discovery.js';
+import { rememberInvocation, selectModelTools } from './discovery.js';
 import { installGitState } from './git-state.js';
 import { enforceActionPolicy, matchingRules } from '../services/action-policy.js';
 import { installPatch } from './patch.js';
@@ -48,7 +48,6 @@ import { installArtifacts } from './artifact-tools.js';
 import { toolHooks, memoryHooks } from '../services/tool-hooks.js';
 import { installFileSearch } from './file-search.js';
 import { installComposition } from './composition.js';
-import { coreTools } from './discovery.js';
 import { recordWebEvidence, readWebEvidence } from '../services/web-evidence.js';
 import { createHash } from 'node:crypto';
 import { commandOutcome } from '../core/tool-outcome.js';
@@ -73,6 +72,7 @@ import { fetchPublic, fetchPublicImage } from '../services/network.js';
 import type { CommandGuard } from '../contracts/ports.js';
 import { execute, prepareCommand } from '../services/process.js';
 import { policyDigest, commandRequirement } from '../services/sandbox-policy.js';
+import { workflowScope } from '../services/workflow-scope.js';
 import { Store, id } from '../storage/store.js';
 export type { ToolContext, TeamPort } from '../contracts/tool-context.js';
 import type { ToolContext } from '../contracts/tool-context.js';
@@ -169,10 +169,9 @@ export class ToolRegistry {
   }
   modelSpecs(ctx: ToolContext): ToolSpec[] {
     const all = this.specs(ctx);
-    if (all.length <= 32 || !all.some((t) => t.name === 'search_tools')) return all;
-    const selected = relatedToolNames(
-      ctx.store.maybe<{ names: string[] }>('tool-selection', ctx.run.id)?.names || [],
-    );
+    if (!all.some((t) => t.name === 'search_tools')) return all;
+    const selected =
+      ctx.store.maybe<{ names: string[] }>('tool-selection', ctx.run.id)?.names || [];
     const collaboration = ctx.conversation.teamStrategy !== 'off';
     const board = ctx.store.maybe<{ tasks: unknown[] }>('task-board', rootRun(ctx.store, ctx.run));
     const planned = !!board?.tasks.length;
@@ -197,19 +196,7 @@ export class ToolRegistry {
           ]
         : ['configure_team', 'message_agent'],
     );
-    return all.filter(
-      (t) =>
-        coreTools.has(t.name) ||
-        (planned &&
-          [
-            'update_task',
-            'record_verification',
-            'record_task_acceptance',
-            'inspect_delivery_evidence',
-          ].includes(t.name)) ||
-        selected.includes(t.name) ||
-        (collaboration && teamTools.has(t.name)),
-    );
+    return selectModelTools(all, ctx, selected, planned, collaboration ? [...teamTools] : []);
   }
   async invoke(name: string, args: Record<string, unknown>, ctx: ToolContext) {
     const admittedConversation =
@@ -253,14 +240,6 @@ export class ToolRegistry {
         'RECOVERY_READ_ONLY',
         'An earlier operation has no conclusive receipt. Use inspect_operations and independent reads. Do not retry or ask for approval.',
       );
-    const related = relatedToolNames([name]);
-    if (related.length > 1) {
-      const old = ctx.store.maybe<{ names: string[] }>('tool-selection', ctx.run.id)?.names || [];
-      ctx.store.put('tool-selection', {
-        id: ctx.run.id,
-        names: [...new Set([...old, ...related])],
-      });
-    }
     const team = new Teams(ctx.store).get(ctx.run);
     if (team && !team.autoEnroll && ['spawn_agent', 'continue_agent'].includes(name))
       throw new NotStartedError(
@@ -275,6 +254,24 @@ export class ToolRegistry {
     const validation = def.schema.strict().safeParse(args);
     if (!validation.success) throw new NotStartedError('TOOL_ARGUMENTS', validation.error.message);
     const parsed = validation.data;
+    // Only a negative decision may short-circuit admission. A skipped command
+    // must not trigger hooks, Docker lookup or a run-wide backend failure.
+    // Review/grant decisions still require the complete prepared identity below.
+    if (
+      name === 'run_command' &&
+      typeof parsed.folder === 'number' &&
+      ctx.files.roots[parsed.folder] &&
+      followupDecision(ctx.store, ctx.run, 'approval', {
+        command: parsed.command,
+        cwd: ctx.files.roots[parsed.folder],
+        backend: executionSettings(ctx.config.get(), admittedConversation).commandBackend,
+      }) === 'skip'
+    )
+      throw new NotStartedError(
+        'APPROVAL_DENIED',
+        'The user skipped this step. Do not retry or rephrase it. Continue independent work.',
+      );
+    rememberInvocation(ctx, name);
     await enforceActionPolicy(ctx, name, parsed);
     await toolHooks(ctx, 'beforeTool', name);
     if (def.effect === 'execute') await toolHooks(ctx, 'beforeCommand', name);
@@ -1586,9 +1583,10 @@ export function tools() {
     run: async (a, c) => {
       const spill = c.store.get<any>('spill', a.id);
       assert(
-        spill.conversationId === c.run.conversationId,
+        spill.conversationId === c.run.conversationId &&
+          (!spill.workflowScope || spill.workflowScope === workflowScope(c)),
         'SPILL_SCOPE',
-        'Spill belongs to another conversation',
+        'Spill belongs to another conversation or permission scope',
       );
       return text(spill.text.slice(a.offset, a.offset + a.characters));
     },

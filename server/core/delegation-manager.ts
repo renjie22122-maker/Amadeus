@@ -32,6 +32,15 @@ export class DelegationManager {
     private bus: EventEmitter,
     private host: DelegationHost,
   ) {}
+  private workspaceMode() {
+    const s = this.config.get();
+    assert(
+      s.memberWorkspace !== 'git' || (s.hostCommandPolicy ?? 'configured') === 'configured',
+      'WORKTREE_POLICY',
+      'Host command restrictions prevent Git worktree creation. Choose filtered copies.',
+    );
+    return s.memberWorkspace ?? 'copy';
+  }
   async spawn(
     parent: Run,
     task: string,
@@ -76,7 +85,11 @@ export class DelegationManager {
       const source = (await this.host.context(parent)).files;
       const isolation =
         mode === 'isolated'
-          ? await new Isolations(this.store, this.directory).create(parent.id, source)
+          ? await new Isolations(this.store, this.directory).create(
+              parent.id,
+              source,
+              this.workspaceMode(),
+            )
           : null;
       const child = {
         ...c,
@@ -313,7 +326,10 @@ export class DelegationManager {
           'AGENT_RECOVERY',
           'Reconcile the isolated merge before continuing.',
         );
-        isolation = old.state === 'merged' ? await service.create(parent.id, source) : old;
+        isolation =
+          old.state === 'merged'
+            ? await service.create(parent.id, source, this.workspaceMode())
+            : old;
         isolationId = isolation.id;
       }
       assert(

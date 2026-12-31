@@ -13,6 +13,7 @@ import { inheritBoard } from '../server/core/board-continuation.js';
 import type { Runtime } from '../server/core/runtime.js';
 import type { ModelRequest } from '../server/providers/protocol.js';
 import { ReviewFiles, scanBoard } from '../server/services/board-recheck.js';
+import { inspectScheduledPlan, pinScheduledPlan } from '../server/services/scheduled-plan.js';
 import { FileScope } from '../server/services/paths.js';
 import { TaskBoard, type Board } from '../server/services/task-board.js';
 import { observeTasks, stamp, Verification } from '../server/services/verification.js';
@@ -160,6 +161,45 @@ async function fixture(t: TestContext, requirements = {}) {
     unchanged,
   };
 }
+
+test('scheduled inspection merges exact local observations only while artifact inputs still match', async (t) => {
+  const f = await fixture(t);
+  const evidence = await f.complete(f.source, 'run_command');
+  const original = f.original();
+  const task = f.store.put('scheduled-work', {
+    id: 'schedule',
+    prompt: 'Inspect',
+    runId: 'wake',
+    conversationId: f.chat.id,
+    runConversationId: f.chat.id,
+    planSourceRunId: f.source.id,
+    dueAt: 0,
+    enabled: true,
+    status: 'running',
+  });
+  pinScheduledPlan(f.store, task, task.runId, f.chat.id);
+  const wake = f.store.put('run', {
+    ...f.source,
+    id: task.runId,
+    scheduledTaskId: task.id,
+    status: 'running',
+    createdAt: 20,
+  } as Run);
+  const files = new FileScope(f.files.roots, f.runtime.directory);
+  const inspect = () =>
+    inspectScheduledPlan(f.store, wake, files, new AbortController().signal, original.tasks[0].id);
+  const matched = await inspect();
+  assert.equal(matched?.satisfied, 1);
+  assert.deepEqual(matched?.board.tasks[0].evidence, [evidence]);
+  await writeFile(f.input, 'new input');
+  const changed = await inspect();
+  assert.equal(changed?.satisfied, 0);
+  assert.equal(changed?.board.tasks[0].artifactCheck, 'changed');
+  f.store.put('conversation', { ...f.chat, allowedTools: ['inspect_plan'] });
+  assert.equal(await inspect(), undefined);
+  assert.equal(f.requests.length, 0);
+  f.unchanged(original);
+});
 
 test('recheck projects a stable command observation and detects dependency, artifact and removal changes', async (t) => {
   const f = await fixture(t);

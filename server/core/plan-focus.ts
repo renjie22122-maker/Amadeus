@@ -1,7 +1,9 @@
+import { restrictionKeys } from '../services/deferred-followup.js';
 import type { Run, ToolOutcome } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
 import type { Board, BoardTask } from '../services/task-board.js';
 import { planFrontier } from '../services/delivery-evidence.js';
+import { outstanding } from '../services/deferred-work.js';
 
 export function notExecuted(outcome?: ToolOutcome) {
   return (
@@ -61,7 +63,35 @@ export function receiptAdvice(store: Store, run: Run) {
 }
 
 export function readyTasks(store: Store, board: Board, run: Run) {
-  const { ready: candidates, satisfied } = planFrontier(store, board, run.id);
+  const { ready: open, satisfied } = planFrontier(store, board, run.id);
+  const decisionLinks = outstanding(store, run).map(({ item }) => {
+    // Paths are matching hints, never proof of ownership, independence, denial
+    // or authorization. An arbitrary command has no reliable declared paths.
+    const paths = new Set(
+      item.kind === 'approval' && item.payload.action === 'file-write'
+        ? restrictionKeys(item.kind, item.payload)
+        : [],
+    );
+    const linked = new Set<string>();
+    if (paths.size) {
+      for (const task of board.tasks)
+        if (
+          [...(task.artifacts ?? []), ...(task.writePaths ?? []), ...(task.readPaths ?? [])].some(
+            (path) => paths.has(restrictionKeys('approval', { action: 'file-write', path })[0]),
+          )
+        )
+          linked.add(task.id);
+      let previous;
+      do {
+        previous = linked.size;
+        for (const task of board.tasks)
+          if (task.dependsOn?.some((id) => linked.has(id))) linked.add(task.id);
+      } while (linked.size !== previous);
+    }
+    return { inputId: item.id, taskIds: [...linked] };
+  });
+  const affected = new Set(decisionLinks.flatMap((i) => i.taskIds));
+  const candidates = open.filter(({ task }) => !affected.has(task.id));
   const ready = candidates.filter((t) => t.task.status !== 'done').map((t) => t.task);
   const checks = candidates
     .filter((t) => t.task.status === 'done')
@@ -71,7 +101,7 @@ export function readyTasks(store: Store, board: Board, run: Run) {
       artifacts: task.artifacts?.slice(0, 4).map((p) => p.slice(0, 135)),
       citedEvents: task.evidence?.slice(-6),
     }));
-  return { done: satisfied, ready, checks };
+  return { done: satisfied, ready, checks, decisionLinks };
 }
 
 // A later branch is a focus hint, never proof that prior requirements were withdrawn.
@@ -80,7 +110,7 @@ export function planFocus(
   store: Store,
   run: Run,
   board: Board,
-  { ready, checks } = readyTasks(store, board, run),
+  { ready, checks, decisionLinks } = readyTasks(store, board, run),
 ) {
   const events = store.eventsForRun(run.id, ['user.message', 'plan.updated']);
   const change = events.findLast(
@@ -110,6 +140,13 @@ export function planFocus(
     .slice(0, 6);
   return JSON.stringify({
     revision: board.revision,
+    ...(decisionLinks.length
+      ? {
+          possibleDecisionDependencies: decisionLinks
+            .slice(0, 8)
+            .map(({ inputId, taskIds }) => ({ inputId, taskIds: taskIds.slice(0, 10) })),
+        }
+      : {}),
     ...(recent.size ? { addedAfterUserChange: [...recent].slice(-12) } : {}),
     next:
       choices[0] && priority(choices[0])

@@ -115,7 +115,19 @@ async function fixture(t: TestContext) {
     throw Error('Timed out waiting for the synthetic run.');
   };
   const conversation = () => store.get<Conversation>('conversation', 'chat');
-  return { app, headers, runtime, store, workspace, start, wait, conversation, patch, change };
+  return {
+    app,
+    headers,
+    runtime,
+    store,
+    config,
+    workspace,
+    start,
+    wait,
+    conversation,
+    patch,
+    change,
+  };
 }
 
 test('Qwen4 conversations respect the profile default and reject unsupported idle changes atomically', async (t) => {
@@ -143,6 +155,68 @@ test('Qwen4 conversations respect the profile default and reject unsupported idl
 });
 
 const complexTask = '请深入分析并发故障的根因，比较多种方案并给出回归测试和回滚方案';
+
+test('endpoint queue rechecks live model selection before consuming a step', async (t) => {
+  const f = await fixture(t);
+  f.config.save({ ...f.config.get(), maxEndpointRequests: 1 });
+  const seen: string[] = [];
+  const lock = Promise.withResolvers<void>();
+  const queued = Promise.withResolvers<void>();
+  f.runtime.bus.on('inference', (frame) => {
+    if (frame.phase === 'queued') queued.resolve();
+  });
+  const hold = f.runtime['budget'].endpoint(
+    'https://first.invalid',
+    new AbortController().signal,
+    () => lock.promise,
+  );
+  try {
+    const run = f.start(async (req) => {
+      seen.push(req.profile.id);
+      return reply('Hello!');
+    }, 'Hello');
+    await Promise.race([queued.promise, sleep(3000, undefined, { ref: false })]);
+    assert.equal(f.store.eventsForRun(run.id, ['model.started']).length, 0);
+    assert.equal((await f.change({ profileId: 'next' })).statusCode, 200);
+    lock.resolve();
+    const result = await f.wait(run.id);
+    assert.equal(result.status, 'completed', result.error || 'run ended unexpectedly');
+    assert.deepEqual(seen, ['next']);
+    assert.equal(f.store.eventsForRun(run.id, ['model.started']).length, 1);
+  } finally {
+    lock.resolve();
+    await hold;
+  }
+});
+
+test('stopping from the queue notice releases the waiter without spending a model call', async (t) => {
+  const f = await fixture(t);
+  f.config.save({ ...f.config.get(), maxEndpointRequests: 1 });
+  let calls = 0;
+  const lock = Promise.withResolvers<void>();
+  const hold = f.runtime['budget'].endpoint(
+    'https://first.invalid',
+    new AbortController().signal,
+    () => lock.promise,
+  );
+  f.runtime.bus.on('inference', (frame) => {
+    if (frame.phase === 'queued') f.runtime.stop(frame.runId);
+  });
+  try {
+    const run = f.start(async () => {
+      calls++;
+      return reply('Unexpected request');
+    }, 'Hello');
+    const stopped = await f.wait(run.id);
+    assert.equal(stopped.status, 'interrupted');
+    assert.equal(stopped.termination?.code, 'CANCELLED');
+    assert.equal(f.store.eventsForRun(run.id, ['model.started']).length, 0);
+    assert.equal(calls, 0);
+  } finally {
+    lock.resolve();
+    await hold;
+  }
+});
 
 test('Qwen4 auto is stable across tools and recalculated for a new user turn', async (t) => {
   const f = await fixture(t);

@@ -1,3 +1,4 @@
+import { goalBudgetSummary } from '../services/goal-budget.js';
 import {
   pendingOutputs,
   promptId,
@@ -113,7 +114,10 @@ export function installScheduledTools(registry: ToolRegistry) {
       return text({
         schedules: c.store
           .list<ScheduledWork>('scheduled-work')
-          .filter((t) => t.conversationId === c.conversation.id),
+          .filter((t) => t.conversationId === c.conversation.id)
+          .map((t) =>
+            route ? t : { ...t, goalBudget: goalBudgetSummary(c.store, t.id, c.conversation.id) },
+          ),
         capabilities: {
           update: true,
           resume: true,

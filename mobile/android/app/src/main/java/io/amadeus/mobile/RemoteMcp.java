@@ -40,7 +40,7 @@ final class RemoteMcp {
             .put("id", UUID.randomUUID().toString())
             .put("name", name)
             .put("url", url.trim());
-    if (!token.isBlank()) {
+    if (!token.codePoints().allMatch(Character::isWhitespace)) {
       javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
       cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, new AgentClient(context).key());
       c.put("iv", android.util.Base64.encodeToString(cipher.getIV(), 2))

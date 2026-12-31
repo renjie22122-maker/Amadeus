@@ -5,6 +5,8 @@ import type { Store } from '../storage/store.js';
 import { Verification } from '../services/verification.js';
 import { assert } from '../foundation/errors.js';
 import { outstanding, reconcileFileGoals } from '../services/deferred-work.js';
+import { readyTasks } from './plan-focus.js';
+import { TaskBoard } from '../services/task-board.js';
 // Host completion authority. No model calls, scheduling or command execution.
 export async function finalizeRun(
   store: Store,
@@ -42,6 +44,11 @@ export async function finalizeRun(
           incomplete: true,
         });
       }
+      const reason: NonNullable<Run['termination']> = {
+        code: unresolved ? 'OUTCOME_UNKNOWN' : 'DECISIONS_DEFERRED',
+        category: 'execution',
+        recoverable: true,
+      };
       store.transition(
         run.id,
         'interrupted',
@@ -55,7 +62,19 @@ export async function finalizeRun(
                   open +
                   '. Review remaining work separately from the held actions.'
                 : ''),
+        reason,
       );
+      const work =
+        !unresolved && deferred ? readyTasks(store, new TaskBoard(store).get(run), run) : undefined;
+      store.event(run.conversationId, run.id, 'run.termination', {
+        ...reason,
+        ...(work
+          ? {
+              decisionLinks: work.decisionLinks,
+              independentCandidates: [...work.ready, ...work.checks].map((t) => t.id),
+            }
+          : {}),
+      });
       return 'interrupted' as const;
     });
   }

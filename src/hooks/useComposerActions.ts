@@ -5,6 +5,9 @@ import {
   createSubmission,
   draftKey,
   readPending,
+  readDraft,
+  checkSubmission,
+  writeComposerEntry,
   type PendingMessage,
 } from '../message-submission';
 import type { ConversationDetail } from '../types';
@@ -49,7 +52,7 @@ export function useComposerActions({
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [pendingRevision, setPendingRevision] = useState(0);
   const key = draftKey(selected);
-  const draft = drafts[key] ?? localStorage.getItem(key) ?? '';
+  const draft = useMemo(() => drafts[key] ?? readDraft(key), [key, drafts]);
   const pending = useMemo(
     () => (selected && !sending ? readPending(selected) : null),
     [selected, sending, pendingRevision],
@@ -70,15 +73,13 @@ export function useComposerActions({
   // Preserve the in-memory draft even if localStorage is over quota.
   const volatileDrafts = useRef(new Map<string, string>());
   function currentText(name: string) {
-    return volatileDrafts.current.get(name) ?? localStorage.getItem(name) ?? '';
+    return volatileDrafts.current.get(name) ?? readDraft(name);
   }
   function saveDraft(id: string | null, value: SetStateAction<string>) {
     const name = draftKey(id);
-    const old = currentText(name);
-    const text = typeof value === 'function' ? value(old) : value;
+    const text = typeof value === 'function' ? value(currentText(name)) : value;
     try {
-      if (text) localStorage.setItem(name, text);
-      else localStorage.removeItem(name);
+      writeComposerEntry(name, text || null);
       volatileDrafts.current.delete(name);
     } catch {
       if (!volatileDrafts.current.has(name))
@@ -95,9 +96,35 @@ export function useComposerActions({
     saveDraft(selected, value);
   }
   function forget(id: string) {
-    sessionStorage.removeItem(pendingKey(id));
+    writeComposerEntry(pendingKey(id), null);
     setPendingRevision((n) => n + 1);
   }
+  useEffect(() => {
+    if (!selected || !pending) return;
+    let stale = false;
+    const { clientMessageId, origin, attachmentIds } = pending.body;
+    void checkSubmission(selected, clientMessageId)
+      .then((eventId) => {
+        if (
+          !eventId ||
+          stale ||
+          busy.current ||
+          readPending(selected)?.body.clientMessageId !== clientMessageId
+        )
+          return;
+        forget(selected);
+        commitAttachments(selected, attachmentIds, eventId);
+        if (origin === 'user' && currentText(draftKey(selected)) === pending.draft)
+          saveDraft(selected, '');
+        void Promise.all([refresh(), load(selected, true)]).catch((e) => notify(reason(e)));
+      })
+      .catch(() => {
+        /* Stay pending until a verified receipt or an explicit retry. */
+      });
+    return () => {
+      stale = true;
+    };
+  }, [selected, pending]);
   function clearPastedText(id: string | null) {
     setPastes((all) => {
       const next = { ...all };
@@ -150,7 +177,7 @@ export function useComposerActions({
       const id = await ensureConversation();
       await updateQueue.current;
       // Explicit retries replay the exact envelope, including after page reload.
-      sessionStorage.setItem(pendingKey(id), JSON.stringify(record));
+      writeComposerEntry(pendingKey(id), JSON.stringify(record));
       const receipt = await api('/conversations/' + id + '/message', body).catch((error) => {
         // A definitive refusal may be edited. Network failures keep the original ID for retries.
         if ([400, 401, 403, 404, 409, 413, 422].includes(error.status)) forget(id);

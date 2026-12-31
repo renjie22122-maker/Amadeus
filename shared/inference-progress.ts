@@ -1,6 +1,7 @@
 /** Ephemeral, numeric-only telemetry. Never relay raw provider frames or generated text. */
 export interface InferenceProgress {
-  phase: 'waiting' | 'loading' | 'prefill' | 'thinking' | 'generating' | 'tools' | 'done';
+  phase:
+    'queued' | 'waiting' | 'loading' | 'prefill' | 'thinking' | 'generating' | 'tools' | 'done';
   total?: number;
   cached?: number;
   processed?: number;

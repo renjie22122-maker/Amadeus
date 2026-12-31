@@ -8,28 +8,43 @@ import { finished } from '../swarm';
 export function useSwarmViews(runs: RunView[], zh: boolean) {
   const [views, setViews] = useState<Record<string, ConversationDetail>>({});
   const cache = useRef<Record<string, ConversationDetail>>({});
+  // A cached running response is not a receipt for a later terminal status.
+  // Mark the exact revision only after a successful read of this conversation.
+  const synced = useRef(new Map<string, string>());
   const [error, setError] = useState('');
   const [version, setVersion] = useState(0);
   const [paging, setPaging] = useState(false);
   const loadEarlierController = useRef<AbortController | undefined>(undefined);
-  const key = JSON.stringify(runs.map((r) => [r.id, r.conversationId, r.status]).sort());
+  const key = JSON.stringify(
+    runs
+      .map((r) => [r.id, r.conversationId, r.status, finished(r.status) ? r.updatedAt : 0])
+      .sort(),
+  );
   const refresh = () => setVersion((n) => n + 1);
   useEffect(() => {
-    const targets = JSON.parse(key) as [string, string, string][];
+    const targets = JSON.parse(key) as [string, string, string, number][];
+    const revision = (target: (typeof targets)[number]) => JSON.stringify([version, ...target]);
     const ctrl = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
-    setError('');
     setPaging(false);
+    let reading = false;
     const update = async (first: boolean) => {
+      if (reading || ctrl.signal.aborted) return;
+      clearTimeout(timer);
       if (document.visibilityState !== 'hidden') {
+        reading = true;
         const pending = targets.filter(
-          ([id, , status]) => first || !cache.current[id] || !finished(status),
+          (target) =>
+            !cache.current[target[0]] ||
+            synced.current.get(target[0]) !== revision(target) ||
+            (!first && !finished(target[2])),
         );
         let failed = false;
         let index = 0;
         const read = async () => {
           while (index < pending.length && !ctrl.signal.aborted) {
-            const [id, chat] = pending[index++];
+            const target = pending[index++];
+            const [id, chat, status] = target;
             const prior = cache.current[id];
             const after = prior?.events.at(-1)?.id;
             try {
@@ -48,6 +63,9 @@ export function useSwarmViews(runs: RunView[], zh: boolean) {
               );
               if (ctrl.signal.aborted) return;
               if (value.conversation.id !== chat) throw Error('Scope changed');
+              const returned = value.runs?.find((r) => r.id === id);
+              if (finished(status) && value.runs && returned?.status !== status)
+                throw Error('Terminal receipt has not arrived yet');
               const latest = cache.current[id];
               cache.current = {
                 ...cache.current,
@@ -61,6 +79,7 @@ export function useSwarmViews(runs: RunView[], zh: boolean) {
                   ].sort((a, b) => a.id - b.id),
                 },
               };
+              synced.current.set(id, revision(target));
               if (first && pending.length <= 3) setViews(cache.current);
             } catch {
               failed = true;
@@ -68,6 +87,7 @@ export function useSwarmViews(runs: RunView[], zh: boolean) {
           }
         };
         await Promise.all(Array.from({ length: Math.min(3, pending.length) }, read));
+        reading = false;
         if (ctrl.signal.aborted) return;
         setViews(cache.current);
         setError(
@@ -82,9 +102,14 @@ export function useSwarmViews(runs: RunView[], zh: boolean) {
       if (!ctrl.signal.aborted && targets.length)
         timer = setTimeout(() => void update(false), 3500);
     };
+    const visible = () => {
+      if (!document.hidden) void update(false);
+    };
+    document.addEventListener('visibilitychange', visible);
     void update(true);
     return () => {
       ctrl.abort();
+      document.removeEventListener('visibilitychange', visible);
       clearTimeout(timer);
       loadEarlierController.current?.abort();
     };

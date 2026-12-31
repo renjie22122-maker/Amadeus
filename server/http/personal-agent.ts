@@ -1,3 +1,4 @@
+import { mobileWindow, mobileRoutes } from './mobile-window.js';
 import { composerPredictionRoute } from './composer-prediction.js';
 import { runReceipt } from '../services/run-receipt.js';
 import { dotStatusReader } from '../services/dot-status.js';
@@ -60,41 +61,76 @@ export function createPersonalGateway(
   app.post('/v1/pair', async (req) =>
     service.pair(z.object({ code: z.string().min(30).max(100) }).parse(req.body).code),
   );
-  app.get<{ Querystring: { conversationId?: string } }>('/v1/state', async (req) => {
-    const d = device(req);
-    service.require(d, 'read');
-    const c = service.conversation(d, req.query.conversationId);
-    const s = service.snapshot();
-    return {
-      identity: s.identity,
-      now: s.now,
-      conversation: {
-        id: c.id,
-        title: c.title,
-        projectId: c.projectId,
-        profileId: c.profileId,
-        reasoning: c.reasoning,
-        webSearch: c.webSearch !== false,
-      },
-      streams: [...(service.runtime.streams?.values() || [])]
-        .filter((s) => s.conversationId === c.id)
-        .map((s) => ({ messageId: s.messageId, text: s.text.slice(-30000) })),
-      goals: s.goals.filter((g) => g.conversationId === d.conversationId),
-      events: service.store.selectedEvents(
-        c.id,
-        ['user.message', 'assistant.message', 'run.status'],
-        80,
-      ),
-      runs: service.store
-        .runMetadata(c.id)
-        .slice(-10)
-        .map(({ id, status, createdAt }) => ({ id, status, createdAt })),
-      inputs: d.scopes.includes('approve')
-        ? service.store.pendingInputs().filter((q) => q.conversationId === c.id)
-        : [],
-      device: { id: d.id, name: d.name, scopes: d.scopes },
-    };
-  });
+  mobileRoutes(app, service, device);
+  app.get<{ Querystring: { conversationId?: string; compact?: string; known?: string } }>(
+    '/v1/state',
+    async (req) => {
+      const d = device(req);
+      service.require(d, 'read');
+      const c = service.conversation(d, req.query.conversationId);
+      if (req.query.compact === '1') {
+        const stream = [...(service.runtime.streams?.values() || [])].find(
+          (s) => s.conversationId === c.id,
+        );
+        const recent = service.store.db
+          .prepare(
+            "SELECT id,created_at AS createdAt,json_extract(data,'$.status') AS status FROM run_metadata WHERE conversation_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
+          )
+          .all(c.id);
+        const inputs = d.scopes.includes('approve')
+          ? service.store.db
+              .prepare(
+                "SELECT id,json_extract(data,'$.kind') AS kind FROM records WHERE kind='input' AND json_extract(data,'$.status')='pending' AND json_extract(data,'$.conversationId')=? ORDER BY rowid LIMIT 100",
+              )
+              .all(c.id)
+          : [];
+        return {
+          compact: true,
+          conversation: {
+            id: c.id,
+            title: c.title.slice(0, 300),
+            profileId: c.profileId,
+            reasoning: c.reasoning,
+            webSearch: c.webSearch !== false,
+          },
+          runs: recent,
+          inputs,
+          streams: stream ? [{ messageId: stream.messageId, text: stream.text.slice(-30000) }] : [],
+          ...mobileWindow(service.store, c.id, req.query),
+        };
+      }
+      const s = service.snapshot();
+      return {
+        identity: s.identity,
+        now: s.now,
+        conversation: {
+          id: c.id,
+          title: c.title,
+          projectId: c.projectId,
+          profileId: c.profileId,
+          reasoning: c.reasoning,
+          webSearch: c.webSearch !== false,
+        },
+        streams: [...(service.runtime.streams?.values() || [])]
+          .filter((s) => s.conversationId === c.id)
+          .map((s) => ({ messageId: s.messageId, text: s.text.slice(-30000) })),
+        goals: s.goals.filter((g) => g.conversationId === d.conversationId),
+        events: service.store.selectedEvents(
+          c.id,
+          ['user.message', 'assistant.message', 'run.status'],
+          80,
+        ),
+        runs: service.store
+          .runMetadata(c.id)
+          .slice(-10)
+          .map(({ id, status, createdAt }) => ({ id, status, createdAt })),
+        inputs: d.scopes.includes('approve')
+          ? service.store.pendingInputs().filter((q) => q.conversationId === c.id)
+          : [],
+        device: { id: d.id, name: d.name, scopes: d.scopes },
+      };
+    },
+  );
   app.get('/v1/conversations', async (req) => {
     const d = device(req);
     return {

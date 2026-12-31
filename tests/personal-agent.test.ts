@@ -28,6 +28,7 @@ function fixture(t: any) {
   });
   const calls: any[] = [];
   const runtime: any = {
+    store,
     config: {
       profile: () => ({ id: 'p', baseUrl: 'https://model.test', efforts: ['auto', 'high'] }),
       get: () => ({
@@ -48,6 +49,108 @@ function fixture(t: any) {
     service.pair(service.invite('Phone', scopes).code);
   return { store, service, runtime, calls, pair };
 }
+test('compact mobile history keeps pending decisions accessible beside multi-MiB Unicode messages', async (t) => {
+  const f = fixture(t),
+    g = createPersonalGateway(f.service);
+  t.after(() => g.close());
+  const headers = { authorization: 'Bearer ' + f.pair(['read', 'approve']).token };
+  const readOnly = { authorization: 'Bearer ' + f.pair(['read']).token };
+  const get = (url: string, h = headers) => g.inject({ url, headers: h });
+  const old = f.store.event('c', null, 'user.message', { text: 'head' });
+  for (let i = 0; i < 23; i++) f.store.event('c', null, 'assistant.message', { text: String(i) });
+  const huge = '中'.repeat(8191) + '🐦' + '后'.repeat(800000);
+  const last = f.store.event('c', null, 'assistant.message', { text: huge });
+  const foreign = f.store.event('elsewhere', null, 'assistant.message', { text: 'private' });
+  f.store.put('input', {
+    id: 'ask',
+    status: 'pending',
+    conversationId: 'c',
+    kind: 'approval',
+    payload: { command: 'preview only on demand' },
+  });
+  const state = await get('/v1/state?compact=1');
+  assert.equal(state.statusCode, 200);
+  assert.ok(state.rawPayload.length < 65536);
+  assert.equal(state.body.includes('preview only on demand'), false);
+  const value = state.json();
+  assert.equal(value.events.length, 24);
+  assert.equal(value.events.at(-1).data.truncated, true);
+  assert.deepEqual(value.inputs, [{ id: 'ask', kind: 'approval' }]);
+  assert.equal(
+    (await get('/v1/pending?id=ask')).json().inputs[0].payload.command,
+    'preview only on demand',
+  );
+  assert.equal((await get('/v1/pending?id=ask', readOnly)).statusCode, 403);
+  assert.equal((await get('/v1/state?compact=1&known=' + last.id)).json().unchanged, true);
+  assert.deepEqual((await get('/v1/state?compact=1', readOnly)).json().inputs, []);
+  assert.deepEqual(
+    (await get('/v1/history?before=' + value.before)).json().events.map((e: any) => e.id),
+    [old.id],
+  );
+  const first = (await get('/v1/history/text?id=' + last.id)).json();
+  assert.equal(first.next, 8192);
+  assert.equal(first.text, '中'.repeat(8191) + '🐦');
+  assert.equal(
+    (await get('/v1/history/text?offset=8192&id=' + last.id)).json().text,
+    '后'.repeat(8192),
+  );
+  assert.equal((await get('/v1/history/text?id=' + foreign.id)).statusCode, 404);
+  assert.equal(
+    (await g.inject({ method: 'POST', url: '/v1/deferred', headers, payload: {} })).statusCode,
+    403,
+  );
+  assert.equal(f.calls.length, 0);
+});
+test('mobile progress distinguishes historical board from latest root and fails closed on oversized details', async (t) => {
+  const f = fixture(t),
+    g = createPersonalGateway(f.service);
+  t.after(() => g.close());
+  const headers = { authorization: 'Bearer ' + f.pair(['read', 'approve']).token };
+  for (const [i, id] of ['old', 'current'].entries())
+    f.store.put('run', { id, conversationId: 'c', status: 'completed', createdAt: i + 1 });
+  f.store.put('task-board', {
+    id: 'old',
+    revision: 4,
+    tasks: [
+      { id: 'inspect', title: 'Inspect', status: 'pending', dependsOn: [] },
+      {
+        id: 'confirm',
+        title: 'Confirm',
+        status: 'done',
+        dependsOn: ['inspect'],
+        verification: { status: 'stale' },
+      },
+    ],
+  });
+  f.store.put('run', {
+    id: 'child',
+    conversationId: 'c',
+    status: 'completed',
+    createdAt: 3,
+    parentRunId: 'current',
+  });
+  f.store.put('task-board', {
+    id: 'child',
+    revision: 2,
+    tasks: [{ title: 'Child', status: 'pending' }],
+  });
+  const view = (await g.inject({ url: '/v1/progress', headers })).json();
+  assert.equal(view.historical, true);
+  assert.equal(view.source, 'old');
+  assert.equal(view.runId, 'current');
+  assert.equal(view.tasks[0].title, 'Inspect');
+  assert.equal(view.tasks[1].recheck, true);
+  assert.equal(view.tasks[1].checked, false);
+  f.store.put('input', {
+    id: 'heavy',
+    status: 'pending',
+    conversationId: 'c',
+    kind: 'approval',
+    payload: { command: '中'.repeat(600000) },
+  });
+  assert.equal((await g.inject({ url: '/v1/pending?id=heavy', headers })).statusCode, 413);
+  assert.equal(f.calls.length, 0);
+});
 test('workspace conversations require a separate grant and preserve project boundaries', (t) => {
   const f = fixture(t),
     limited = f.service.authenticate(f.pair(['read', 'message']).token);

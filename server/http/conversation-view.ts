@@ -11,6 +11,7 @@ import { Teams } from '../services/team-space.js';
 import { rootRun, TaskBoard, type Board } from '../services/task-board.js';
 import { previousPlans } from '../services/board-history.js';
 import { recheckBoard, reviewedTasks } from '../core/board-review.js';
+import { eventWindow } from './event-window.js';
 
 function withTaskGaps(runtime: Runtime, c: Conversation, run: Run, board: Board) {
   const store = runtime.store;
@@ -93,6 +94,13 @@ function previousBoards(runtime: Runtime, conversation: Conversation, beforeRunI
 }
 export function conversationViewRoutes(app: FastifyInstance, runtime: Runtime) {
   const store = runtime.store;
+  app.get<{ Params: { id: string }; Querystring: { anchor: string } }>(
+    '/api/conversations/:id/window',
+    async (req) => {
+      const c = store.get<Conversation>('conversation', req.params.id);
+      return eventWindow(store, c.id, req.query.anchor);
+    },
+  );
   for (const operation of ['recheck-board', 'board-review-preference']) {
     app.post<{ Params: { id: string } }>('/api/conversations/:id/' + operation, async (req) => {
       const { board, source, c, changed } = await recheckBoard(

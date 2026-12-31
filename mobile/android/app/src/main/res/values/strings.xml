@@ -1,1 +1,3 @@
-<resources><string name="accessibility_description">Only enable for your own phone. During a control session, your paired Amadeus agent can read screen content and perform approved taps and swipes. Stop the session in the notification or disable this service to revoke access.</string></resources>
+<resources>
+  <string name="accessibility_description">仅在自己的手机上开启。直连任务会将所选应用当前界面的可见文字与控件发送给你配置的模型，点击、滚动、输入和返回由你逐步确认。可在悬浮条停止。配对模式下，启动电脑控制会话后，电脑助手也能请求读取屏幕或操作手机，可在常驻通知中停止。关闭此服务可撤销权限。</string>
+</resources>

@@ -150,12 +150,15 @@ export interface Settings {
     maxUsd?: number;
     maxSeconds?: number;
   };
+  /** Cumulative per local same-conversation schedule, across wakes and descendants. */
+  goalBudget?: Settings['taskBudget'];
   maxAgentDepth: number;
   maxChildren: number;
   compactionRatio: number;
   dockerImage: string;
   dockerUser?: string;
   dockerLimits?: { memoryMiB: number; pids: number; cpus: number };
+  memberWorkspace?: 'copy' | 'git';
   dockerWorkspace?: 'project' | 'snapshot';
   hostCommandPolicy?: 'configured' | 'manual' | 'deny';
   collaborativeInterpretation?: boolean;

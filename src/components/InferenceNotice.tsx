@@ -3,6 +3,7 @@ import type { InferenceFrame } from '../../shared/inference-progress';
 import type { InferenceFeed } from '../inference-feed';
 
 const labels = {
+  queued: ['正在排队，等待模型空闲', 'Queued for a model slot'],
   waiting: ['等待模型响应', 'Waiting for model'],
   loading: ['正在加载模型', 'Loading model'],
   prefill: ['正在读取上下文', 'Reading context'],

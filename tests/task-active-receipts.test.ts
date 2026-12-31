@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { Run } from '../shared/types.js';
 import type { CommandJob } from '../server/contracts/ports.js';
@@ -16,7 +19,12 @@ function fixture(t: TestContext) {
   const run = { id: 'r', conversationId: 'c', status: 'running', parentRunId: null } as Run;
   store.put('run', run);
   store.put('conversation', { id: 'c', permission: 'ask' });
-  const files = new FileScope([process.cwd()]);
+  // Test versioned observations against private files, even in a synced checkout.
+  const workspace = mkdtempSync(join(tmpdir(), 'amadeus-active-receipt-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  writeFileSync(join(workspace, 'README.md'), 'Fixture documentation');
+  writeFileSync(join(workspace, 'package.json'), '{"name":"receipt-fixture"}');
+  const files = new FileScope([workspace]);
   const board = new TaskBoard(store);
   const plan = board.create(
     run,

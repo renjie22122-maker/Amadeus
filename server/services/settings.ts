@@ -49,6 +49,14 @@ export const profileSchema = z
     'Qwen4 requires Chat Completions and a supported reasoning level.',
   )
   .transform((p) => (p.reasoningFormat === 'qwen4' ? { ...p, efforts: [...qwen4Efforts] } : p));
+const budgetFields = z
+  .object({
+    maxRequests: z.number().int().nonnegative().optional(),
+    maxTokens: z.number().int().nonnegative().optional(),
+    maxUsd: z.number().nonnegative().optional(),
+    maxSeconds: z.number().int().min(0).max(2147483).optional(),
+  })
+  .optional();
 const schema = z.object({
   desktopAssistant: z
     .object({
@@ -227,18 +235,13 @@ const schema = z.object({
   defaultProfileId: z.string(),
   maxParallelRuns: z.number().int().min(0).max(12).default(3),
   maxEndpointRequests: z.number().int().min(0).max(1000).optional(),
-  taskBudget: z
-    .object({
-      maxRequests: z.number().int().nonnegative().optional(),
-      maxTokens: z.number().int().nonnegative().optional(),
-      maxUsd: z.number().nonnegative().optional(),
-      maxSeconds: z.number().int().min(0).max(2147483).optional(),
-    })
-    .optional(),
+  taskBudget: budgetFields,
+  goalBudget: budgetFields,
   maxAgentDepth: z.number().int().min(0).max(5).default(2),
   maxChildren: z.number().int().min(0).max(32).default(0),
   compactionRatio: z.number().min(0.3).max(0.9).default(0.75),
   dockerImage: z.string().default('node:24-bookworm-slim'),
+  memberWorkspace: z.enum(['copy', 'git']).default('copy'),
   dockerWorkspace: z.enum(['project', 'snapshot']).default('project'),
   hostCommandPolicy: z.enum(['configured', 'manual', 'deny']).default('configured'),
   dockerLimits: z
@@ -469,7 +472,13 @@ export class Configuration {
     const raw = input as any;
     // Older editors don't know the safety controls. Missing fields must not
     // silently relax a host restriction or re-enable a writable project mount.
-    for (const key of ['hostCommandPolicy', 'dockerWorkspace', 'dockerLimits'] as const)
+    for (const key of [
+      'memberWorkspace',
+      'hostCommandPolicy',
+      'dockerWorkspace',
+      'dockerLimits',
+      'goalBudget',
+    ] as const)
       if (raw && typeof raw === 'object' && raw[key] === undefined) raw[key] = this.value[key];
     for (const k of ['vectors', 'rerank', 'lightRag']) {
       const c = raw.retrieval?.[k],

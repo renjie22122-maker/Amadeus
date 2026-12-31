@@ -6,9 +6,25 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.*;
+import java.util.*;
 import org.json.*;
 
 final class PhoneActions {
+  static int folderFlags(Context c, Uri tree) {
+    if (tree == null || Uri.EMPTY.equals(tree)) return 0;
+    try {
+      for (UriPermission grant : c.getContentResolver().getPersistedUriPermissions()) {
+        if (tree.equals(grant.getUri())) {
+          return (grant.isReadPermission() ? Intent.FLAG_GRANT_READ_URI_PERMISSION : 0)
+              | (grant.isWritePermission() ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : 0);
+        }
+      }
+    } catch (SecurityException denied) {
+      return 0;
+    }
+    return 0;
+  }
+
   static boolean galleryAllowed(Context c) {
     return c.checkSelfPermission(
                 Build.VERSION.SDK_INT >= 33
@@ -53,15 +69,107 @@ final class PhoneActions {
         || c.checkSelfPermission("android.permission.ACCESS_FINE_LOCATION")
             == PackageManager.PERMISSION_GRANTED) result.put("location.current");
     result.put("recordings.list");
-    if (c.getSharedPreferences("files", 0).contains("tree")) {
+    int flags = folderFlags(c, Uri.parse(c.getSharedPreferences("files", 0).getString("tree", "")));
+    if ((flags & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0) {
       result.put("files.list");
-      result.put("files.rename");
+      if ((flags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0) result.put("files.rename");
     }
-    if (ScreenService.instance != null && DotService.active)
-      for (String name :
-          new String[] {"screen.read", "screen.tap", "screen.swipe", "screen.back", "screen.home"})
-        result.put(name);
+    if (ScreenService.instance != null && DotService.active && !PhoneControl.active())
+      for (String name : REMOTE_SCREEN) result.put(name);
     return result;
+  }
+
+  private static final List<String> REMOTE_SCREEN =
+      List.of("screen.read", "screen.tap", "screen.swipe", "screen.back", "screen.home");
+
+  // A phone-control session uses its own consent and app binding. Never route it to
+  // the desktop executor, even if both sessions have accessibility permission.
+  static JSONArray localCapabilities(Context c) {
+    String target = PhoneControl.targetForPrompt();
+    if (target != null && !target.isEmpty()) return localTools(new JSONArray(), true);
+    return localTools(capabilities(c), false);
+  }
+
+  static JSONArray localTools(JSONArray standard, boolean controlling) {
+    JSONArray result = new JSONArray();
+    if (controlling) {
+      for (String name :
+          new String[] {
+            "app.open",
+            "screen.read",
+            "screen.click",
+            "screen.input",
+            "screen.scroll",
+            "screen.tap",
+            "screen.swipe",
+            "screen.back",
+            "screen.home"
+          }) result.put(name);
+      return result;
+    }
+    for (int i = 0; i < standard.length(); i++) {
+      String name = standard.optString(i);
+      if (!name.startsWith("screen.") && !name.equals("app.open")) result.put(name);
+    }
+    return result.put("notes.list").put("notes.create").put("todo.list").put("todo.complete");
+  }
+
+  static Object runLocal(Context c, JSONObject command) throws Exception {
+    String action = command.getString("capability");
+    if (command.getLong("expiresAt") <= System.currentTimeMillis()) throw new Exception("操作请求已过期");
+    if (action.startsWith("screen.") || action.equals("app.open")) throw new Exception("请使用手机控制会话");
+    boolean allowed = false;
+    JSONArray enabled = localCapabilities(c);
+    for (int i = 0; i < enabled.length(); i++)
+      if (action.equals(enabled.getString(i))) allowed = true;
+    if (!allowed) throw new Exception("当前会话不可使用该工具");
+    JSONObject args = command.getJSONObject("args");
+    switch (action) {
+      case "notes.list":
+        return PhoneOrganizer.notes(c.getSharedPreferences("library-notes", 0).getAll(), args);
+      case "notes.create":
+        String id = UUID.randomUUID().toString();
+        JSONObject item = PhoneOrganizer.note(id, args);
+        if (!c.getSharedPreferences("library-notes", 0)
+            .edit()
+            .putString(id, item.toString())
+            .commit()) throw new Exception("无法确认笔记是否已保存");
+        return new JSONObject().put("id", id).put("saved", true);
+      case "todo.list":
+        return PhoneOrganizer.todos(todos(c), args);
+      case "todo.complete":
+        return setTodo(c, args.getString("id"), true);
+      default:
+        return run(c, command);
+    }
+  }
+
+  static JSONArray todos(Context c) throws JSONException {
+    return new JSONArray(c.getSharedPreferences("todos", 0).getString("items", "[]"));
+  }
+
+  private static void storeTodos(Context c, JSONArray todos) throws Exception {
+    if (!c.getSharedPreferences("todos", 0).edit().putString("items", todos.toString()).commit())
+      throw new Exception("无法确认待办是否已保存");
+  }
+
+  // Local UI, paired commands and phone tasks may all update this same JSON array.
+  static synchronized JSONObject setTodo(Context c, String id, boolean done) throws Exception {
+    JSONArray items = todos(c);
+    JSONObject result = PhoneOrganizer.setTodo(items, id, done);
+    storeTodos(c, items);
+    return result;
+  }
+
+  private static synchronized JSONObject addTodo(Context c, String id, String title)
+      throws Exception {
+    JSONArray items = todos(c);
+    PhoneOrganizer.addTodo(items, id, title);
+    storeTodos(c, items);
+    return new JSONObject()
+        .put("id", id)
+        .put("saved", true)
+        .put("application", "Amadeus local todo list");
   }
 
   static Object run(Context c, JSONObject command) throws Exception {
@@ -87,21 +195,37 @@ final class PhoneActions {
           permissions = new String[] {"android.permission.READ_CONTACTS"};
           break;
         case "notifications":
-          permissions =
-              Build.VERSION.SDK_INT >= 33
-                  ? new String[] {"android.permission.POST_NOTIFICATIONS"}
-                  : new String[0];
+          if (Build.VERSION.SDK_INT < 33) {
+            return new JSONObject()
+                .put("status", "manage_in_system_settings")
+                .put(
+                    "granted",
+                    c.getSystemService(NotificationManager.class).areNotificationsEnabled());
+          }
+          permissions = new String[] {"android.permission.POST_NOTIFICATIONS"};
           break;
         case "photos":
           permissions =
-              Build.VERSION.SDK_INT >= 33
-                  ? new String[] {"android.permission.READ_MEDIA_IMAGES"}
-                  : new String[] {"android.permission.READ_EXTERNAL_STORAGE"};
+              Build.VERSION.SDK_INT >= 34
+                  ? new String[] {
+                    "android.permission.READ_MEDIA_IMAGES",
+                    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+                  }
+                  : Build.VERSION.SDK_INT >= 33
+                      ? new String[] {"android.permission.READ_MEDIA_IMAGES"}
+                      : new String[] {"android.permission.READ_EXTERNAL_STORAGE"};
           break;
         default:
           throw new Exception("Unsupported permission request");
       }
-      ((Activity) c).runOnUiThread(() -> ((Activity) c).requestPermissions(permissions, 72));
+      Activity activity = (Activity) c;
+      activity.runOnUiThread(
+          () -> {
+            if (!activity.isFinishing()
+                && !activity.isDestroyed()
+                && command.optLong("expiresAt") > System.currentTimeMillis())
+              activity.requestPermissions(permissions, 72);
+          });
       return new JSONObject()
           .put("status", "system_permission_requested")
           .put("granted", false)
@@ -163,8 +287,9 @@ final class PhoneActions {
       if (!galleryAllowed(c)) throw new Exception("Photo access not granted");
       String name = a.getString("name");
       JSONArray ids = a.getJSONArray("ids");
-      if (name.isBlank() || name.length() > 100 || ids.length() > 200)
-        throw new Exception("Invalid collection");
+      if (name.codePoints().allMatch(Character::isWhitespace)
+          || name.length() > 100
+          || ids.length() > 200) throw new Exception("Invalid collection");
       for (int i = 0; i < ids.length(); i++) {
         Uri image =
             ContentUris.withAppendedId(
@@ -175,7 +300,8 @@ final class PhoneActions {
             throw new Exception("Photo unavailable or outside allowed selection");
         }
       }
-      c.getSharedPreferences("albums", 0).edit().putString(name, ids.toString()).commit();
+      if (!c.getSharedPreferences("albums", 0).edit().putString(name, ids.toString()).commit())
+        throw new Exception("无法确认相册分类是否已保存");
       return new JSONObject()
           .put("collection", name)
           .put("count", ids.length())
@@ -227,6 +353,11 @@ final class PhoneActions {
     }
     if (capability.equals("files.list") || capability.equals("files.rename")) {
       Uri tree = Uri.parse(c.getSharedPreferences("files", 0).getString("tree", ""));
+      int flags = folderFlags(c, tree);
+      if ((flags & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0
+          || (capability.equals("files.rename")
+              && (flags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0))
+        throw new Exception("请在手机上检查所选目录的授权");
       String root = DocumentsContract.getTreeDocumentId(tree);
       JSONArray result = new JSONArray();
       String[] cols = {
@@ -254,7 +385,8 @@ final class PhoneActions {
           if (capability.equals("files.rename") && docId.equals(a.getString("id"))) {
             if (!(c instanceof Activity)) throw new Exception("Local confirmation required");
             String name = a.getString("name");
-            if (name.isBlank() || name.length() > 120 || name.contains("/") || name.contains("\\"))
+            if (name.codePoints().allMatch(Character::isWhitespace)
+                || !name.equals(MobileForms.attachmentName(name)))
               throw new Exception("Invalid file name");
             Uri renamed =
                 DocumentsContract.renameDocument(
@@ -270,24 +402,17 @@ final class PhoneActions {
       return result;
     }
     if (capability.startsWith("screen.")) {
-      if (!DotService.active
-          || ScreenService.instance == null
+      ScreenService service = ScreenService.instance;
+      if (!REMOTE_SCREEN.contains(capability)
+          || PhoneControl.active()
+          || !DotService.screenAllowed(DotService.screenSession())
+          || service == null
           || c.getSystemService(KeyguardManager.class).isKeyguardLocked())
         throw new Exception("Screen control session unavailable or phone locked");
-      return ScreenService.instance.perform(capability, a);
+      return service.perform(capability, a);
     }
     if (capability.equals("todo.create")) {
-      String title = a.getString("title");
-      if (title.isBlank() || title.length() > 2000) throw new Exception("Invalid title");
-      var prefs = c.getSharedPreferences("todos", 0);
-      JSONArray todos = new JSONArray(prefs.getString("items", "[]"));
-      todos.put(
-          new JSONObject()
-              .put("id", command.getString("id"))
-              .put("title", title)
-              .put("createdAt", System.currentTimeMillis()));
-      prefs.edit().putString("items", todos.toString()).commit();
-      return new JSONObject().put("saved", true).put("application", "Amadeus local todo list");
+      return addTodo(c, command.getString("id"), a.getString("title"));
     }
     if (capability.equals("gallery.list")) {
       if (!galleryAllowed(c)) throw new Exception("Photo access not granted");

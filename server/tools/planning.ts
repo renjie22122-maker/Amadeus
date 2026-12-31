@@ -41,6 +41,7 @@ import { z } from 'zod';
 import type { ToolRegistry } from './registry.js';
 import { TaskBoard, taskInput, rootRun, taskReceiptGuidance } from '../services/task-board.js';
 import { inspectTaskObservations } from '../services/task-observations.js';
+import { inspectScheduledPlan } from '../services/scheduled-plan.js';
 
 function localRoot(run: Run) {
   return (
@@ -559,13 +560,28 @@ export function installPlanning(registry: ToolRegistry) {
     name: 'inspect_plan',
     effect: 'read',
     description:
-      'Read the shared board, revision, ready steps and recent results including failures. An empty board may include read-only history hints. Pass taskId for a compact index of matching direct reads and command checks from this run. Use nextBeforeEventId as beforeEventId for older receipts.',
+      'Read the shared board, revision, ready steps and recent results including failures. An empty board may include read-only history hints or a linked scheduled plan. Pass taskId for detail. Set linked=true to inspect a scheduled source even after creating a local board. Use nextBeforeEventId as beforeEventId for older receipts.',
     schema: z.object({
+      linked: z.boolean().optional(),
       taskId: z.string().min(1).max(80).optional(),
       beforeEventId: z.number().int().positive().optional(),
     }),
     run: async (a, c) => {
       const board = await new Verification(c.store).refresh(c.run, c.files);
+      if (a.linked || (!board.tasks.length && c.run.scheduledTaskId)) {
+        const linked = await inspectScheduledPlan(c.store, c.run, c.files, c.signal, a.taskId);
+        if (linked) return { content: JSON.stringify(linked) };
+        if (a.linked || c.store.maybe('schedule-plan-binding', c.run.id))
+          return {
+            content: JSON.stringify({
+              scope: 'linked-scheduled-plan',
+              readOnly: true,
+              unavailable: true,
+              guidance:
+                'No current matching source plan. Inspect the authorized schedule and current evidence. Do not assume completion or replay old actions.',
+            }),
+          };
+      }
       if (a.taskId && board.tasks.length)
         return {
           content: JSON.stringify(

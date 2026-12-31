@@ -1,4 +1,5 @@
 import { sourceTrust } from '../services/source-trust.js';
+import { workflowScope } from '../services/workflow-scope.js';
 import { commandOutcome } from './tool-outcome.js';
 import type { ToolOutcome } from '../../shared/types.js';
 import { compressToolText } from './context-reuse.js';
@@ -14,9 +15,63 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Run, ToolCall } from '../../shared/types.js';
 import type { ToolContext, ToolRegistry } from '../tools/registry.js';
+import type { WorkflowTransfer } from '../contracts/tool-context.js';
 import { Store, id } from '../storage/store.js';
 import { abortError, errorMessage, NotStartedError } from '../foundation/errors.js';
 import { executeBatch } from './tool-batch.js';
+
+const workflowImageLimit = 4;
+// Adjust only host-created attachment metadata. A nested tool may emit more
+// previews than the parent answer can carry; image indices refer to the
+// parent's actual ordered image array (zero based), never the child array.
+function relayImages(
+  name: string,
+  output: string,
+  offset: number,
+  count: number,
+  transfer: WorkflowTransfer,
+) {
+  const attached = Math.min(count, Math.max(0, workflowImageLimit - offset));
+  const omitted = count - attached;
+  transfer.imageDelivery = {
+    indices: Array.from({ length: attached }, (_, i) => offset + i),
+    omitted,
+    ...(omitted ? { reason: 'WORKFLOW_IMAGE_LIMIT' as const } : {}),
+  };
+  const note =
+    'No pixels attached for this item (workflow image limit). Read this source separately if needed. Do not infer its contents.';
+  try {
+    const value = JSON.parse(output);
+    if (omitted && name === 'read_image') value.note = note;
+    if (omitted && name === 'video_storyboard') value.notice = note;
+    if (omitted && name === 'device_action_status' && value.result)
+      value.result.image = '[image omitted by workflow limit]';
+    if (name === 'read_chat_media' && Array.isArray(value.results)) {
+      for (const item of value.results)
+        if (item?.status === 'pixels-attached' && Number.isInteger(item.imageIndex)) {
+          if (item.imageIndex < attached) item.imageIndex += offset;
+          else {
+            delete item.imageIndex;
+            item.status = 'use-read_image-for-remaining-image';
+          }
+        }
+    }
+    if (Array.isArray(value?.content) && (name.startsWith('mcp_') || name === 'computer_action')) {
+      for (const item of value.content)
+        if (item?.type === 'image' && item.attached && Number.isInteger(item.imageIndex)) {
+          if (item.imageIndex < attached) item.imageIndex += offset;
+          else {
+            delete item.imageIndex;
+            item.attached = false;
+            item.note = 'Image omitted by workflow limit. Do not repeat an action to obtain it.';
+          }
+        }
+    }
+    return JSON.stringify(value);
+  } catch {
+    return output;
+  }
+}
 export class ToolExecutor {
   private latest = new Map<string, ToolOutcome[]>();
   takeOutcomes(runId: string) {
@@ -165,9 +220,11 @@ export class ToolExecutor {
     ctx: ToolContext,
     images: Map<string, string[]>,
     outcomes: Map<string, ToolOutcome>,
+    transfer?: WorkflowTransfer & { imageOffset: number },
   ): Promise<string> {
     const signal = ctx.signal;
     if (signal.aborted) throw abortError();
+    const scope = transfer || call.name === 'tool_workflow' ? workflowScope(ctx) : undefined;
     this.store.transaction(() => {
       const mode = this.registry.coordinationMode(call.name);
       if (mode)
@@ -278,6 +335,11 @@ export class ToolExecutor {
           return { content, outcome, eventId: event.id };
         },
         invokeTool: async (name, args, index) => {
+          if (scope && scope !== workflowScope(ctx))
+            throw new NotStartedError(
+              'WORKFLOW_SCOPE',
+              'Workflow access changed. Remaining calls were not started. Inspect receipts before resuming.',
+            );
           if (
             this.store.db
               .prepare(
@@ -298,6 +360,12 @@ export class ToolExecutor {
           };
           const childImages = new Map<string, string[]>(),
             childOutcomes = new Map<string, ToolOutcome>();
+          const capture =
+            call.name === 'tool_workflow'
+              ? ({ imageOffset: images.get(call.id)?.length || 0 } as WorkflowTransfer & {
+                  imageOffset: number;
+                })
+              : undefined;
           const content = await this.invoke(
             run,
             nested,
@@ -308,12 +376,16 @@ export class ToolExecutor {
             },
             childImages,
             childOutcomes,
+            capture,
           );
           const outcome = childOutcomes.get(nested.id);
           if (childImages.has(nested.id))
             images.set(
               call.id,
-              [...(images.get(call.id) || []), ...childImages.get(nested.id)!].slice(0, 4),
+              [...(images.get(call.id) || []), ...childImages.get(nested.id)!].slice(
+                0,
+                workflowImageLimit,
+              ),
             );
           const event = this.store.event(run.conversationId, run.id, 'tool.completed', {
             callId: nested.id,
@@ -321,8 +393,15 @@ export class ToolExecutor {
             name,
             output: content,
             outcome,
+            ...(capture?.imageDelivery && { imageDelivery: capture.imageDelivery }),
           });
-          return { content, outcome, eventId: event.id };
+          return {
+            content,
+            outcome,
+            eventId: event.id,
+            ...(capture?.imageDelivery && { imageDelivery: capture.imageDelivery }),
+            ...(capture?.workflowSpill && { workflowSpill: capture.workflowSpill }),
+          };
         },
         bindEffect: (protocol, jobId) => {
           if (!effectId) effectId = this.store.beginEffect(run.id, call.name, call.arguments);
@@ -346,7 +425,17 @@ export class ToolExecutor {
         } catch {}
       }
       outcomes.set(call.id, { ...outcome, effectId });
-      if (result.images?.length) images.set(call.id, result.images);
+      if (result.images?.length) {
+        if (transfer)
+          output = relayImages(
+            call.name,
+            output,
+            transfer.imageOffset,
+            result.images.length,
+            transfer,
+          );
+        images.set(call.id, result.images);
+      }
       if (effectId && outcome.status !== 'unknown')
         this.store.endEffect(effectId, output.slice(0, 20000));
       else if (effectId)
@@ -393,7 +482,7 @@ export class ToolExecutor {
       });
     }
     const trust = sourceTrust(call.name, output);
-    if (output.length > 24000) {
+    if (output.length > (transfer ? 4096 : 24000)) {
       const folder = join(this.directory, 'spills', run.conversationId);
       await mkdir(folder, { recursive: true });
       const spill = id();
@@ -401,13 +490,53 @@ export class ToolExecutor {
       this.store.put('spill', {
         id: spill,
         conversationId: run.conversationId,
+        ...(scope && { workflowScope: scope }),
         text: output,
       });
-      output =
-        output.slice(0, 18000) +
-        '\n[Output truncated. Spill ID: ' +
-        spill +
-        '. Ask for a narrower read rather than repeating the entire output.]';
+      if (transfer) {
+        const bytes = Buffer.byteLength(output);
+        transfer.workflowSpill = {
+          id: spill,
+          bytes,
+          ...(bytes <= 1_000_000 ? { full: output } : {}),
+        };
+      }
+      if (
+        call.name === 'tool_workflow' &&
+        outcomes.get(call.id)?.status !== 'unknown' &&
+        output.startsWith('{')
+      ) {
+        // Keep a parseable final report even when many valid members fill the
+        // preview budget. The spill contains the complete list of previews.
+        const report = JSON.parse(output);
+        const receipt = ({ eventId, outcome, imageDelivery, spillId }: any) => ({
+          eventId,
+          outcome,
+          imageDelivery,
+          spillId,
+        });
+        output = JSON.stringify({
+          ...report,
+          spillId: spill,
+          truncated: true,
+          readWith: 'read_spill',
+          results: report.results.map((row: any) => ({
+            index: row.index,
+            name: row.name,
+            skipped: row.skipped,
+            ...receipt(row),
+            ...(row.content === undefined && Array.isArray(row.data)
+              ? { data: row.data.map(receipt) }
+              : {}),
+          })),
+          members: report.members?.map(receipt),
+        });
+      } else
+        output =
+          output.slice(0, transfer ? 512 : 18000) +
+          '\n[Output truncated. Spill ID: ' +
+          spill +
+          '. Ask for a narrower read rather than repeating the entire output.]';
     }
     this.store.event(run.conversationId, run.id, 'source.observed', { callId: call.id, ...trust });
     if (trust.signals.length) {

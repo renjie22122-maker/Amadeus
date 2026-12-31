@@ -507,7 +507,11 @@ export class Runtime implements TeamPort {
       for (const child of this.store.childRuns(key).filter((c) => !terminal(c.status)))
         this.stop(child.id, true, manual);
     if (!this.execution.cancel(key)) {
-      this.store.transition(key, 'interrupted', 'Stopped by user.');
+      const reason = termination(new Error('Stopped by user.'), true);
+      this.store.transaction(() => {
+        this.store.transition(key, 'interrupted', 'Stopped by user.', reason);
+        this.store.event(run.conversationId, key, 'run.termination', reason);
+      });
       this.bus.emit('finished', key);
     }
   }
@@ -923,66 +927,104 @@ export class Runtime implements TeamPort {
         };
         let result: ModelResult;
         try {
-          const response = await this.modelPool.run<ModelResult | null>(
-            signal,
-            () => {
-              // Queue time is not a model step. Never spend a request on a
-              // connection that was superseded while waiting for the slot.
-              if (changedSettings() || (draft.count && this.hasPending(key)))
-                return Promise.resolve(null);
-              steps++;
-              this.streams.set(key, {
+          const queueStarted = Date.now();
+          let queued = false;
+          const notifyQueued = () => {
+            queued = true;
+            this.bus.emit('inference', {
+              conversationId: run.conversationId,
+              runId: key,
+              messageId,
+              phase: 'queued',
+            });
+          };
+          const clearQueue = () => {
+            if (queued)
+              this.bus.emit('inference', {
                 conversationId: run.conversationId,
+                runId: key,
                 messageId,
-                text: draft.text,
+                phase: 'done',
               });
-              this.store.event(run.conversationId, key, 'model.started', {
-                messageId,
-                model: profile.model,
-                ...(run.effectiveReasoning ? { effectiveReasoning: run.effectiveReasoning } : {}),
-              });
-              const timeoutMs = recovery.start(profile.timeoutMs);
-              if (!timeoutMs)
-                throw new AppError(
-                  'MODEL_TIMEOUT',
-                  'Model step retry deadline exceeded; completed operations were not replayed.',
-                  504,
-                );
-              return this.complete(run, {
-                profile: { ...requestProfile, timeoutMs },
-                managedRetries: true,
-                messages: [...run.checkpoints, ...extras],
-                tools: requestTools,
-                signal,
-                onProgress: (progress) =>
-                  this.bus.emit('inference', {
-                    conversationId: run.conversationId,
-                    runId: key,
-                    messageId,
-                    ...progress,
-                  }),
-                onText: (text) => {
-                  // A continuation can begin by repeating its boundary. Commit
-                  // only the de-duplicated text, never speculative tool JSON.
-                  if (draft.count) {
-                    segment += text;
-                    return;
-                  }
-                  const stream = this.streams.get(key);
-                  const offset = stream?.text.length || 0;
-                  if (stream) stream.text += text;
-                  this.bus.emit('delta', {
-                    conversationId: run.conversationId,
-                    runId: key,
-                    messageId,
-                    offset,
-                    text,
-                  });
-                },
-              });
-            },
-            this.executionScope(run),
-          );
+            queued = false;
+          };
+          const response = await this.modelPool
+            .run<ModelResult | null>(
+              signal,
+              () =>
+                this.budget.endpoint<ModelResult | null>(
+                  requestProfile.baseUrl,
+                  signal,
+                  () => {
+                    clearQueue();
+                    // Queue time is not a model step. Never spend a request on a
+                    // connection that was superseded while waiting for the slot.
+                    if (changedSettings() || (draft.count && this.hasPending(key)))
+                      return Promise.resolve(null);
+                    steps++;
+                    this.streams.set(key, {
+                      conversationId: run.conversationId,
+                      messageId,
+                      text: draft.text,
+                    });
+                    this.store.event(run.conversationId, key, 'model.started', {
+                      queueMs: Math.max(0, Date.now() - queueStarted),
+                      messageId,
+                      model: profile.model,
+                      ...(run.effectiveReasoning
+                        ? { effectiveReasoning: run.effectiveReasoning }
+                        : {}),
+                    });
+                    const timeoutMs = recovery.start(profile.timeoutMs);
+                    if (!timeoutMs)
+                      throw new AppError(
+                        'MODEL_TIMEOUT',
+                        'Model step retry deadline exceeded; completed operations were not replayed.',
+                        504,
+                      );
+                    return this.budget.dispatch(
+                      run,
+                      {
+                        profile: { ...requestProfile, timeoutMs },
+                        managedRetries: true,
+                        messages: [...run.checkpoints, ...extras],
+                        tools: requestTools,
+                        signal,
+                        onProgress: (progress) =>
+                          this.bus.emit('inference', {
+                            conversationId: run.conversationId,
+                            runId: key,
+                            messageId,
+                            ...progress,
+                          }),
+                        onText: (text) => {
+                          // A continuation can begin by repeating its boundary. Commit
+                          // only the de-duplicated text, never speculative tool JSON.
+                          if (draft.count) {
+                            segment += text;
+                            return;
+                          }
+                          const stream = this.streams.get(key);
+                          const offset = stream?.text.length || 0;
+                          if (stream) stream.text += text;
+                          this.bus.emit('delta', {
+                            conversationId: run.conversationId,
+                            runId: key,
+                            messageId,
+                            offset,
+                            text,
+                          });
+                        },
+                      },
+                      (req) => completeModel(this.store, this.resolveProvider, run, req),
+                    );
+                  },
+                  notifyQueued,
+                ),
+              this.executionScope(run),
+              notifyQueued,
+            )
+            .finally(clearQueue);
           if (!response) continue;
           result = { ...response, message: draft.finish(response.message) };
           if (draft.count) commitSuffix(result.message.content);

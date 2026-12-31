@@ -1,5 +1,13 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { EventEmitter } from 'node:events';
 import { request } from 'node:http';
@@ -8,6 +16,106 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const logName = 'desktop-server-errors.log';
+
+// Standalone ports change at every launch. Store only renderer-owned composer entries,
+// partitioned by Electron profile and data directory. The renderer never supplies a path.
+export function createComposerVault(profile, directory, storage) {
+  const digest = (value) => createHash('sha256').update(value).digest('hex');
+  const root = join(profile, 'composer-' + digest(directory));
+  const disabled = join(root, 'memory-only');
+  const memory = new Map();
+  const secure =
+    storage.isEncryptionAvailable() && storage.getSelectedStorageBackend?.() !== 'basic_text';
+  function check() {
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const stat = lstatSync(root);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Invalid draft directory');
+  }
+  function exists(path) {
+    try {
+      const stat = lstatSync(path);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 12_000_000)
+        throw Error('Invalid draft');
+      return true;
+    } catch (error) {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    }
+  }
+  check();
+  let persistent = secure && !exists(disabled);
+  function save(path, data, flush = true) {
+    const temp = join(root, randomUUID() + '.tmp');
+    try {
+      writeFileSync(temp, data, { flag: 'wx', mode: 0o600, flush });
+      renameSync(temp, path);
+    } catch (error) {
+      try {
+        unlinkSync(temp);
+      } catch {}
+      throw error;
+    }
+  }
+  return {
+    secure,
+    get persistent() {
+      return persistent;
+    },
+    setPersistent(enabled) {
+      check();
+      if (enabled && secure) {
+        if (exists(disabled)) unlinkSync(disabled);
+        persistent = true;
+      } else {
+        save(disabled, '');
+        persistent = false;
+        for (const file of readdirSync(root)) {
+          if (/^(?:[a-f0-9]{64}\.bin|[a-f0-9-]{36}\.tmp)$/.test(file)) unlinkSync(join(root, file));
+        }
+      }
+    },
+    entry(dot, key, value) {
+      const allowed = dot
+        ? /^amadeus\.(?:draft|pending)\.dot\.[a-zA-Z0-9_-]{1,128}$/
+        : /^(?:agentdemo\.draft|amadeus\.pending)\.[a-zA-Z0-9_-]{1,128}$/;
+      if (typeof key !== 'string' || !allowed.test(key)) throw Error('Invalid composer key');
+      if (
+        value !== undefined &&
+        value !== null &&
+        (typeof value !== 'string' ||
+          value.length > (key.startsWith('amadeus.pending.') ? 1_600_000 : 200_000))
+      )
+        throw Error('Invalid composer value');
+      const hash = digest(key);
+      if (value === undefined && memory.has(hash)) return memory.get(hash);
+      if (!persistent) {
+        if (value === null) memory.delete(hash);
+        else if (value !== undefined) memory.set(hash, value);
+        return memory.get(hash) ?? null;
+      }
+      check();
+      const path = join(root, hash + '.bin');
+      if (value === undefined) {
+        if (!exists(path)) return null;
+        const data = JSON.parse(storage.decryptString(readFileSync(path)));
+        if (data.key !== key || data.directory !== directory || typeof data.value !== 'string')
+          throw Error('Wrong composer entry');
+        return data.value;
+      }
+      if (value === null) {
+        if (exists(path)) unlinkSync(path);
+      } else {
+        save(
+          path,
+          storage.encryptString(JSON.stringify({ key, directory, value })),
+          key.startsWith('amadeus.pending.'),
+        );
+      }
+      memory.delete(hash);
+      return value;
+    },
+  };
+}
 const fileLabel = (name) =>
   /^(?:(?:build|node_modules)\/(?:[\w@+-][\w@+.-]*\/)*[\w@+-][\w@+.-]*|(?:install-files\.json|verify-install\.mjs))$/.test(
     name,

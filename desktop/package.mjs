@@ -69,6 +69,11 @@ ico.writeUInt32LE(png.length, 14);
 ico.writeUInt32LE(22, 18);
 await writeFile(join(runtime, 'icon.ico'), Buffer.concat([ico, png]));
 const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+const { version } = JSON.parse(
+  await readFile(join(output, 'build/server/build-info.json'), 'utf8'),
+);
+if (!/^\d+\.\d+\.\d+$/.test(version) || (!stage && version !== manifest.version))
+  throw Error('Expected a matching server release. Use pnpm package:desktop.');
 const serverBuild = await mkdtemp(join(runtime, 'server-'));
 await bundleServer(join(output, 'build'), serverBuild);
 await build({
@@ -80,7 +85,7 @@ await build({
     electronVersion: manifest.devDependencies.electron,
     electronDist: dirname(createRequire(import.meta.url)('electron')),
     directories: { output: join(output, 'release'), buildResources: runtime },
-    extraMetadata: { main: 'desktop/main.mjs', author: 'Amadeus contributors' },
+    extraMetadata: { version, main: 'desktop/main.mjs', author: 'Amadeus contributors' },
     asar: false,
     afterPack: async ({ appOutDir }) =>
       prepareInstallation(root, join(appOutDir, 'resources'), serverBuild, dist),

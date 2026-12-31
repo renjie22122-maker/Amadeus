@@ -197,7 +197,17 @@ The shell state omits per-run model-input diagnostic samples and provider finger
 
 ## Standalone desktop window (phase one)
 
-Windows x64 installers are built with `pnpm package:desktop` and written to `release/Amadeus-Setup-<version>-x64.exe`. The installer bundles Electron, the build machine's standalone Node runtime/license and production dependencies, creates desktop/Start menu shortcuts, and preserves user data on uninstall. Build with the same Node installation used for native dependencies. `pnpm test:desktop:packaged` tests the bundled executable without a system Node override. The manual Windows desktop installer workflow produces a downloadable artifact. These development installers are unsigned; optional Python, model weights and external tool installations are not bundled. Automatic updates are not configured.
+### Standalone upgrades and recovery
+
+Finish tasks, quit Amadeus from the tray and run the x64 installer under the original Windows account in the same dedicated application directory. The application reuses its original data and credentials automatically. A fresh install with no data skips backup. If the app or service is busy, paths conflict, storage is insufficient or verification fails, setup stops before removing the previous program. Resolve the issue and retry. Keep projects and external skill sources at their original locations outside the installation directory. Setup can remove files stored inside that directory.
+
+Starting with the 0.1.5 installer, setup saves a separate snapshot under `%LOCALAPPDATA%\Amadeus\Backups`. Open **File → Upgrade backups** to find it. Each snapshot includes a consistent SQLite copy, settings, attachments, managed skills and personal Dot preferences. Service locks, runtime logs, external projects and external skill source folders are excluded. Backups stay local and may contain private data. Archive or remove older snapshots when no longer needed. If you customize the data directory, give setup and the app the same environment variables.
+
+For recovery only, quit Amadeus completely. Rename the existing directory to keep an intact copy, then copy the chosen backup's `agent` folder into the original location. Avoid mixing files from different databases and their journals. See the snapshot's `README.txt` for the original path and `manifest.json` for file hashes. Windows-protected credentials require the original machine and user account.
+
+### Building a standalone installer
+
+`pnpm package:desktop` increments the highest patch version from the source and local installer records. It updates `package.json` after verification and retains previous installers. Use `pnpm package:desktop --current` to reproduce the source version or `pnpm package:desktop --version 0.1.5` to specify a release. Repeated versions go into separate subdirectories. Find the installer at `release/Amadeus-Setup-<version>-x64.exe` with a SHA-256 sidecar. Use the same Node installation as the native dependencies. The installer bundles Electron and Node.js. Optional Python services, model weights and external tools remain separate. These installers are unsigned and automatic updates are disabled. The manual Windows desktop installer workflow reproduces the checked-in version and tests installation, repair and uninstall.
 
 The startup screen appears before backend initialization and shows animated orbits, actual elapsed time and service/interface loading stages. After 20 seconds it explains that it is still waiting; startup failures show an error. Reduced-motion preferences disable the animation. No simulated completion percentage is shown.
 

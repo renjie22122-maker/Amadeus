@@ -1,3 +1,4 @@
+import { goalBudgetSummary } from '../services/goal-budget.js';
 import { goalProgress, goalProgressFields } from '../services/personal-goal-progress.js';
 import { z } from 'zod';
 import type { ToolRegistry } from './registry.js';
@@ -16,10 +17,15 @@ export function installDeviceTools(registry: ToolRegistry) {
       text(
         c.store
           .list<any>('personal-goal')
-          .filter((g) => g.conversationId === c.conversation.id)
+          .filter(
+            (g) =>
+              g.conversationId === c.conversation.id &&
+              (!c.run.scheduledTaskId || g.scheduleId === c.run.scheduledTaskId),
+          )
           .map((g) => ({
             ...g,
             task: c.store.maybe('scheduled-work', g.scheduleId),
+            goalBudget: goalBudgetSummary(c.store, g.scheduleId, c.conversation.id),
             progress: c.store.maybe('personal-goal-progress', g.id),
           })),
       ),
@@ -28,7 +34,7 @@ export function installDeviceTools(registry: ToolRegistry) {
     name: 'update_personal_goal_progress',
     effect: 'write',
     description:
-      'Save a persistent checkpoint for an existing authorized goal in this conversation. Read its current progress revision first (0 if none). Record milestones, evidence, blockers and next action; do not claim unsupported completion. This does not alter permissions, schedule, budget or goal completion.',
+      'Save a checkpoint for an authorized goal. Use goalRevision from the current goal and revision from progress (0 if none). A scheduled wake may update only its own goal. Record milestones, evidence, blockers and next action. This report does not change permissions, schedule, budget or completion.',
     schema: goalProgressFields,
     run: async (a, c) => text(goalProgress(c.store, c.conversation.id, a, c.run.id)),
   });

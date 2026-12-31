@@ -1,3 +1,4 @@
+import { goalBudgetSummary } from './goal-budget.js';
 import { randomBytes, createHash } from 'node:crypto';
 import { defaultReasoning } from '../../shared/model-metadata.js';
 import { z } from 'zod';
@@ -153,6 +154,7 @@ export class PersonalAgent {
       goals: this.store.list<any>('personal-goal').map((g) => ({
         ...g,
         task: this.store.maybe('scheduled-work', g.scheduleId),
+        goalBudget: goalBudgetSummary(this.store, g.scheduleId, g.conversationId),
         progress: this.store.maybe('personal-goal-progress', g.id),
       })),
       devices: this.devices(),
@@ -242,6 +244,11 @@ export class PersonalAgent {
       this.store.put('scheduled-work', {
         ...task,
         personalGoalId: key,
+        // Preserve evidence and spending, but do not bind a different objective
+        // to the old board just because its timer is reused.
+        ...(goal.objective !== d.objective || goal.success !== d.success
+          ? { planSourceRunId: undefined, planRecoveryFrom: undefined, idleRecoveryFrom: undefined }
+          : {}),
         name: d.title,
         intervalMs: d.intervalMs,
         maxRuns: d.maxRuns,

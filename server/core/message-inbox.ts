@@ -31,6 +31,26 @@ type Receipt = Omit<Run, 'checkpoints'> & {
 };
 const hash = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 
+/** Check a lost acknowledgement without calling the submission path or returning run metadata. */
+export function lookupMessageReceipt(
+  store: Store,
+  conversationId: string,
+  clientMessageId: string,
+) {
+  const record = store.maybe<{ conversationId: string; receipt: Receipt }>(
+    'message-receipt',
+    hash([conversationId, clientMessageId]),
+  );
+  if (
+    record?.conversationId !== conversationId ||
+    record.receipt.conversationId !== conversationId ||
+    record.receipt.clientMessageId !== clientMessageId
+  )
+    return null;
+  const { eventId, runId } = record.receipt;
+  return { conversationId, clientMessageId, runId, eventId };
+}
+
 /** The receipt, attachment ownership and inbox entry share the outer SQLite transaction. */
 export function acceptOnce(
   store: Store,

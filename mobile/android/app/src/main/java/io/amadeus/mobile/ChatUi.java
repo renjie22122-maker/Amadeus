@@ -1,14 +1,18 @@
 package io.amadeus.mobile;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.text.*;
 import android.text.style.*;
-import android.text.util.Linkify;
 import android.view.*;
 import android.widget.*;
-import java.util.regex.*;
+import java.util.ArrayList;
+import java.util.List;
 
 final class ChatUi {
   static int dp(Context c, float value) {
@@ -32,26 +36,203 @@ final class ChatUi {
   }
 
   static CharSequence markdown(String text) {
-    String source =
-        text.replaceAll("(?m)^#{1,6} +", "")
-            .replaceAll("\\[([^\\]]+)\\]\\((https?://[^)]+)\\)", "$1 ($2)");
     SpannableStringBuilder out = new SpannableStringBuilder();
-    Matcher m = Pattern.compile("\\*\\*(.+?)\\*\\*|`([^`]+)`", Pattern.DOTALL).matcher(source);
-    int offset = 0;
-    while (m.find()) {
-      out.append(source.substring(offset, m.start()));
-      int start = out.length();
-      out.append(m.group(1) != null ? m.group(1) : m.group(2));
-      out.setSpan(
-          m.group(1) != null ? new StyleSpan(Typeface.BOLD) : new TypefaceSpan("monospace"),
-          start,
-          out.length(),
-          Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-      offset = m.end();
-    }
-    out.append(source.substring(offset));
-    Linkify.addLinks(out, Linkify.WEB_URLS);
+    MessageText.prose(
+        text,
+        (kind, value) -> {
+          int start = out.length();
+          out.append(value);
+          int end = out.length();
+          int flags = Spannable.SPAN_EXCLUSIVE_EXCLUSIVE;
+          if (kind == MessageText.Kind.HEADING)
+            out.setSpan(new RelativeSizeSpan(1.16f), start, end, flags);
+          switch (kind) {
+            case HEADING, STRONG, MARKER ->
+                out.setSpan(new StyleSpan(Typeface.BOLD), start, end, flags);
+            case CODE -> {
+              out.setSpan(new TypefaceSpan("monospace"), start, end, flags);
+              out.setSpan(new BackgroundColorSpan(0x236d61dc), start, end, flags);
+            }
+            case LINK ->
+                out.setSpan(
+                    new URLSpan(value) {
+                      @Override
+                      public void onClick(View view) {
+                        openLink(view.getContext(), Uri.parse(getURL()));
+                      }
+                    },
+                    start,
+                    end,
+                    flags);
+            default -> {}
+          }
+        });
     return out;
+  }
+
+  static void openLink(Context context, Uri url) {
+    if (!("https".equals(url.getScheme()) || "http".equals(url.getScheme()))
+        || url.getHost() == null
+        || url.getUserInfo() != null
+        || url.toString().indexOf('\\') >= 0
+        || "amadeus.local".equalsIgnoreCase(url.getHost())) {
+      Toast.makeText(context, "无法确认链接地址，请复制原文核对", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    new android.app.AlertDialog.Builder(context)
+        .setTitle("在浏览器中打开？")
+        .setMessage(url.toString())
+        .setNegativeButton("取消", null)
+        .setPositiveButton(
+            "打开",
+            (d, w) -> {
+              try {
+                context.startActivity(
+                    new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE));
+              } catch (RuntimeException e) {
+                Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show();
+              }
+            })
+        .show();
+  }
+
+  static void copy(Context c, String source, String label) {
+    // Never send a very large string through Binder or silently copy just its prefix.
+    if (source.length() > 160000) {
+      ArrayList<Integer> cuts = new ArrayList<>();
+      ArrayList<String> titles = new ArrayList<>();
+      cuts.add(0);
+      while (cuts.get(cuts.size() - 1) < source.length()) {
+        int start = cuts.get(cuts.size() - 1);
+        int end = MessageText.next(source, start, 160000);
+        titles.add("第 " + cuts.size() + " 段  ·  " + (start + 1) + " – " + end);
+        cuts.add(end);
+      }
+      new android.app.AlertDialog.Builder(c)
+          .setTitle(label + "较长，请分段复制")
+          .setItems(
+              titles.toArray(new String[0]),
+              (dialog, i) ->
+                  copy(c, source.substring(cuts.get(i), cuts.get(i + 1)), "第 " + (i + 1) + " 段"))
+          .setNegativeButton("关闭", null)
+          .show();
+      return;
+    }
+    try {
+      c.getSystemService(ClipboardManager.class)
+          .setPrimaryClip(ClipData.newPlainText("Amadeus", source));
+      // Newer Android versions show their own clipboard confirmation.
+      if (android.os.Build.VERSION.SDK_INT < 33)
+        Toast.makeText(c, label + "已复制", Toast.LENGTH_SHORT).show();
+    } catch (RuntimeException e) {
+      Toast.makeText(c, "复制失败，请长按选择文字", Toast.LENGTH_SHORT).show();
+    }
+  }
+
+  static TextView action(Context c, String title, int accent) {
+    TextView v = label(c, title, 14, accent);
+    v.setMinHeight(dp(c, 48));
+    v.setMinWidth(dp(c, 48));
+    v.setGravity(Gravity.CENTER);
+    v.setPadding(dp(c, 8), dp(c, 4), dp(c, 8), dp(c, 4));
+    v.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    v.setFocusable(true);
+    android.util.TypedValue ripple = new android.util.TypedValue();
+    if (c.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true))
+      v.setBackgroundResource(ripple.resourceId);
+    v.setAccessibilityDelegate(
+        new View.AccessibilityDelegate() {
+          @Override
+          public void onInitializeAccessibilityNodeInfo(
+              View host, android.view.accessibility.AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(host, info);
+            info.setClassName(Button.class.getName());
+          }
+        });
+    return v;
+  }
+
+  static void renderMessage(
+      LinearLayout wrap, TextView body, String text, int fg, int surface, int muted, int accent) {
+    Context c = wrap.getContext();
+    // Bound view count and layout work for long histories. The reader gets the unmodified message.
+    int end = MessageText.next(text, 0, 6000);
+    String preview = text.substring(0, end);
+    List<MessageText.Section> parts = MessageText.sections(preview);
+    boolean clipped = end < text.length() || parts.size() > 14;
+    body.setVisibility(View.GONE);
+    for (int i = 0; i < Math.min(parts.size(), 14); i++) {
+      MessageText.Section part = parts.get(i);
+      String value = part.text(preview);
+      if (part.code()) {
+        boolean incomplete = end < text.length() && part.to == end;
+        LinearLayout block = new LinearLayout(c);
+        block.setOrientation(LinearLayout.VERTICAL);
+        block.setPadding(dp(c, 12), 0, dp(c, 12), dp(c, 10));
+        block.setBackground(rounded(surface, 16, c));
+        LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, -2);
+        box.setMargins(0, dp(c, 6), 0, dp(c, 8));
+        wrap.addView(block, box);
+        LinearLayout bar = new LinearLayout(c);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        TextView language = label(c, part.language.isEmpty() ? "代码" : part.language, 13, muted);
+        language.setMaxLines(1);
+        language.setEllipsize(TextUtils.TruncateAt.END);
+        bar.addView(language, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView code = label(c, value, 14, fg);
+        code.setTypeface(Typeface.MONOSPACE);
+        code.setTextIsSelectable(true);
+        code.setTextDirection(View.TEXT_DIRECTION_LTR);
+        code.setLineSpacing(dp(c, 4), 1);
+        code.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
+        code.setHorizontallyScrolling(false);
+        TextView lines = action(c, "不换行", accent);
+        lines.setOnClickListener(
+            v -> {
+              if (code.getParent() == block) {
+                block.removeView(code);
+                HorizontalScrollView scroll = new HorizontalScrollView(c);
+                scroll.addView(code, new FrameLayout.LayoutParams(-2, -2));
+                block.addView(scroll, 1);
+                lines.setText("换行");
+              } else {
+                HorizontalScrollView scroll = (HorizontalScrollView) code.getParent();
+                scroll.removeView(code);
+                block.removeView(scroll);
+                block.addView(code, 1, new LinearLayout.LayoutParams(-1, -2));
+                lines.setText("不换行");
+              }
+            });
+        bar.addView(lines);
+        if (!incomplete) {
+          TextView copy = action(c, "复制", accent);
+          copy.setContentDescription("复制" + language.getText() + "代码");
+          copy.setOnClickListener(v -> copy(c, value, "代码"));
+          bar.addView(copy);
+        }
+        block.addView(bar);
+        block.addView(code, new LinearLayout.LayoutParams(-1, -2));
+        if (!incomplete && "html".equalsIgnoreCase(part.language)) {
+          TextView open = action(c, "静态预览", accent);
+          open.setOnClickListener(v -> RichMessageActivity.open(c, value, true));
+          block.addView(open);
+        }
+      } else if (!value.trim().isEmpty()) {
+        TextView prose = i == 0 ? body : label(c, "", 16, fg);
+        prose.setVisibility(View.VISIBLE);
+        prose.setText(markdown(value));
+        prose.setLineSpacing(dp(c, 5), 1);
+        prose.setTextIsSelectable(true);
+        prose.setLinkTextColor(accent);
+        prose.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+        if (i != 0) wrap.addView(prose);
+      }
+    }
+    if (clipped) {
+      TextView more = action(c, "继续阅读完整消息", accent);
+      more.setOnClickListener(v -> RichMessageActivity.open(c, text, false));
+      wrap.addView(more);
+    }
   }
 
   static final class Icon extends View {
@@ -67,7 +248,16 @@ final class ChatUi {
       setFocusable(true);
       setClickable(true);
       setOnClickListener(v -> action.run());
-      setLayoutParams(new LinearLayout.LayoutParams(dp(c, 44), dp(c, 44)));
+      setLayoutParams(new LinearLayout.LayoutParams(dp(c, 48), dp(c, 48)));
+      android.util.TypedValue ripple = new android.util.TypedValue();
+      if (c.getTheme()
+          .resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true))
+        setBackgroundResource(ripple.resourceId);
+    }
+
+    @Override
+    public CharSequence getAccessibilityClassName() {
+      return ImageButton.class.getName();
     }
 
     @Override
@@ -78,11 +268,31 @@ final class ChatUi {
       canvas.translate((getWidth() - 24 * scale) / 2, (getHeight() - 24 * scale) / 2);
       canvas.scale(scale, scale);
       paint.setColor(color);
+      paint.setAlpha(!isEnabled() ? 95 : isPressed() ? 165 : 255);
       paint.setStyle(Paint.Style.STROKE);
       paint.setStrokeWidth(1.8f);
       paint.setStrokeCap(Paint.Cap.ROUND);
       paint.setStrokeJoin(Paint.Join.ROUND);
       switch (kind) {
+        case "down":
+          line(canvas, 12, 4, 12, 19);
+          line(canvas, 5, 12, 12, 19);
+          line(canvas, 19, 12, 12, 19);
+          break;
+        case "back":
+          line(canvas, 4, 12, 20, 12);
+          line(canvas, 4, 12, 11, 5);
+          line(canvas, 4, 12, 11, 19);
+          break;
+        case "copy":
+          canvas.drawRoundRect(8, 8, 20, 21, 2, 2, paint);
+          line(canvas, 4, 15, 4, 4);
+          line(canvas, 4, 4, 15, 4);
+          break;
+        case "search":
+          canvas.drawCircle(10, 10, 6.5f, paint);
+          line(canvas, 15, 15, 21, 21);
+          break;
         case "menu":
           line(canvas, 4, 6, 20, 6);
           line(canvas, 4, 12, 16, 12);

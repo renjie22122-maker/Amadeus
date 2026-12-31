@@ -1,4 +1,5 @@
 import { useConversationDetail } from './hooks/useConversationDetail';
+import { useEventWindow } from './hooks/useEventWindow';
 import { useLiveEvents } from './hooks/useLiveEvents';
 import { InferenceNotice } from './components/InferenceNotice';
 import './styles/inference.css';
@@ -6,6 +7,7 @@ import { useToast } from './hooks/useToast';
 import { Modal } from './components/Modal';
 import { useCopyText } from './components/CopyButton';
 import { RunReceipt } from './components/RunReceipt';
+import { DeliverySummary } from './components/DeliverySummary';
 const WorkspacePage = lazy(() =>
   import('./pages/Workspace').then((m) => ({ default: m.WorkspacePage })),
 );
@@ -149,25 +151,10 @@ export function App() {
     (conversation: string, input: string) => {
       if (!navigate('chat', conversation)) return;
       stick.current = false;
-      setVisibleTurns(Number.MAX_SAFE_INTEGER);
       setAnchor('input-' + input);
     },
     [navigate, setAnchor],
   );
-  useEffect(() => {
-    if (!anchor) return;
-    const target = document.getElementById(anchor);
-    if (target) {
-      stick.current = false;
-      target.scrollIntoView({ block: 'center' });
-      target.focus({ preventScroll: true });
-      setAnchor('');
-    } else if (anchor.startsWith('input-')) {
-      const input = detail?.inputs.find((q) => 'input-' + q.id === anchor);
-      if (input?.runId && !expandedProcesses[input.runId])
-        setExpandedProcesses((previous) => ({ ...previous, [input.runId]: true }));
-    }
-  }, [anchor, detail, visibleTurns, expandedProcesses]);
   const selectedRef = useRef(selected),
     scroll = useRef<HTMLDivElement>(null),
     bottom = useRef<HTMLDivElement>(null),
@@ -175,6 +162,21 @@ export function App() {
     upload = useRef<HTMLInputElement>(null),
     draftRef = useRef<HTMLTextAreaElement>(null);
   const { toast, setToast, notify, clearToastTimer, scheduleToastDismissal } = useToast();
+  const expandTarget = useCallback(
+    (id: string) => setExpandedProcesses((previous) => ({ ...previous, [id]: true })),
+    [],
+  );
+  const { focus, backToLatest } = useEventWindow(
+    selected,
+    page,
+    detail,
+    anchor,
+    setAnchor,
+    stick,
+    scroll,
+    notify,
+    expandTarget,
+  );
   useScheduleNotifications(notify, language === 'zh');
   const { state, setState, refresh, loadedRevisions, pageRef } = useWorkspaceRefresh(page, notify);
   const translate = translator(language);
@@ -218,7 +220,6 @@ export function App() {
   } = useConversationDetail({
     selected,
     selectedRef,
-    anchor,
     page,
     detail,
     setDetail,
@@ -233,16 +234,12 @@ export function App() {
   useEffect(() => {
     selectedRef.current = selected;
     localStorage.setItem('agentdemo.chat', selected || '');
-    setVisibleTurns(anchor ? Number.MAX_SAFE_INTEGER : 6);
+    setVisibleTurns(6);
     setDetail(selected ? detailCache.current.get(selected) || null : null);
     setStreams({});
     stick.current = !anchor;
     if (selected && authenticated.current) void load(selected).catch((e) => notify(e.message));
   }, [selected, load, notify]);
-  useEffect(() => {
-    if (anchor.startsWith('input-') && selected && authenticated.current)
-      void load(selected).catch((e) => notify(e.message));
-  }, [anchor, selected, load, notify]);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem('agentdemo.theme', theme);
@@ -252,8 +249,8 @@ export function App() {
     localStorage.setItem('agentdemo.language', language);
   }, [language]);
   useEffect(() => {
-    if (stick.current) bottom.current?.scrollIntoView({ behavior: 'instant' });
-  }, [detail?.events.length, streams, selected]);
+    if (!focus && stick.current) bottom.current?.scrollIntoView({ behavior: 'instant' });
+  }, [detail?.events.length, streams, selected, focus]);
   async function action(fn: () => Promise<any>) {
     try {
       return await fn();
@@ -347,6 +344,29 @@ export function App() {
     commitAttachments,
   });
   const { draft, setDraft, send } = composer;
+  useEffect(() => {
+    if (composer.sending && focus) backToLatest();
+  }, [composer.sending, focus]);
+  // The board and the menu share the root-run order, independent of pages
+  // or any number of steering messages within one turn.
+  const turnChoices = useMemo(() => {
+    const titles = new Map<string, string>();
+    for (const event of detail?.events ?? []) {
+      if (
+        event.type === 'user.message' &&
+        event.runId &&
+        !event.data.steering &&
+        !titles.has(event.runId)
+      )
+        titles.set(event.runId, String(event.data.text || '').slice(0, 32));
+    }
+    return (detail?.runs ?? [])
+      .filter((r) => !r.parentRunId && r.conversationId === selected)
+      .map((run) => ({
+        run,
+        title: titles.get(run.id) || new Date(run.createdAt).toLocaleString(),
+      }));
+  }, [detail?.runs, detail?.events, selected]);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const desktopBridge = (
     window as Window & {
@@ -718,6 +738,11 @@ export function App() {
           )),
     ) || [];
   function timeline() {
+    const all = focus?.events ?? detail?.events ?? [];
+    const from = focus ? 0 : offset;
+    const inputs = !focus
+      ? (detail?.inputs ?? [])
+      : focus.inputs.map((input) => detail?.inputs.find((live) => live.id === input.id) ?? input);
     const nodes: any[] = [];
     const shownChanges = new Set<string>();
     let activity: AgentEvent[] = [];
@@ -746,7 +771,7 @@ export function App() {
     const delivered = (id: string) => complete.has(id) && finals.has(id);
     const processOpen = (id: string) => processIsOpen(expandedProcesses[id], delivered(id));
     const lastByRun = new Map(all.filter((e) => e.runId).map((e) => [e.runId, e.id]));
-    if (hasOlder)
+    if (!focus && hasOlder)
       nodes.push(
         <button
           key="older"
@@ -759,7 +784,7 @@ export function App() {
           {loadingOlder ? '…' : Math.max(0, starts.length - visibleTurns) || '…'}
         </button>,
       );
-    const folded = collapsibleProcess(all, currentRuns, detail?.inputs || []);
+    const folded = collapsibleProcess(all, currentRuns, inputs);
     const processes = new Map<
       string,
       {
@@ -768,7 +793,7 @@ export function App() {
         events: AgentEvent[];
       }
     >();
-    for (const e of all.slice(offset)) {
+    for (const e of all.slice(from)) {
       if (folded.has(e.id)) flush();
       const start = nodes.length;
       if (e.type === 'user.message' || e.type === 'assistant.message') {
@@ -842,7 +867,7 @@ export function App() {
         if (!shownChanges.has(key)) {
           flush();
           shownChanges.add(key);
-          const changes = (detail?.events || []).filter(
+          const changes = all.filter(
             (x: AgentEvent) =>
               (x.runId || 'legacy') === key &&
               ['file.changed', 'file.changes-limited'].includes(x.type),
@@ -851,7 +876,7 @@ export function App() {
         }
       } else if (e.type === 'input.requested') {
         flush();
-        const input = detail?.inputs.find((q: any) => q.id === e.data.id) || e.data;
+        const input = inputs.find((q) => q.id === e.data.id) || e.data;
         nodes.push(
           <InputCard
             zh={language === 'zh'}
@@ -863,7 +888,10 @@ export function App() {
             resume={send}
             t={t}
             notify={notify}
-            refresh={() => load(selected!)}
+            refresh={async () => {
+              if (focus) backToLatest();
+              await load(selected!, true);
+            }}
           />,
         );
       } else if (isProcessStep(e)) activity.push(e);
@@ -931,8 +959,8 @@ export function App() {
     flush();
     for (const [runId, group] of processes) {
       const partial =
-        !offset &&
-        !!detail?.hasOlderEvents &&
+        !from &&
+        !!(focus ?? detail)?.hasOlderEvents &&
         all[0]?.runId === runId &&
         !all.some((e) => e.runId === runId && e.type === 'user.message' && !e.data.steering);
       const partialLabel = partial
@@ -945,7 +973,7 @@ export function App() {
       const count = group.events.length;
       const requests = group.events
         .filter((e) => e.type === 'input.requested')
-        .map((e) => detail?.inputs.find((q) => q.id === e.data.id) || e.data);
+        .map((e) => inputs.find((q) => q.id === e.data.id) || e.data);
       const pendingRequests = requests.filter((q) => q.status === 'pending').length;
       const approvalsOnly = requests.every(
         (q) => q.kind === 'approval' && q.payload?.action !== 'resolve-effect',
@@ -1295,21 +1323,19 @@ export function App() {
               <select
                 className="jump-select"
                 aria-label={language === 'zh' ? '跳转到对话轮次' : 'Jump to turn'}
-                defaultValue=""
+                value=""
                 onChange={(e) => {
+                  if (!e.target.value) return;
                   stick.current = false;
-                  setVisibleTurns(Number.MAX_SAFE_INTEGER);
-                  setAnchor('event-' + e.target.value);
+                  setAnchor('run-' + e.target.value);
                 }}
               >
                 <option value="">{language === 'zh' ? '↳ 轮次' : '↳ Turns'}</option>
-                {detail?.events
-                  .filter((e: any) => e.type === 'user.message')
-                  .map((e: any, i: number) => (
-                    <option key={e.id} value={e.id}>
-                      {i + 1} · {e.data.text.slice(0, 32)}
-                    </option>
-                  ))}
+                {turnChoices.map(({ run: entry, title }, i: number) => (
+                  <option key={entry.id} value={entry.id}>
+                    {i + 1} · {title}
+                  </option>
+                ))}
               </select>
               <button
                 className={'icon ' + (inspector ? 'selected' : '')}
@@ -1532,10 +1558,38 @@ export function App() {
                   ref={scroll}
                   onScroll={() => {
                     const el = scroll.current!;
-                    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 130;
+                    stick.current =
+                      !focus && el.scrollHeight - el.scrollTop - el.clientHeight < 130;
                   }}
                 >
                   <div className="conversation-width">
+                    {focus && (
+                      <nav
+                        className="event-window-nav"
+                        aria-label={language === 'zh' ? '历史定位' : 'History window'}
+                      >
+                        <span>{language === 'zh' ? '历史片段' : 'History window'}</span>
+                        {focus.hasOlderEvents && (
+                          <button
+                            disabled={!!anchor}
+                            onClick={() => setAnchor('previous-' + focus.events[0].id)}
+                          >
+                            {language === 'zh' ? '更早' : 'Earlier'}
+                          </button>
+                        )}
+                        {focus.hasNewerEvents && (
+                          <button
+                            disabled={!!anchor}
+                            onClick={() => setAnchor('next-' + focus.events.at(-1)!.id)}
+                          >
+                            {language === 'zh' ? '更晚' : 'Later'}
+                          </button>
+                        )}
+                        <button onClick={backToLatest}>
+                          {language === 'zh' ? '回到最新' : 'Back to latest'}
+                        </button>
+                      </nav>
+                    )}
                     {!detail?.events.length ? (
                       <ChatWelcome
                         zh={language === 'zh'}
@@ -1549,6 +1603,13 @@ export function App() {
                       />
                     ) : (
                       timeline()
+                    )}
+                    {focus && (
+                      <button className="load-older" onClick={backToLatest}>
+                        {language === 'zh'
+                          ? '历史片段结束 · 返回最新对话'
+                          : 'End of excerpt · Back to latest'}
+                      </button>
                     )}
                     {heldInputs.length > 0 && run && selected && (
                       <DeferredFollowup
@@ -1949,7 +2010,20 @@ export function App() {
                         )}
                       </div>
                     )}
-                    {run && selected && (
+                    {run && selected && detail && !focus && (
+                      <DeliverySummary
+                        key={run.id}
+                        run={run}
+                        detail={detail}
+                        zh={language === 'zh'}
+                        locate={setAnchor}
+                        feedback={(text) => {
+                          setDraft((value) => value + (value ? '\n' : '') + text);
+                          requestAnimationFrame(() => draftRef.current?.focus());
+                        }}
+                      />
+                    )}
+                    {run && selected && !focus && (
                       <RunReceipt
                         key={'receipt:' + run.id}
                         runId={run.id}

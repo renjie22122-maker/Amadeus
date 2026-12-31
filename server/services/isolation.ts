@@ -1,3 +1,4 @@
+import { createMemberWorktree } from './member-worktree.js';
 import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, lstat, copyFile, unlink } from 'node:fs/promises';
 import { join, relative } from 'node:path';
@@ -16,6 +17,7 @@ export interface Isolation {
   mergePlan?: { path: string; before: string | null; after: string | null }[];
   applied?: string[];
   copyReport?: {
+    gitBaseline?: string;
     files: number;
     bytes: number;
     excludedEntries: number;
@@ -106,11 +108,17 @@ export class Isolations {
     private store: Store,
     private directory: string,
   ) {}
-  async create(parentRunId: string, source: FilePort): Promise<Isolation> {
+  async create(
+    parentRunId: string,
+    source: FilePort,
+    mode: 'git' | 'copy' = 'copy',
+  ): Promise<Isolation> {
     const key = id(),
-      roots = source.roots.map((_, i) => join(this.directory, 'isolated', key, String(i)));
+      dir = join(this.directory, 'isolated', key),
+      roots = source.roots.map((_, i) => join(dir, ...(mode === 'git' ? ['work'] : []), String(i)));
     const { files: sourceFiles, report: copyReport } = await scan(source),
       base: Record<string, string> = {};
+    const commit = mode === 'git' ? await createMemberWorktree(dir, source.roots) : undefined;
     for (const root of roots) await mkdir(root, { recursive: true });
     const target = new FileScope(roots);
     for (const [name, bytes] of sourceFiles) {
@@ -131,7 +139,7 @@ export class Isolations {
       originals: source.roots,
       base,
       state: 'ready',
-      copyReport,
+      copyReport: commit ? { ...copyReport, gitBaseline: await commit() } : copyReport,
     } as Isolation);
   }
   get(key: string) {

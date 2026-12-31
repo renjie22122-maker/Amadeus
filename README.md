@@ -12,7 +12,9 @@ Named after Amadeus from _Steins;Gate_. Formerly AgentDemo. Built with TypeScrip
 
 **Windows desktop** Use the shortcut or `Start-Amadeus-Desktop.cmd` for everyday launches. It reuses the service on port 8810 without installing or compiling. For initial setup or after updating sources, finish tasks, quit the desktop app and stop the shared service before running `Update-Amadeus-Desktop.cmd`. It backs up the old shortcut, installs the native launcher and opens maintenance. Retry, repair and logs are available on failure. Maintenance builds and verifies both outputs in staging and attempts rollback if switching fails. Dependency installation still updates node_modules.
 
-Run `pnpm package:desktop` to create a standalone installer under `release`. It uses separate app data. Use the source launcher for existing workspace conversations.
+Run `pnpm package:desktop` to create the next Windows patch release under `release`. To rebuild the version in package.json, use `pnpm package:desktop --current`. The standalone app uses its own data directory. Use the source launcher for existing workspace conversations.
+
+**Upgrading the standalone app** — Finish running tasks, quit Amadeus from the tray and run the new installer under the same Windows account. Setup verifies a backup before removing the old program. The app reopens the original data automatically. Find snapshots under **File → Upgrade backups**. Keep external skill folders and projects outside the program directory. [Backup and recovery](docs/INTERACTION.md)
 
 **Windows standalone edition** includes Node.js. Choose a dedicated app directory and wait for setup to finish checking files. If startup reports a missing module or the uninstaller is absent, quit from the tray and rerun the full installer in the original dedicated folder. Keep personal files and projects outside this folder. Use Windows **Settings → Apps → Installed apps**, **Uninstall Amadeus** in Start, or `Uninstall Amadeus.exe` in the installation folder. **File → Show uninstaller** reveals it in Explorer. Normal removal keeps the separate app data directory.
 

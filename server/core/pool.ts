@@ -3,7 +3,12 @@ import { abortError } from '../foundation/errors.js';
 export class ModelPool {
   private groups = new Map<string, { active: number; queue: Array<() => void> }>();
   constructor(private capacity: () => number) {}
-  async run<T>(signal: AbortSignal, fn: () => Promise<T>, scope = 'default'): Promise<T> {
+  async run<T>(
+    signal: AbortSignal,
+    fn: () => Promise<T>,
+    scope = 'default',
+    onQueued?: () => void,
+  ): Promise<T> {
     if (signal.aborted) throw abortError();
     let group = this.groups.get(scope);
     if (!group) this.groups.set(scope, (group = { active: 0, queue: [] }));
@@ -26,6 +31,14 @@ export class ModelPool {
       else {
         state.queue.push(enter);
         signal.addEventListener('abort', abort, { once: true });
+        try {
+          onQueued?.();
+        } catch (error) {
+          signal.removeEventListener('abort', abort);
+          state.queue = state.queue.filter((q) => q !== enter);
+          clean();
+          reject(error);
+        }
       }
     });
     try {

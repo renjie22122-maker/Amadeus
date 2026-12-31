@@ -3,7 +3,13 @@ import { ArrowUp, Camera, Crosshair, MessageSquareMore, Mic, MousePointer2, X } 
 import { SideQuestion } from './SideQuestion';
 import { InlineEditor, completionSuffix } from './InlineEditor';
 import { api } from '../api';
-import { createSubmission, readPending } from '../message-submission';
+import {
+  createSubmission,
+  readPending,
+  readDraft,
+  checkSubmission,
+  writeComposerEntry,
+} from '../message-submission';
 import { parseCommand } from '../commands';
 import type { DotSnapshot } from './PersonalDot';
 
@@ -39,7 +45,7 @@ export function DotComposer({
   const [text, setText] = useState(() => {
     if (pending) return pending.draft;
     try {
-      return localStorage.getItem(draftKey) || '';
+      return readDraft(draftKey);
     } catch {
       return '';
     }
@@ -64,12 +70,36 @@ export function DotComposer({
   const locked = !enabled || !!pending || sending;
   useLayoutEffect(() => {
     try {
-      if (text && !aside) localStorage.setItem(draftKey, text);
-      else localStorage.removeItem(draftKey);
+      writeComposerEntry(draftKey, text && !aside ? text : null);
     } catch {
       setError('此设备无法保留草稿。');
     }
   }, [draftKey, text, aside]);
+  useEffect(() => {
+    if (!pending || !enabled || sending) return;
+    const clientId = pending.body.clientMessageId;
+    let stale = false;
+    void checkSubmission(id, clientId)
+      .then((eventId) => {
+        if (
+          !eventId ||
+          stale ||
+          dispatching.current ||
+          readPending('dot.' + id)?.body.clientMessageId !== clientId
+        )
+          return;
+        forget();
+        setText((current) => (current === pending.draft ? '' : current));
+        setError('');
+        refresh();
+      })
+      .catch(() => {
+        /* Never auto-send a request with an uncertain outcome. */
+      });
+    return () => {
+      stale = true;
+    };
+  }, [id, pending, enabled, sending]);
   useLayoutEffect(() => {
     if (!enabled) {
       setScreen('');
@@ -154,7 +184,7 @@ export function DotComposer({
   }
   function forget() {
     try {
-      sessionStorage.removeItem(pendingKey);
+      writeComposerEntry(pendingKey, null);
     } catch {
       setError('未能移除原请求，请先核对发送结果。');
     }
@@ -192,7 +222,7 @@ export function DotComposer({
         if (!body) return;
         if (action) body.commandMode = action;
         request = { body, draft: text };
-        sessionStorage.setItem(pendingKey, JSON.stringify(request));
+        writeComposerEntry(pendingKey, JSON.stringify(request));
         setPending(request);
         setScreen('');
       }
@@ -202,7 +232,7 @@ export function DotComposer({
       forget();
       setText('');
       try {
-        if (localStorage.getItem(draftKey) === request.draft) localStorage.removeItem(draftKey);
+        if (readDraft(draftKey) === request.draft) writeComposerEntry(draftKey, null);
       } catch {
         setError('已发送，但无法清理本机草稿。');
       }

@@ -4,6 +4,16 @@ contextBridge.exposeInMainWorld(
   'amadeusDesktop',
   Object.freeze({
     platform: process.platform,
+    composerEntry(key, value) {
+      if (
+        window !== window.top ||
+        typeof key !== 'string' ||
+        key.length > 168 ||
+        (value != null && (typeof value !== 'string' || value.length > 1_600_000))
+      )
+        return { ok: false };
+      return ipcRenderer.sendSync('amadeus:composer-entry', key, value);
+    },
     ...(process.platform === 'win32'
       ? {
           startWindowPreview() {

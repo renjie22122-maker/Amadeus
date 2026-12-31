@@ -1,3 +1,31 @@
+.event-window-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--panel, var(--bg));
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 0.35rem 0.6rem;
+  gap: 0.35rem;
+  font-size: 0.825rem;
+}
+.event-window-nav span {
+  margin-right: auto;
+  color: var(--muted);
+}
+.event-window-nav button {
+  padding: 0.35rem 0.5rem;
+}
+.event-window-nav button:last-child {
+  color: var(--accent);
+  background: var(--accentbg);
+}
+.conversation-width:has(.event-window-nav) .message {
+  scroll-margin-top: 4.5rem;
+}
 .drawer-shade {
   position: fixed;
   inset: 0;
@@ -73,4 +101,37 @@
   .app .conversation-status {
     padding-inline: 0.5rem;
   }
+}
+.delivery-summary {
+  margin: 0.5rem 0;
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+.delivery-summary > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.delivery-summary > div {
+  border-inline-start: 2px solid var(--line, #8885);
+  padding: 0.8rem 1rem;
+}
+.delivery-summary h4 {
+  margin: 0.8rem 0 0.25rem;
+}
+.delivery-summary p {
+  white-space: pre-wrap;
+  margin: 0;
+}
+.delivery-summary ul {
+  max-height: 14rem;
+  overflow: auto;
+  margin: 0;
+  padding-inline-start: 1.2rem;
+}
+.delivery-summary li {
+  margin: 0.32rem 0;
+}
+.delivery-summary button {
+  font-size: inherit;
+  text-decoration: underline;
 }

@@ -1,3 +1,4 @@
+import { createBlockTables, writeCheckpoint, restoreCheckpoint } from './checkpoint-blocks.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -95,6 +96,7 @@ export class Store {
       );
       INSERT OR IGNORE INTO run_checkpoints SELECT id,COALESCE(json_extract(data,'$.checkpoints'),'[]') FROM records WHERE kind='run';
     `);
+    createBlockTables(this.db);
     this.db
       .exec(`CREATE TABLE IF NOT EXISTS state_revision (id INTEGER PRIMARY KEY, shell INTEGER NOT NULL, library INTEGER NOT NULL);
       INSERT OR IGNORE INTO state_revision VALUES(1,0,0)`);
@@ -324,11 +326,7 @@ export class Store {
             'INSERT INTO records(kind,id,data) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data',
           )
           .run(kind, value.id, header);
-        this.db
-          .prepare(
-            'INSERT INTO run_checkpoints VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data WHERE data<>excluded.data',
-          )
-          .run(value.id, JSON.stringify(checkpoints || []));
+        writeCheckpoint(this.db, value.id, metadata.conversationId || '', checkpoints || []);
         this.db
           .prepare(
             'INSERT INTO run_metadata VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET conversation_id=excluded.conversation_id,created_at=excluded.created_at,data=excluded.data',
@@ -380,7 +378,12 @@ export class Store {
         run.checkpoints =
           row.checkpoints === null
             ? run.checkpoints || []
-            : parseStored(String(row.checkpoints), 'run-checkpoints', key);
+            : restoreCheckpoint(
+                this.db,
+                key,
+                run.conversationId,
+                parseStored(String(row.checkpoints), 'run-checkpoints', key),
+              );
         for (const delta of this.db
           .prepare('SELECT data FROM run_checkpoint_deltas WHERE run_id=? ORDER BY seq')
           .iterate(key))
@@ -565,10 +568,21 @@ export class Store {
           .all();
     return (rows as { data: string }[]).map((r) => this.get<Run>('run', JSON.parse(r.data).id));
   }
-  transition(runId: string, status: Run['status'], error: string | null = null) {
+  transition(
+    runId: string,
+    status: Run['status'],
+    error: string | null = null,
+    termination?: Run['termination'],
+  ) {
     const run = this.get<Run>('run', runId);
     checkTransition(run.status, status);
-    const next = this.put('run', { ...run, status, error, updatedAt: Date.now() });
+    const next = this.put('run', {
+      ...run,
+      status,
+      error,
+      ...(termination ? { termination } : {}),
+      updatedAt: Date.now(),
+    });
     this.event(run.conversationId, run.id, 'run.status', { status, error });
     return next;
   }

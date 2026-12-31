@@ -1,4 +1,7 @@
 import type { ToolSpec } from '../../shared/types.js';
+import type { ToolContext } from '../contracts/tool-context.js';
+import { textUnits } from '../core/context-budget.js';
+import { isLoopbackEndpoint } from '../providers/protocol.js';
 export const coreTools = new Set([
   'read_clock',
   'paired_devices',
@@ -138,10 +141,12 @@ export function findTools(specs: ToolSpec[], query: string, offset: number, limi
         hay = (name + ' ' + tool.description + ' ' + tool.effect).toLowerCase();
       return {
         tool,
-        score: terms.reduce(
-          (n, t) => n + (name === t ? 20 : name.includes(t) ? 5 : hay.includes(t) ? 1 : 0),
-          0,
-        ),
+        score:
+          (name === query.trim().toLowerCase() ? 1000 : 0) +
+          terms.reduce(
+            (n, t) => n + (name === t ? 20 : name.includes(t) ? 5 : hay.includes(t) ? 1 : 0),
+            0,
+          ),
       };
     })
     .filter((x) => !terms.length || x.score > 0)
@@ -199,4 +204,139 @@ export function relatedToolNames(names: string[]) {
   for (const family of toolFamilies)
     if (family.some((name) => selected.has(name))) for (const name of family) selected.add(name);
   return [...selected];
+}
+
+// Store only direct discoveries and used tools. Families are computed from the
+// current approved catalog; browsing a page does not opt in to its schemas.
+const recentLimit = 18;
+export function rememberTools(ctx: ToolContext, names: string[]) {
+  if (!names.length) return;
+  const prior = ctx.store.maybe<{ names: string[] }>('tool-selection', ctx.run.id)?.names || [];
+  const current = [
+    ...new Set([...prior.filter((n) => !names.includes(n)), ...names.slice().reverse()]),
+  ].slice(-recentLimit);
+  if (current.length === prior.length && current.every((n, i) => prior[i] === n)) return;
+  ctx.store.put('tool-selection', { id: ctx.run.id, names: current });
+}
+export function rememberInvocation(ctx: ToolContext, name: string) {
+  if (name === 'search_tools' || name === 'search_capabilities') return;
+  if (common.includes(name) && !toolFamilies.some((family) => family.includes(name))) return;
+  rememberTools(ctx, [name]);
+}
+
+export function toolDefinitionBudget(ctx: ToolContext) {
+  const settings = ctx.config.get();
+  const profile = settings.profiles?.find(
+    (p) => p.id === (ctx.run.profileId || ctx.conversation.profileId || settings.defaultProfileId),
+  );
+  const max = profile && isLoopbackEndpoint(profile.baseUrl) ? 8192 : 14336;
+  if (!profile) return max;
+  const reserve = Math.min(profile.maxOutputTokens, Math.floor(profile.contextWindow / 4));
+  // Use the same conservative units as the context manager. Leave room for
+  // protected instructions, pending inputs and a reply even on a cold start.
+  return Math.max(768, Math.min(max, Math.floor((profile.contextWindow - reserve) / 4)));
+}
+const common = [
+  'read_clock',
+  'ask_user',
+  'list_files',
+  'read_file',
+  'run_command',
+  'write_file',
+  'edit_file',
+  'apply_patch',
+  'grep',
+  'glob',
+  'read_attachment',
+  'read_image',
+  'find_skills',
+  'read_skill',
+  'inspect_operations',
+  'resolve_effect',
+  'read_spill',
+  'background_commands',
+  'wait_background_command',
+  'create_plan',
+  'inspect_plan',
+  'web_search',
+  'fetch_url',
+  'batch_read_tools',
+  'register_artifact',
+  'create_document',
+  'search_knowledge',
+  'media_status',
+  'inspect_retrieval_status',
+  'resolve_memory_check',
+  'schedule_followup',
+  'inspect_schedules',
+  'browse_conversation_history',
+  'search_capabilities',
+  'inspect_work_capabilities',
+];
+const plans = [
+  'inspect_plan',
+  'update_task',
+  'record_verification',
+  'record_task_acceptance',
+  'inspect_delivery_evidence',
+  'extend_plan',
+];
+const collaboration = [
+  'spawn_agent',
+  'list_agents',
+  'wait_agents',
+  'continue_agent',
+  'message_agent',
+];
+
+/** Priority determines admission, not order on the wire. A stable core prefix
+ * avoids invalidating the entire prompt cache when the active skill changes. */
+export function selectModelTools(
+  all: ToolSpec[],
+  ctx: ToolContext,
+  selected: string[],
+  planned: boolean,
+  team: string[],
+) {
+  const byName = new Map(all.map((t) => [t.name, t]));
+  const chosen = new Set<string>();
+  let remaining = toolDefinitionBudget(ctx) - 2;
+  const take = (names: Iterable<string>) => {
+    for (const name of names) {
+      if (chosen.has(name)) continue;
+      const tool = byName.get(name);
+      if (!tool) continue;
+      const cost = textUnits(JSON.stringify(tool)) + 1;
+      if (cost > remaining && name !== 'search_tools') continue;
+      chosen.add(name);
+      remaining -= cost;
+    }
+  };
+  const recent = selected
+    .slice(-recentLimit)
+    .reverse()
+    .filter((n) => byName.has(n));
+  take(['search_tools']);
+  if (ctx.run.scheduledTaskId) take(['report_scheduled_result']);
+  if (ctx.run.recoveryOnly) take(['inspect_operations', 'resolve_effect']);
+  if (ctx.run.commandMode) take(['computer_action', 'mcp_call', 'mcp_tools']);
+  if (ctx.conversation.remoteChatOnly)
+    take(['inspect_chat', 'prepare_chat_reply', 'read_chat_message']);
+  take(recent.slice(0, 1));
+  if (planned) take(plans);
+  if (team.length) take(team.slice(0, 2));
+  take(common.slice(0, 6));
+  take(recent.slice(0, 6));
+  if (team.length) take(collaboration);
+  take(common);
+  take(team);
+  take(relatedToolNames(recent.slice(0, 6)));
+  take(recent);
+  if (all.length <= 32) take(byName.keys());
+  else take(coreTools);
+  const stable = new Set(['search_tools', ...common]);
+  return [
+    ...all.filter((t) => chosen.has(t.name) && stable.has(t.name)),
+    ...all.filter((t) => chosen.has(t.name) && !stable.has(t.name)),
+  ];
 }

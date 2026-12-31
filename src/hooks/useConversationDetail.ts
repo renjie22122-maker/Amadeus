@@ -15,7 +15,6 @@ import type { ConversationDetail, UiState } from '../types';
 interface DetailOptions {
   selected: string | null;
   selectedRef: RefObject<string | null>;
-  anchor: string;
   page: string;
   detail: ConversationDetail | null;
   setDetail: Dispatch<SetStateAction<ConversationDetail | null>>;
@@ -31,7 +30,6 @@ interface DetailOptions {
 export function useConversationDetail({
   selected,
   selectedRef,
-  anchor,
   page,
   detail,
   setDetail,
@@ -48,8 +46,6 @@ export function useConversationDetail({
   const updateQueue = useRef<Promise<unknown>>(Promise.resolve());
   const loadVersions = useRef(new Map<string, number>());
   const loading = useRef(new Map<string, Promise<any>>());
-  const anchorRef = useRef(anchor);
-  anchorRef.current = anchor;
   const [loadingOlder, setLoadingOlder] = useState(false);
   const load = useCallback(
     async (id: string, fresh = false) => {
@@ -60,14 +56,15 @@ export function useConversationDetail({
       if (!request) {
         loadVersions.current.set(id, (loadVersions.current.get(id) || 0) + 1);
         const cached = detailCache.current.get(id);
-        const after = anchorRef.current ? 0 : cached?.events.at(-1)?.id || 0;
+        const after = cached?.events.at(-1)?.id || 0;
         request = api(
           '/conversations/' +
             id +
             '?after=' +
             after +
-            (!after && !anchorRef.current ? '&limit=500' : '') +
-            (!anchorRef.current ? '&inputFrom=' + (after ? cached?.events[0]?.id || 0 : 0) : ''),
+            (!after ? '&limit=500' : '') +
+            '&inputFrom=' +
+            (after ? cached?.events[0]?.id || 0 : 0),
         ).then((value) => ({
           ...value,
           hasOlderEvents:
@@ -179,7 +176,9 @@ export function useConversationDetail({
   const loadOlderButtonRef = useRef<HTMLButtonElement>(null);
   const loadingOlderLockRef = useRef(false);
   const all = detail?.events || [];
-  const starts = all.map((e, i) => (e.type === 'user.message' ? i : -1)).filter((i) => i >= 0);
+  const starts = all
+    .map((e, i) => (e.type === 'user.message' && !e.data.steering ? i : -1))
+    .filter((i) => i >= 0);
   const offset = starts.length > visibleTurns ? starts[starts.length - visibleTurns] : 0;
   const hasOlder = offset > 0 || !!detail?.hasOlderEvents;
   const onOlderIntersection = useEffectEvent((entries: IntersectionObserverEntry[]) => {

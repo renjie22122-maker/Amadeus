@@ -7,6 +7,7 @@ import {
   dialog,
   shell,
   ipcMain,
+  safeStorage,
   desktopCapturer,
   globalShortcut,
   screen,
@@ -16,6 +17,7 @@ import { join, resolve } from 'node:path';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import {
   DesktopBackend,
+  createComposerVault,
   AttachedDesktopBackend,
   installDesktopAssistant,
   installPersonalDot,
@@ -179,6 +181,35 @@ else {
           return dot;
         },
       });
+      const vault = process.env.AMADEUS_BACKEND_URL
+        ? null
+        : createComposerVault(app.getPath('userData'), directory, safeStorage);
+      ipcMain.on('amadeus:composer-entry', (event, key, value) => {
+        let response = { ok: false };
+        try {
+          const isDot = dot && !dot.isDestroyed() && event.sender === dot.webContents;
+          const sender = isDot ? dot : window;
+          const url = new URL(event.senderFrame.url);
+          if (
+            sender &&
+            !sender.isDestroyed() &&
+            event.sender === sender.webContents &&
+            event.senderFrame === sender.webContents.mainFrame &&
+            backend.url &&
+            url.origin === backend.url &&
+            url.pathname === '/' &&
+            !!isDot === (url.searchParams.get('surface') === 'dot')
+          ) {
+            if (vault) {
+              const result = vault.entry(!!isDot, key, value);
+              response = { ok: true, value: value === undefined ? result : null };
+            } else response = { legacy: true };
+          }
+        } catch {
+          /* Do not disclose paths, private data or OS errors to the renderer. */
+        }
+        event.returnValue = response;
+      });
       ipcMain.handle('amadeus:reveal-attachment', async (event, id) => {
         if (
           !window ||
@@ -332,6 +363,19 @@ else {
         },
         hide,
         openData: () => void shell.openPath(directory),
+        openBackups:
+          app.isPackaged && process.env.LOCALAPPDATA
+            ? async () => {
+                const backups = join(process.env.LOCALAPPDATA, 'Amadeus', 'Backups');
+                if (existsSync(backups) && !(await shell.openPath(backups))) return;
+                await dialog.showMessageBox(window, {
+                  type: 'info',
+                  title: 'Amadeus',
+                  message: '暂无可打开的升级备份 / No upgrade backups available',
+                  detail: backups,
+                });
+              }
+            : undefined,
         showUninstaller: app.isPackaged
           ? () => {
               const file = join(process.resourcesPath, '..', 'Uninstall Amadeus.exe');
@@ -360,6 +404,47 @@ else {
         .submenu.unshift(...assistant.items, {
           type: 'separator',
         });
+      if (vault)
+        menus
+          .find((item) => item.label === 'Edit')
+          .submenu.push(
+            { type: 'separator' },
+            {
+              type: 'checkbox',
+              enabled: vault.secure,
+              checked: vault.persistent,
+              label: vault.secure
+                ? '加密保留草稿和未确认的发送 / Save encrypted drafts and pending sends'
+                : '无系统加密服务 · 草稿仅保留到退出 / Drafts held in memory',
+              click: async (item) => {
+                const enabled = item.checked;
+                item.checked = vault.persistent;
+                if (
+                  !enabled &&
+                  (
+                    await dialog.showMessageBox(window, {
+                      type: 'question',
+                      buttons: ['取消 / Cancel', '清除并关闭 / Clear and disable'],
+                      defaultId: 0,
+                      cancelId: 0,
+                      message:
+                        '将清除此资料目录内主窗口和 Dot 保存的草稿及未确认发送记录。请先确认消息是否已送达。关闭后新草稿仅保留到退出。\nClear saved drafts and pending sends in this profile? Check delivery first. New drafts last only until exit.',
+                    })
+                  ).response !== 1
+                )
+                  return;
+                try {
+                  vault.setPersistent(enabled);
+                } catch {
+                  dialog.showErrorBox(
+                    'Amadeus',
+                    '草稿偏好更新或清理失败。请检查本地存储。 / Check local draft storage.',
+                  );
+                }
+                item.checked = vault.persistent;
+              },
+            },
+          );
       Menu.setApplicationMenu(Menu.buildFromTemplate(menus));
       window.on('close', (event) => {
         if (!quitting) {

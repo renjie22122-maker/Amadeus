@@ -1,4 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <queries>
+    <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+  </queries>
   <uses-feature android:name="android.hardware.telephony" android:required="false"/>
   <uses-feature android:name="android.hardware.microphone" android:required="false"/>
   <uses-permission android:name="android.permission.INTERNET"/>
@@ -20,7 +23,7 @@
   <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
   <application android:icon="@drawable/app_icon" android:roundIcon="@drawable/app_icon" android:label="Amadeus" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false" android:allowBackup="false">
     <receiver android:name=".ReminderReceiver" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter></receiver>
-    <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+    <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>
     <activity android:name=".TavernActivity" android:exported="false"/><activity android:name=".MobileExtensionsActivity" android:exported="false"/><activity android:name=".ModelSetupActivity" android:exported="false"/><activity android:name=".LibraryActivity" android:exported="false"/>
@@ -30,7 +33,7 @@
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started paired personal assistant session with visible stop control and optional floating entry"/>
     </service>
     <service android:name=".RecordingService" android:exported="false" android:foregroundServiceType="microphone"/>
-    <service android:name=".ScreenService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true" android:label="Amadeus screen control">
+    <service android:name=".ScreenService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true" android:label="Amadeus 手机操作">
       <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
       <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility"/>
     </service>

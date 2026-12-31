@@ -80,6 +80,9 @@ export function ExecutionSettings({
               onChange({
                 ...value,
                 hostCommandPolicy: e.target.value as Settings['hostCommandPolicy'],
+                ...(e.target.value !== 'configured' && value.memberWorkspace === 'git'
+                  ? { memberWorkspace: 'copy' as const }
+                  : {}),
               })
             }
           >
@@ -89,6 +92,28 @@ export function ExecutionSettings({
           </select>
         </label>
         <small>{hostGuardText(value.hostCommandPolicy, zh)}</small>
+        <label>
+          {zh ? '协作成员的可写工作区' : 'Writable member workspace'}
+          <select
+            value={value.memberWorkspace ?? 'copy'}
+            onChange={(e) =>
+              onChange({ ...value, memberWorkspace: e.target.value as Settings['memberWorkspace'] })
+            }
+          >
+            <option value="copy">{zh ? '过滤副本（默认）' : 'Filtered copy (default)'}</option>
+            <option
+              value="git"
+              disabled={(value.hostCommandPolicy ?? 'configured') !== 'configured'}
+            >
+              {zh ? '独立 Git 工作树' : 'Private Git worktree'}
+            </option>
+          </select>
+        </label>
+        <small>
+          {zh
+            ? '独立工作树会用本机 Git 保存过滤后的初始版本，包含未提交文件，不读取原分支历史。仅在宿主命令按对话权限执行时可用。合并仍需核对。'
+            : 'Private worktrees use system Git to record a filtered baseline including uncommitted files, without original branch history. Requires the default host policy. Merges remain subject to review.'}
+        </small>
       </div>
       <div className="form-grid execution-runtime">
         <label>

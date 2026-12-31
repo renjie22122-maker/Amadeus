@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { commandModes } from '../../shared/command-modes.js';
 import type { Conversation, ModelMessage, Run } from '../../shared/types.js';
 import { projectHistory } from '../core/history-projector.js';
+import { lookupMessageReceipt } from '../core/message-inbox.js';
 import { continueDeferred } from '../core/deferred-continuation.js';
 import { continueBoard } from '../core/board-continuation.js';
 import type { Runtime } from '../core/runtime.js';
@@ -24,6 +25,15 @@ export const submission = z.object({
 
 export function messageRoutes(app: FastifyInstance, runtime: Runtime) {
   const store = runtime.store;
+  app.get<{ Params: { id: string; clientId: string } }>(
+    '/api/conversations/:id/message-receipt/:clientId',
+    async (req, reply) => {
+      const { id, clientId } = req.params;
+      store.get<Conversation>('conversation', id);
+      reply.header('Cache-Control', 'no-store');
+      return { receipt: lookupMessageReceipt(store, id, z.string().uuid().parse(clientId)) };
+    },
+  );
   app.post<{ Params: { id: string } }>('/api/conversations/:id/continue-board', async (req) =>
     continueBoard(runtime, req.params.id, req.body),
   );

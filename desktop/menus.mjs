@@ -1,5 +1,14 @@
 // Keep native actions in the main process; renderer commands carry no arguments.
-export function desktopMenus({ command, hide, openData, showUninstaller, quit, about, toggleDot }) {
+export function desktopMenus({
+  command,
+  hide,
+  openData,
+  openBackups,
+  showUninstaller,
+  quit,
+  about,
+  toggleDot,
+}) {
   return [
     {
       label: 'File',
@@ -9,6 +18,7 @@ export function desktopMenus({ command, hide, openData, showUninstaller, quit, a
         { type: 'separator' },
         { label: 'Settings', accelerator: 'CmdOrCtrl+,', click: () => command('settings') },
         { label: 'Open data folder', click: openData },
+        ...(openBackups ? [{ label: 'Upgrade backups / 升级备份', click: openBackups }] : []),
         ...(showUninstaller
           ? [{ label: 'Show uninstaller / 查看卸载程序', click: showUninstaller }]
           : []),

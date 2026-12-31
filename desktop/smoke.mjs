@@ -366,6 +366,7 @@ try {
   assert.equal(await page.locator('.chat-navigation .workspace-navigation button svg').count(), 8);
   assert.deepEqual(await page.evaluate(() => Object.keys(window.amadeusDesktop).sort()), [
     'captureContext',
+    'composerEntry',
     'dotTab',
     'onCommand',
     'openAgent',
@@ -486,6 +487,17 @@ try {
     desktop.windows().find((candidate) => candidate !== page) ||
     (await desktop.waitForEvent('window', { timeout: 30000 }));
   const tab = dotPage.getByRole('button', { name: '展开 Amadeus Dot' });
+  await dotPage.locator('.personal-dot').waitFor({ state: 'attached' });
+  assert.equal(
+    await dotPage.evaluate(
+      () => window.amadeusDesktop.composerEntry('amadeus.draft.dot.fixture', 'dot-secret').ok,
+    ),
+    true,
+  );
+  assert.equal(
+    await dotPage.evaluate(() => window.amadeusDesktop.composerEntry('agentdemo.draft.fixture').ok),
+    false,
+  );
   const edgeTab = dotPage.locator('button.dot-tab');
   async function checkDotPixels(width) {
     // Inspect only our isolated renderer, not the desktop underneath it.
@@ -692,6 +704,21 @@ try {
     true,
   );
   console.log('Task completed; quitting desktop.');
+  const encrypted = await desktop.evaluate(
+    ({ safeStorage }) =>
+      safeStorage.isEncryptionAvailable() &&
+      safeStorage.getSelectedStorageBackend?.() !== 'basic_text',
+  );
+  assert.equal(
+    await page.evaluate(
+      () => window.amadeusDesktop.composerEntry('agentdemo.draft.fixture', 'main-secret').ok,
+    ),
+    true,
+  );
+  assert.equal(
+    await page.evaluate(() => window.amadeusDesktop.composerEntry('amadeus.draft.dot.fixture').ok),
+    false,
+  );
   await desktop.close();
   desktop = undefined;
   await assert.rejects(fetch(url + '/api/health'));
@@ -700,6 +727,31 @@ try {
   enter('cold relaunch with saved conversation');
   const reopened = await launch();
   const reopenedUrl = new URL(reopened.url()).origin;
+  if (encrypted) {
+    assert.equal(
+      await reopened.evaluate(
+        () => window.amadeusDesktop.composerEntry('agentdemo.draft.fixture').value,
+      ),
+      'main-secret',
+    );
+    await desktop.evaluate(({ Menu }) =>
+      Menu.getApplicationMenu()
+        .items.find((item) => item.label === 'View')
+        .submenu.items.find((item) => item.label === 'Floating personal agent')
+        .click(),
+    );
+    const again =
+      desktop.windows().find((p) => p !== reopened) ||
+      (await desktop.waitForEvent('window', { timeout: 30000 }));
+    await again.locator('.personal-dot').waitFor({ state: 'attached' });
+    assert.equal(
+      await again.evaluate(
+        () => window.amadeusDesktop.composerEntry('amadeus.draft.dot.fixture').value,
+      ),
+      'dot-secret',
+    );
+    await reopened.bringToFront();
+  }
   await reopened.keyboard.press('Control+k');
   await reopened.locator('[data-conversation-id="chat"] .chat-select').click();
   await reopened.locator('.code-bar button').waitFor();

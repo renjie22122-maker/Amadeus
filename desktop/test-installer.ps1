@@ -29,6 +29,26 @@ $module = Join-Path $target 'resources\app\build\server\main.js'
 $probe = Join-Path $target 'resources\verify-install.mjs'
 $node = Join-Path $target 'resources\runtime\node.exe'
 New-Item -ItemType Directory -Path $testRoot | Out-Null
+$testProfile = Join-Path $testRoot 'Profile'
+$testData = Join-Path $testProfile 'agent'
+$testLocal = Join-Path $testRoot 'Local'
+$snapshotRoot = Join-Path $testLocal 'Amadeus\Backups'
+New-Item -ItemType Directory -Path $testData,$testLocal | Out-Null
+function Invoke-TestSetup {
+    # Scope all test data paths to this setup process. Never exercise backup
+    # against the test account's normal data, even if registration is missing.
+    $previous = $env:AGENTDEMO_DATA_DIR,$env:AMADEUS_DESKTOP_USER_DATA,$env:LOCALAPPDATA
+    try {
+        $env:AGENTDEMO_DATA_DIR = $testData
+        $env:AMADEUS_DESKTOP_USER_DATA = $testProfile
+        $env:LOCALAPPDATA = $testLocal
+        $p = Start-Process -FilePath $setup -ArgumentList "/S /currentuser /D=$target" -PassThru -WindowStyle Hidden
+        if (-not $p.WaitForExit(300000)) { throw 'Installer timed out' }
+        return $p.ExitCode
+    } finally {
+        $env:AGENTDEMO_DATA_DIR,$env:AMADEUS_DESKTOP_USER_DATA,$env:LOCALAPPDATA = $previous
+    }
+}
 function Assert-TestInstallation {
     if ((Get-ItemProperty -LiteralPath $installKey).InstallLocation -ne $target -or
         (Get-Item -LiteralPath $target).FullName -ne $target -or (Get-Item -LiteralPath $target).LinkType -or
@@ -41,8 +61,8 @@ function Assert-TestInstallation {
     }
 }
 function Install-TestPackage {
-    $p = Start-Process -FilePath $setup -ArgumentList "/S /currentuser /D=$target" -PassThru -WindowStyle Hidden
-    if (-not $p.WaitForExit(300000) -or $p.ExitCode -ne 0) { throw "Setup failed ($($p.ExitCode)) in $target" }
+    $code = Invoke-TestSetup
+    if ($code -ne 0) { throw "Setup failed ($code) in $target" }
     Assert-TestInstallation
     foreach ($file in @($module,$probe,$node,$remove,$launchLink,$desktopLink,$uninstallLink)) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).LinkType) {
@@ -55,6 +75,20 @@ function Install-TestPackage {
 }
 Write-Host "Temporary installation: $target"
 Install-TestPackage
+if (Test-Path -LiteralPath $snapshotRoot) { throw 'Fresh install produced a backup' }
+$sample = Join-Path $testData 'settings.json'
+$broken = Join-Path $testData 'agent.sqlite'
+$marker = Join-Path $target 'pre-upgrade-test-marker.txt'
+Set-Content -LiteralPath $sample -Value '{"fixture":"preserve"}' -Encoding utf8
+Set-Content -LiteralPath $marker -Value 'Old program is still here'
+Set-Content -LiteralPath $broken -Value 'Broken SQLite fixture'
+if ((Invoke-TestSetup) -ne 14) { throw 'Setup failed to block a bad database' }
+Assert-TestInstallation
+if (-not (Test-Path -LiteralPath $marker) -or @(Get-ChildItem -LiteralPath $snapshotRoot -Force).Count) {
+    throw 'Old installation changed or a partial backup was published'
+}
+Move-Item -LiteralPath $broken -Destination (Join-Path $testRoot 'corrupt-test-db')
+Write-Host 'Setup stopped before removing the previous installation on backup failure.'
 # Simulate a missing backend module and a lost uninstaller only in this new fixture.
 Assert-TestInstallation
 $backup = Join-Path $testRoot 'module.backup'
@@ -65,6 +99,15 @@ if ($LASTEXITCODE -ne 1) { throw 'Missing backend module was not detected' }
 Move-Item -LiteralPath $remove -Destination $removeBackup
 Assert-TestInstallation
 Install-TestPackage
+$snapshots = @(Get-ChildItem -LiteralPath $snapshotRoot -Directory)
+if ($snapshots.Count -ne 1) { throw 'Expected a single pre-upgrade snapshot' }
+$savedSettings = Join-Path $snapshots[0].FullName 'agent\settings.json'
+$manifest = Get-Content -LiteralPath (Join-Path $snapshots[0].FullName 'manifest.json') -Raw | ConvertFrom-Json
+if ($manifest.beforeVersion -ne $version -or
+    (Get-FileHash -LiteralPath $sample).Hash -ne (Get-FileHash -LiteralPath $savedSettings).Hash) {
+    throw 'Setup did not retain and back up the original settings'
+}
+Write-Host 'Installer backup and existing settings verified.'
 if ((Get-FileHash -LiteralPath $module).Hash -ne (Get-FileHash -LiteralPath $backup).Hash -or
     (Get-FileHash -LiteralPath $remove).Hash -ne (Get-FileHash -LiteralPath $removeBackup).Hash) {
     throw 'Reinstallation did not restore both files'
