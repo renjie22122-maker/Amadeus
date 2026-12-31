@@ -27,9 +27,8 @@ export async function composerFixture(t: TestContext) {
       import {translator} from './src/i18n';
       import {BuiltinAdapters} from './src/components/ToolEcosystemSettings';
       import {PersonalDot} from './src/components/PersonalDot';
-      const model={id:'model',model:'Mock',transport:'openai-chat',name:'Mock',efforts:['auto']};
+      const model={id:'model',model:'Mock',baseUrl:'https://model.invalid',transport:'openai-chat',name:'Mock',efforts:['auto']};
       const state={skills:[{id:'s',name:'illustrate',description:'Storyboards',enabled:true},{id:'h',name:'hidden',enabled:false}],settings:{profiles:[model],defaultProfileId:'model',mcp:[]}};
-      const conversation={id:'chat',profileId:model.id,permission:'ask',skillIds:[]};
       localStorage.setItem('amadeus-next-prompt','on');
       window.amadeusDesktop={setDotCollapsed:async()=>true};
       window.sent=[];window.commands=[];window.modes=[];
@@ -37,12 +36,16 @@ export async function composerFixture(t: TestContext) {
         const [draft,setDraft]=useState('');
         const running=!!layout?.running;
         const zh=layout?.language!=='en';
-        const profile=layout?{...model,name:layout.name}:model;
+        const profile={...model,name:layout?.name||'Mock',model:layout?.model||model.model};
+        const conversation={id:layout?.chat||'chat',profileId:model.id,permission:'ask',skillIds:[]};
+        const run={id:layout?.runId||'run',status:running?'running':'completed',conversationId:conversation.id};
+        const events=[{id:layout?.eventId||1,type:layout?.lastUser?'user.message':'assistant.message',
+          runId:run.id,conversationId:conversation.id,data:{text:'Done',final:!running}}];
         return <Composer ready zh={zh} t={layout?translator(zh?'zh':'en'):k=>k} draft={draft} setDraft={setDraft}
           draftRef={useRef(null)} upload={useRef(null)}
           state={{...state,settings:{...state.settings,profiles:[profile]}}} conversation={conversation} profile={profile}
-          running={running} detail={layout?.member?{conversation,teamSpace:{id:'team'},attachments:[]}:undefined}
-          run={{id:'run',status:running?'running':'completed',conversationId:'chat'}}
+          running={running} detail={{conversation,events,teamSpace:layout?.member?{id:'team'}:null,attachments:[]}}
+          run={run}
           onCommand={id=>window.commands.push(id)} send={async(_,mode)=>{window.modes.push(mode??null);window.sent.push(draft)}} action={fn=>fn()} />;
       }
       const root=createRoot(document.getElementById('root'));
@@ -66,6 +69,13 @@ export async function composerFixture(t: TestContext) {
     define: { 'process.env.NODE_ENV': '"production"' },
   });
   const page = await browser.newPage({ viewport: { width: 900, height: 760 } });
+  const prompts: {
+    mode: string;
+    sourceRunId: string;
+    sourceEventId: number;
+    draft: string;
+    destination: { model: string; baseUrl: string; transport: string };
+  }[] = [];
   const requests: string[] = [],
     errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -86,7 +96,9 @@ export async function composerFixture(t: TestContext) {
     if (
       ['/api/composer/next-prompt', '/api/personal/dot/draft-suggestion'].includes(url.pathname)
     ) {
-      const { draft } = req.postDataJSON();
+      const { draft, mode, sourceRunId, sourceEventId, destination } = req.postDataJSON();
+      if (url.pathname === '/api/composer/next-prompt')
+        prompts.push({ draft, mode, sourceRunId, sourceEventId, destination });
       requests.push(draft);
       return route.fulfill({
         json: { suggestion: draft ? draft + '，逐项检查。' : '请继续完成并检查剩余任务。' },
@@ -106,5 +118,5 @@ export async function composerFixture(t: TestContext) {
     else await page.addScriptTag({ content: file.text });
   }
   const input = page.getByRole('textbox', { name: '消息', exact: true });
-  return { page, input, requests, errors };
+  return { page, input, requests, prompts, errors };
 }

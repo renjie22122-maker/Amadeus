@@ -2,7 +2,7 @@ import { useCommandMenu } from './CommandMenu';
 import type { CommandId } from '../commands';
 import type { CommandMode } from '../../shared/command-modes';
 import { useComposerHeight } from '../use-composer-height';
-import { InlineEditor, completionSuffix } from './InlineEditor';
+import { InlineEditor, promptSuffix } from './InlineEditor';
 import { ModelControl } from './ModelControl';
 import { AttachmentPreview } from './AttachmentPreview';
 import { useState, useRef, useEffect } from 'react';
@@ -166,70 +166,142 @@ export function Composer({
   const [suggestEnabled, setSuggestEnabled] = useState(
     () => localStorage.getItem('amadeus-next-prompt') === 'on',
   );
+  // Existing opt-ins only authorize predictions after an answer. Draft text
+  // requires a separate opt-in and an edit in the current conversation.
+  const [completeDraft, setCompleteDraft] = useState(
+    () => localStorage.getItem('amadeus-draft-completion') === 'on',
+  );
+  const [visible, setVisible] = useState(!document.hidden);
+  useEffect(() => {
+    const refresh = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', refresh);
+    return () => document.removeEventListener('visibilitychange', refresh);
+  }, []);
   const [composing, setComposing] = useState(false);
+  const [editingEnd, setEditingEnd] = useState(false);
+  const [typedKey, setTypedKey] = useState('');
+  const [dismissed, setDismissed] = useState('');
   const [candidate, setCandidate] = useState<{
     scope: string;
     prefix: string;
     text: string;
   } | null>(null);
-  const skipped = useRef('');
+  const latest = detail?.events?.findLast(
+    (event) => event.type === 'assistant.message' || event.type === 'user.message',
+  );
   const suggestionScope = JSON.stringify([
     conversation?.id,
     conversation?.profileId,
+    profile?.model,
+    profile?.baseUrl,
+    profile?.transport,
     run?.id,
     run?.status,
+    latest?.id,
   ]);
-  const suggestionFor = (text: string) => suggestionScope + text;
-  const suggestionKey = suggestionFor(draft);
+  const attached = detail?.attachments.some((item) => !item.messageEventId);
+  function updateCaret(field: HTMLTextAreaElement) {
+    setEditingEnd(
+      document.activeElement === field &&
+        field.selectionStart === field.value.length &&
+        field.selectionEnd === field.value.length,
+    );
+  }
+  function dismissSuggestion() {
+    setDismissed(suggestionScope);
+    setTypedKey('');
+    setCandidate(null);
+  }
+  useEffect(() => {
+    setTypedKey('');
+    setCandidate(null);
+  }, [suggestionScope]);
+  const editing = !!draft || attached || composing;
+  useEffect(() => {
+    if (editing) setDismissed(suggestionScope);
+  }, [suggestionScope, editing]);
   const eligible =
+    suggestEnabled &&
+    visible &&
     localChat &&
+    !conversation.remoteSharedKnowledge &&
+    profile?.id === conversation.profileId &&
+    run?.conversationId === conversation.id &&
     ready &&
     !limitedRun &&
     !modelSaving &&
+    !normal &&
     !sending &&
     !preview &&
     !composing &&
     !uploading &&
+    !attached &&
+    !pasteFailure &&
+    !attachmentIssue &&
     !pending &&
-    !draft.trimStart().startsWith('/') &&
-    (running ? !!draft.trim() : run?.status === 'completed');
-  useEffect(() => {
-    setCandidate(null);
-    skipped.current = '';
-  }, [conversation?.id, conversation?.profileId]);
-  // Typing into a prediction consumes its matching prefix without requesting another turn.
+    (draft
+      ? completeDraft &&
+        typedKey === suggestionScope + draft &&
+        editingEnd &&
+        draft.length <= 2000 &&
+        !!draft.trim() &&
+        !draft.trimStart().startsWith('/') &&
+        (running || run.status === 'completed')
+      : !running &&
+        dismissed !== suggestionScope &&
+        run.status === 'completed' &&
+        latest?.type === 'assistant.message' &&
+        latest.runId === run.id &&
+        latest.data.final &&
+        !latest.data.incomplete);
+  // A whole prediction disappears on the first edit, even if it starts with
+  // exactly the letters typed. Only an opted-in continuation may be consumed.
   const matching =
     candidate?.scope === suggestionScope &&
+    !!candidate.prefix === !!draft &&
     draft.startsWith(candidate.prefix) &&
     candidate.text.startsWith(draft);
-  const visibleCandidate =
-    suggestEnabled && eligible && matching ? candidate.text.slice(draft.length) : '';
+  const visibleCandidate = eligible && matching ? candidate.text.slice(draft.length) : '';
   useEffect(() => {
-    if (
-      !suggestEnabled ||
-      !eligible ||
-      matching ||
-      skipped.current === suggestionKey ||
-      !conversation?.id
-    )
-      return;
+    if (matching) return;
+    setCandidate(null);
+    if (!eligible || !conversation?.id || !run?.id || !profile) return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
+      const field = draftRef.current;
+      if (
+        document.hidden ||
+        !field ||
+        field.value !== draft ||
+        (draft &&
+          (document.activeElement !== field ||
+            field.selectionStart !== draft.length ||
+            field.selectionEnd !== draft.length))
+      )
+        return;
       try {
         const result = await api(
           '/composer/next-prompt',
           {
             conversationId: conversation.id,
             profileId: conversation.profileId,
-            draft: draft.slice(-2000),
-            mode: 'followup',
+            destination: {
+              model: profile.model,
+              baseUrl: profile.baseUrl,
+              transport: profile.transport,
+            },
+            sourceRunId: run.id,
+            sourceEventId: latest?.id,
+            draft,
+            mode: draft ? 'completion' : 'followup',
           },
           'POST',
           {},
           controller.signal,
         );
         if (!controller.signal.aborted) {
-          const suffix = completionSuffix(draft, result.suggestion);
+          const suffix = promptSuffix(draft, result.suggestion);
+          if (!draft && !suffix) setDismissed(suggestionScope);
           setCandidate(
             suffix ? { scope: suggestionScope, prefix: draft, text: draft + suffix } : null,
           );
@@ -243,14 +315,17 @@ export function Composer({
       controller.abort();
     };
   }, [
-    suggestEnabled,
     eligible,
     matching,
     suggestionScope,
-    suggestionKey,
     conversation?.id,
     conversation?.profileId,
+    profile?.baseUrl,
+    profile?.model,
+    profile?.transport,
+    run?.id,
     draft,
+    draftRef,
   ]);
   const blocked = !ready || sending || uploading || modelSaving || optionSaving || !!pending;
   const menu = useCommandMenu({
@@ -470,14 +545,10 @@ export function Composer({
             zh={zh}
             hidden={preview}
             onAccept={(next) => {
-              skipped.current = suggestionFor(next);
-              setCandidate(null);
+              dismissSuggestion();
               setDraft(next);
             }}
-            onDismiss={() => {
-              skipped.current = suggestionKey;
-              setCandidate(null);
-            }}
+            onDismiss={dismissSuggestion}
           >
             <textarea
               hidden={preview}
@@ -487,7 +558,19 @@ export function Composer({
               aria-label={zh ? '消息' : 'Message'}
               value={draft}
               placeholder={running ? t('followup') : t('ask')}
-              onChange={(e) => setDraft(e.target.value)}
+              onFocus={(e) => updateCaret(e.currentTarget)}
+              onBlur={() => setEditingEnd(false)}
+              onSelect={(e) => updateCaret(e.currentTarget)}
+              onChange={(e) => {
+                const value = e.currentTarget.value;
+                updateCaret(e.currentTarget);
+                setTypedKey(
+                  suggestEnabled && completeDraft && value && value.length <= 2000
+                    ? suggestionScope + value
+                    : '',
+                );
+                setDraft(value);
+              }}
               onPaste={(e) => {
                 if (sending) {
                   e.preventDefault();
@@ -525,6 +608,14 @@ export function Composer({
               onKeyDown={(e) => {
                 if (composing || e.nativeEvent.isComposing || e.keyCode === 229 || menu.key(e))
                   return;
+                if (e.key === 'Escape' && suggestEnabled && !normal) {
+                  dismissSuggestion();
+                  if (visibleCandidate) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                  }
+                }
                 if (
                   !e.ctrlKey &&
                   !e.metaKey &&
@@ -584,20 +675,46 @@ export function Composer({
               <button
                 type="button"
                 aria-pressed={suggestEnabled}
+                aria-describedby="composer-suggestion-help"
                 title={
                   zh
-                    ? '用本会话模型根据最近消息和草稿预测下一句，可能产生费用'
-                    : 'Use the chat model on recent messages and the draft to suggest a follow-up; model charges may apply'
+                    ? '回答结束后，用当前模型参考本会话内容和你的用语，在空白输入框建议下一句。可能产生费用'
+                    : 'After a reply, use this chat’s model, messages and your phrasing to suggest a next prompt in the empty box. Charges may apply.'
                 }
                 onClick={() => {
                   localStorage.setItem('amadeus-next-prompt', suggestEnabled ? 'off' : 'on');
                   setSuggestEnabled(!suggestEnabled);
                   setCandidate(null);
-                  skipped.current = '';
+                  setTypedKey('');
+                  setDismissed('');
+                  if (suggestEnabled) {
+                    localStorage.setItem('amadeus-draft-completion', 'off');
+                    setCompleteDraft(false);
+                  }
                 }}
               >
                 {zh ? '输入建议' : 'Suggestions'}
               </button>
+              {suggestEnabled && (
+                <button
+                  type="button"
+                  aria-pressed={completeDraft}
+                  aria-describedby="composer-suggestion-help"
+                  title={
+                    zh
+                      ? '停顿后将未发送的草稿交给当前模型，参考本会话里的用语续写。可能产生费用。Tab 只填入草稿，Esc 忽略'
+                      : 'After you pause, share the unsent draft with this chat’s model to continue in your style. Charges may apply. Tab inserts, Esc dismisses.'
+                  }
+                  onClick={() => {
+                    localStorage.setItem('amadeus-draft-completion', completeDraft ? 'off' : 'on');
+                    setCompleteDraft(!completeDraft);
+                    setTypedKey('');
+                    if (draft) setCandidate(null);
+                  }}
+                >
+                  {zh ? '打字时续写' : 'Complete as I type'}
+                </button>
+              )}
 
               {conversation && (
                 <DelegationControl
@@ -625,6 +742,11 @@ export function Composer({
                   parallel={state.settings.maxParallelRuns}
                 />
               )}
+              <small id="composer-suggestion-help" style={{ flexBasis: '100%' }}>
+                {zh
+                  ? '输入建议会将近期对话发给当前模型。开启续写还会发送未提交的草稿。可能产生费用。'
+                  : 'Suggestions share recent messages with this model. Completion also shares unsent drafts. Charges may apply.'}
+              </small>
             </div>
           )}
           <div className="composer-controls">

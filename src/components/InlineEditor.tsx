@@ -9,6 +9,21 @@ export function completionSuffix(draft: string, suggestion: unknown) {
   return suffix.trim() ? suffix.replace(/\r\n?/g, '\n') : '';
 }
 
+// Whole-turn suggestions and short continuations have tighter bounds than
+// Dot's explicit paragraph writing tool. Never silently truncate a proposal.
+export function promptSuffix(draft: string, suggestion: unknown) {
+  const suffix = completionSuffix(draft, suggestion);
+  if (
+    !suffix ||
+    /[\r\n\u2028\u2029]/u.test(suffix) ||
+    Array.from(suffix).length > (draft ? 36 : 80) ||
+    (!draft && suffix.trimStart().startsWith('/')) ||
+    (suffix.trim().length >= 4 && draft.trimEnd().endsWith(suffix.trim()))
+  )
+    return '';
+  return suffix;
+}
+
 type Props = {
   input: RefObject<HTMLTextAreaElement | null>;
   draft: string;
@@ -22,6 +37,8 @@ type Props = {
 
 function atEnd(el: HTMLTextAreaElement, draft: string) {
   return (
+    !document.hidden &&
+    (!draft || document.activeElement === el) &&
     !el.disabled &&
     !el.readOnly &&
     el.value === draft &&
@@ -84,13 +101,19 @@ export function InlineEditor({
     observer.observe(el);
     observer.observe(body);
     el.addEventListener('scroll', position);
+    el.addEventListener('focus', position);
+    el.addEventListener('blur', position);
     el.addEventListener('select', position);
+    document.addEventListener('visibilitychange', position);
     document.addEventListener('selectionchange', position);
     window.addEventListener('resize', position);
     return () => {
       observer.disconnect();
       el.removeEventListener('scroll', position);
+      el.removeEventListener('focus', position);
+      el.removeEventListener('blur', position);
       el.removeEventListener('select', position);
+      document.removeEventListener('visibilitychange', position);
       document.removeEventListener('selectionchange', position);
       window.removeEventListener('resize', position);
       container.style.paddingBottom = '';
@@ -120,6 +143,9 @@ export function InlineEditor({
           !suffix ||
           e.defaultPrevented ||
           e.target !== input.current ||
+          document.activeElement !== input.current ||
+          !atEnd(input.current, draft) ||
+          e.repeat ||
           e.nativeEvent.isComposing ||
           e.keyCode === 229 ||
           e.shiftKey ||
@@ -131,6 +157,7 @@ export function InlineEditor({
           return;
         if (e.key === 'Escape' || e.key === 'Tab') {
           e.preventDefault();
+          e.stopPropagation();
           if (e.key === 'Escape') onDismiss();
           else accept();
         }
@@ -151,7 +178,9 @@ export function InlineEditor({
               type="button"
               aria-label={label}
               aria-keyshortcuts="Tab"
-              title={zh ? 'Tab 采纳 · Esc 忽略' : 'Tab to accept · Esc to dismiss'}
+              title={
+                zh ? 'Tab 只填入草稿 · Esc 忽略' : 'Tab to insert without sending · Esc to dismiss'
+              }
               onMouseDown={(e) => e.preventDefault()}
               onClick={accept}
             >
