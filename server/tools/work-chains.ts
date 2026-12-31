@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { relative, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { executionSettings } from '../../shared/execution.js';
+import { executionSettings, commandPolicy } from '../../shared/execution.js';
 import { NotStartedError } from '../foundation/errors.js';
 import type { ToolRegistry, ToolContext } from './registry.js';
 const json = (data: unknown) => ({ content: JSON.stringify(data) });
@@ -110,6 +110,7 @@ export function installWorkChains(registry: ToolRegistry) {
         },
         compute: {
           backend: execution.commandBackend,
+          policy: commandPolicy(execution),
           status:
             available.has('run_python') && execution.commandBackend === 'docker'
               ? 'configured-unverified'
@@ -138,7 +139,7 @@ export function installWorkChains(registry: ToolRegistry) {
     name: 'run_python',
     effect: 'execute',
     description:
-      'Run Python analysis in the configured offline Docker container via audited run_command. Never uses host Python. Requires python3 in the image; imports may fail if libraries are missing. No packages are installed automatically. Read/write only the mounted project folder; print structured results and artifact paths. Long work yields the SAME background job; wait before consuming outputs.',
+      'Run Python analysis in the configured offline Docker container via audited run_command. Never uses host Python. Requires python3 in the image; imports may fail if libraries are missing. No packages are installed automatically. Use only the configured workspace. In snapshot mode print results directly: no artifacts persist. Long work yields the SAME background job; wait before consuming outputs.',
     schema: z.object({
       code: z.string().min(1).max(10000),
       folder: z.number().int().min(0).default(0),

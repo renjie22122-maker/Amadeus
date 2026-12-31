@@ -1,4 +1,5 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { CommandPolicy } from '../../shared/execution.js';
 import type { PendingInput, Profile, Run, Settings } from '../../shared/types.js';
 import type { MediaConnection, MediaJob } from '../../shared/media.js';
 
@@ -11,6 +12,11 @@ export interface SourcePolicy {
   discardSynthesis: boolean;
 }
 
+export interface CommandGuard {
+  policyDigest: string;
+  validate: () => void;
+  validateSources?: (snapshotRoot?: string) => Promise<void>;
+}
 export interface CommandResult {
   code: number | null;
   stdout: string;
@@ -18,7 +24,15 @@ export interface CommandResult {
   timedOut: boolean;
   aborted?: boolean;
   truncated: boolean;
-  execution?: { backend: string; shell: string; cwd: string };
+  execution?: {
+    backend: string;
+    shell: string;
+    cwd: string;
+    policy?: CommandPolicy;
+    policyDigest?: string;
+    imageId?: string;
+    snapshot?: { files: number; bytes: number; excluded: number; discarded: true };
+  };
 }
 
 export interface CommandJob {
@@ -92,6 +106,7 @@ export interface BackgroundPort {
     readyText?: string,
     approval?: { id: string; authorize: (signal: AbortSignal) => Promise<void> },
     delivery?: { detached: boolean },
+    guard?: CommandGuard,
   ): CommandJob;
   wait(
     conversationId: string,

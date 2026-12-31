@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { canRememberApproval } from '../shared/approval-grants.js';
 import type { BackgroundPort, InputPort } from '../server/contracts/ports.js';
+import { createRuntimeServices } from '../server/core/runtime-services.js';
 import { NotStartedError } from '../server/foundation/errors.js';
 import { Inputs } from '../server/services/approvals.js';
 import { commandSourceBinding } from '../server/services/command-review-binding.js';
@@ -236,4 +237,35 @@ test('plain commands keep their exact approval scope and trusted commands skip s
   trusted.ctx.inputs = { request: async () => assert.fail('no approval expected') };
   await trusted.invoke();
   assert.equal(trusted.launches(), 1);
+});
+
+test('the global host guard still asks once per command in a trusted chat, including detached jobs', async (t) => {
+  const f = await fixture(t, 'trusted');
+  const config = f.ctx.config as Configuration;
+  const { inputs } = createRuntimeServices(
+    f.store,
+    config,
+    f.root,
+    () => assert.fail('manual host commands cannot use the reviewer'),
+    async () => new FileScope([f.root]),
+  );
+  config.save({ ...config.get(), hostCommandPolicy: 'manual' });
+  let prompts = 0;
+  f.ctx.inputs = {
+    request: async (...args) => {
+      const pending = inputs.request(...args);
+      const q = f.store.pendingInputs()[0];
+      assert.equal(q.payload.forceManual, true);
+      assert.equal(q.payload.policy.hostCommandPolicy, 'manual');
+      assert.equal(canRememberApproval(q.payload), false);
+      assert.equal(f.launches(), prompts);
+      prompts++;
+      inputs.answer(q.id, 'approved once', true);
+      return pending;
+    },
+  };
+  await f.invoke(false, 'echo fixture');
+  await f.invoke(true, 'echo fixture');
+  assert.equal(prompts, 2);
+  assert.equal(f.launches(), 2);
 });

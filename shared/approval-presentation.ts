@@ -48,7 +48,10 @@ function reviewUpdates(review: { messageUpdates?: number; refreshCount?: number 
 export function approvalPresentation(payload: Record<string, any>, zh: boolean) {
   // A fresh manual decision is an approval requirement, not a risk assessment.
   // Leave the enforcement payload intact and keep independent danger signals.
-  const risk = approvalRisk(payload.followupReview ? { ...payload, forceManual: false } : payload);
+  const manualHost = payload.backend === 'approval-host' && payload.hostCommandPolicy === 'manual';
+  const risk = approvalRisk(
+    payload.followupReview || manualHost ? { ...payload, forceManual: false } : payload,
+  );
   const review = payload.autoReview;
   const a = review?.assessment;
   const pick = (cn: string, en: string) => (zh ? cn : en);
@@ -225,6 +228,12 @@ export function approvalPresentation(payload: Record<string, any>, zh: boolean) 
     detail = pick(
       '这次申请需要你重新确认。请核对当前操作和影响范围，之前的暂缓记录没有授权执行。',
       'Review the current action and its scope. The deferred request did not grant permission.',
+    );
+  } else if (manualHost) {
+    label = pick('宿主命令需逐条确认', 'Host command needs individual approval');
+    detail = pick(
+      '全局设置要求你逐条确认宿主命令。自动审批和已记住的授权均不适用。',
+      'Global settings require your approval for each host command. Automatic and remembered approvals do not apply.',
     );
   } else if (risk.level !== 'unknown') {
     label = pick(

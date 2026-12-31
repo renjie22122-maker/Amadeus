@@ -2,7 +2,18 @@
 
 [English](WINDOWS-SANDBOX.md) | [简体中文](WINDOWS-SANDBOX.zh-CN.md)
 
-Current status: Windows MXC is an optional execution backend for offline commands in a disposable directory. It does not mount project files. Choose it in execution settings; inspect the timestamp and results of the local verifier on that machine. The earlier prototype and failed experiments below are historical evidence.
+Windows MXC is an optional offline backend with a fresh scratch directory and no project mount. For checks that need project files, Docker offers a disposable snapshot or a direct project mount. AppContainer still rejects folders containing `.git` or `.agentdemo`. The [security model](SECURITY.md) explains the global host command guard, Docker limits and permissions outside the command sandbox.
+
+## Check a saved configuration
+
+1. In Settings, note the current default and any chat override. For Docker, start the local Linux container engine and select a trusted image already installed there. It needs `/bin/sh`, `cat` and `id` for the checks, plus `cp` for snapshots. The service uses a local named pipe on Windows and never pulls the image.
+2. Select Docker and the snapshot workspace. Save, then choose **Check saved execution environment**. This tests the saved default with fixed commands on temporary files. It does not run project code or exercise the chat override. Changing the default or Docker workspace affects other chats, so use a test configuration when trying both modes.
+3. Inspect each row. Docker should start, run as a non-root user, read back a temporary write and leave the sample project unchanged. The pre-existing `.git` and `.agentdemo` markers should be unreadable. In direct project mode repeat the check. The write should now persist in the sample folder until cleanup. Restore your intended settings after testing.
+4. Before using a real project, check the chat's selected backend and the command approval details. A snapshot starts fresh on every command. If you need persisted outputs, choose direct project access only for a folder you intend to modify. The host backend has no sandbox. Its manual and blocked policies also prevent the diagnostic from launching host commands.
+
+**How to read the result.** Unverified rows remain open questions. Docker checks whether `/sys/class/net` lists only `lo`. Only strict offline `native-windows` tests connection denial against a temporary loopback listener during this diagnostic. Public egress, DNS, redirects and control API reachability remain unverified. The optional MXC verifier below records separate measurements.
+
+Docker checks with Node and a preinstalled analysis image used only temporary test data. Both workspace behaviors, non-root execution, metadata marker protection and cleanup of a timed-out container by its recorded container ID (CID) passed. These checks do not certify network isolation or containment. Filesystem races, hostile images and interrupted cleanup remain risks.
 
 ## Decision and evidence
 
@@ -19,7 +30,7 @@ Sources:
 
 Windows Sandbox, the optional VM feature, is a different execution mode. Reserve it for workloads needing a separate OS environment, with explicit provisioning and resource limits. It is not the default implementation of this proposal.
 
-## Amadeus integration contract
+## Target integration contract
 
 ```mermaid
 flowchart TD
@@ -34,9 +45,9 @@ flowchart TD
 6. Return a receipt with request ID, backend, OS/SDK versions, policy digest, lifecycle state, exit code, timeout/cancellation and cleanup outcome. A started command with an uncertain outcome must not be replayed automatically.
 7. Apply the same policy to descendants. Cancellation, broker crash and supervisor restart must terminate only the owned process tree; verify this before production enablement.
 
-Planned code integration: shared execution types and settings schema; process/native-process adapters; readiness HTTP endpoint; execution UI; approval and run-environment disclosures. Existing Docker and native-windows selections remain explicit. Browser and desktop use the same main-service configuration.
+The current service implements shared command policy types, backend-specific dispatch, a policy digest on command approvals and receipts, and per-check diagnostics at `POST /api/execution/check`. Browser and desktop share the service settings. The stronger broker, descendant and filesystem guarantees above remain rollout criteria.
 
-## Default boundaries
+## Proposed native boundaries
 
 | Area            | Proposed behavior                                                                                                                                                                    |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

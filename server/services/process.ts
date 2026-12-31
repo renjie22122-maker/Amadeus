@@ -1,15 +1,37 @@
 import { executeMxc } from './mxc-process.js';
 import type { ChildProcess } from 'node:child_process';
-import { isAbsolute } from 'node:path';
-import { dockerMetadataMasks } from './protected-metadata.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { policyDigest, validateMountPath, validatePolicy } from './sandbox-policy.js';
+import {
+  dockerArguments,
+  dockerOptions,
+  resolveDocker,
+  stopContainer,
+  type DockerTarget,
+} from './docker-command.js';
+import { createCommandSnapshot } from './command-snapshot.js';
+
 import { executeNative } from './native-process.js';
 import { spawnProcess as spawn } from './spawn-process.js';
-import { randomUUID } from 'node:crypto';
+
 import type { Settings } from '../../shared/types.js';
 import { AppError, NotStartedError } from '../foundation/errors.js';
-import type { CommandResult } from '../contracts/ports.js';
+import type { CommandResult, CommandGuard } from '../contracts/ports.js';
 export type { CommandResult } from '../contracts/ports.js';
-export function execute(
+export async function prepareCommand(settings: Settings, cwd: string, signal: AbortSignal) {
+  const policy = validatePolicy(settings);
+  if (signal.aborted) throw new NotStartedError('CANCELLED', 'Cancelled before command launch.');
+  let target: DockerTarget | undefined;
+  if (policy.backend === 'docker') {
+    validateMountPath(cwd);
+    target = await resolveDocker(cwd, policy.image!, signal);
+  }
+  return { policy, target, policyDigest: policyDigest(settings, target) };
+}
+
+export async function execute(
   command: string,
   cwd: string,
   signal: AbortSignal,
@@ -17,66 +39,114 @@ export function execute(
   settings: Settings,
   onOutput?: (stream: string, text: string) => void,
   onHostSpawn?: (child: ChildProcess, before: number, after: number) => () => void,
+  guard?: CommandGuard,
 ): Promise<CommandResult> {
-  if (signal.aborted) return Promise.reject(new AppError('CANCELLED', 'Cancelled'));
-  if (settings.commandBackend === 'mxc')
-    return executeMxc(command, cwd, signal, timeoutMs, settings);
-  if (settings.commandBackend === 'native-windows')
-    return executeNative(command, cwd, signal, timeoutMs, settings);
-  if (!['approval-host', 'docker'].includes(settings.commandBackend))
-    return Promise.reject(
-      new NotStartedError('UNKNOWN_BACKEND', 'Unknown execution backend. No host fallback.'),
+  // Host launch and listener registration must remain synchronous. Only
+  // Docker needs asynchronous target discovery before spawning a child.
+  const {
+    policy,
+    target,
+    policyDigest: digest,
+  } = settings.commandBackend === 'docker'
+    ? await prepareCommand(settings, cwd, signal)
+    : { policy: validatePolicy(settings), target: undefined, policyDigest: policyDigest(settings) };
+  if (guard && guard.policyDigest !== digest)
+    throw new NotStartedError(
+      'EXECUTION_CHANGED',
+      'Execution policy, Docker endpoint or image changed. Request approval again.',
     );
-  if (
-    settings.commandBackend === 'docker' &&
-    (!isAbsolute(cwd) ||
-      /[,\r\n]/.test(cwd) ||
-      !/^[1-9]\d*(?::\d+)?$/.test(settings.dockerUser || '1000:1000'))
-  )
-    return Promise.reject(
-      new NotStartedError(
-        'DOCKER_POLICY',
-        'Docker requires an absolute mount path without commas and a non-root numeric user.',
-      ),
+  if (policy.backend === 'approval-host' && policy.hostCommandPolicy === 'manual' && !guard)
+    throw new NotStartedError(
+      'HOST_APPROVAL_REQUIRED',
+      'A fresh manual host command approval is required.',
     );
-  const docker = settings.commandBackend === 'docker',
-    container = 'agentdemo-' + randomUUID();
-  const executable = docker
-    ? 'docker'
-    : process.platform === 'win32'
-      ? 'C:\\Windows\\System32\\cmd.exe'
-      : '/bin/sh';
-  const args = docker
-    ? [
-        'run',
-        '--pull=never',
-        '--rm',
-        '--name',
-        container,
-        '--network=none',
-        '--user',
-        settings.dockerUser || '1000:1000',
-        '--cap-drop=ALL',
-        '--security-opt=no-new-privileges',
-        '--pids-limit=128',
-        '--memory=1g',
-        '--cpus=2',
-        '--read-only',
-        '--tmpfs',
-        '/tmp:rw,noexec,nosuid,size=128m',
-        '--mount',
-        'type=bind,source=' + cwd + ',target=/workspace',
-        ...dockerMetadataMasks(cwd),
-        '--workdir',
-        '/workspace',
-        settings.dockerImage,
-        'sh',
-        '-lc',
-        command,
-      ]
-    : process.platform === 'win32'
-      ? ['/d', '/s', '/c', '"' + command + '"']
-      : ['-c', command];
+  const launch = () => {
+    if (signal.aborted) throw new NotStartedError('CANCELLED', 'Cancelled before command launch.');
+    guard?.validate();
+  };
+  const receipt = async (task: Promise<CommandResult>): Promise<CommandResult> => {
+    const result = await task;
+    if (result.execution) Object.assign(result.execution, { policy, policyDigest: digest });
+    return result;
+  };
+  if (!target) {
+    launch();
+    if (policy.backend === 'mxc')
+      return receipt(executeMxc(command, cwd, signal, timeoutMs, settings));
+    if (policy.backend === 'native-windows')
+      return receipt(executeNative(command, cwd, signal, timeoutMs, settings));
+    if (policy.backend !== 'approval-host')
+      throw new NotStartedError('UNKNOWN_BACKEND', 'No host fallback.');
+    const executable = process.platform === 'win32' ? 'C:\\Windows\\System32\\cmd.exe' : '/bin/sh';
+    const args =
+      process.platform === 'win32' ? ['/d', '/s', '/c', '"' + command + '"'] : ['-c', command];
+    return receipt(runChild(executable, args, cwd, signal, timeoutMs, onOutput, onHostSpawn));
+  }
+  let control: string | undefined,
+    snapshot: Awaited<ReturnType<typeof createCommandSnapshot>> | undefined;
+  let started = false;
+  let completed: CommandResult | undefined;
+  let problem: Error | undefined;
+  try {
+    control = await mkdtemp(join(tmpdir(), 'amadeus-cli-'));
+    if (policy.workspace === 'snapshot') snapshot = await createCommandSnapshot(cwd, signal);
+    const args = await dockerArguments(
+      target,
+      policy,
+      snapshot?.path ?? cwd,
+      control,
+      command,
+      signal,
+    );
+    await guard?.validateSources?.(snapshot?.path);
+    launch();
+    started = true;
+    const result = await receipt(
+      runChild(target.cli, args, cwd, signal, timeoutMs, onOutput, undefined, { target, control }),
+    );
+    if (result.execution) {
+      result.execution.imageId = target.imageId;
+      if (snapshot) {
+        const { files, bytes, excluded } = snapshot;
+        result.execution.snapshot = { files, bytes, excluded, discarded: true };
+      }
+    }
+    completed = result;
+    return result;
+  } catch (e) {
+    problem =
+      !started && !(e instanceof NotStartedError)
+        ? new NotStartedError('DOCKER_PREFLIGHT', String(e))
+        : e instanceof Error
+          ? e
+          : new Error(String(e));
+    throw problem;
+  } finally {
+    // The CLI directory is never mounted. Snapshot source is mounted read-only,
+    // the writable copy lives in container tmpfs and dies with the container.
+    const cleanup = await Promise.allSettled([
+      control && rm(control, { recursive: true, force: true, maxRetries: 2 }),
+      snapshot?.dispose(),
+    ]);
+    if (cleanup.some((c) => c.status === 'rejected')) {
+      const warning =
+        'Temporary CLI or snapshot cleanup incomplete. Inspect host temporary storage.';
+      if (problem) problem.message += ' ' + warning;
+      if (completed) completed.stderr += '\n' + warning;
+    }
+  }
+}
+
+function runChild(
+  executable: string,
+  args: string[],
+  cwd: string,
+  signal: AbortSignal,
+  timeoutMs: number,
+  onOutput?: (stream: string, text: string) => void,
+  onHostSpawn?: (child: ChildProcess, before: number, after: number) => () => void,
+  docker?: { target: DockerTarget; control: string },
+): Promise<CommandResult> {
   // Deliberately omit API keys and service secrets. This is environment hygiene, not host isolation.
   const env: NodeJS.ProcessEnv = {};
   for (const k of [
@@ -98,8 +168,8 @@ export function execute(
   return new Promise((resolve, reject) => {
     const before = Date.now();
     const child = spawn(executable, args, {
-      cwd,
-      env,
+      cwd: docker ? dockerOptions(executable).cwd : cwd,
+      env: docker ? dockerOptions(executable).env : env,
       windowsHide: true,
       windowsVerbatimArguments: process.platform === 'win32' && !docker,
       detached: process.platform !== 'win32',
@@ -175,15 +245,16 @@ export function execute(
         );
       }, grace);
     };
+    let removal: Promise<boolean> | undefined;
     const kill = () => {
       if (deadline || settled) return;
       release();
       forceReturn();
-      if (docker)
-        spawn('docker', ['rm', '-f', container], { windowsHide: true, stdio: 'ignore' }).on(
-          'error',
-          () => {},
-        );
+      if (docker) {
+        removal = stopContainer(docker.target, docker.control);
+        child.kill();
+        return;
+      }
       if (child.pid) {
         // An exited shell can leave a pipe open. Never target its recycled PID.
         if (process.platform === 'win32' && (child.exitCode !== null || child.signalCode !== null))
@@ -223,10 +294,26 @@ export function execute(
           : new NotStartedError('EXECUTION_UNAVAILABLE', e.message),
       );
     });
-    child.on('close', (code) => {
+    child.on('close', async (code) => {
       if (settled) return;
       settled = true;
       cleanup();
+      if (docker) {
+        const uncertain = !removal && (code === null || code === 125);
+        if (uncertain) await stopContainer(docker.target, docker.control);
+        if (uncertain || (removal && !(await removal))) {
+          reject(
+            new AppError(
+              'EXECUTION_OUTCOME_UNKNOWN',
+              'Docker did not return a reliable command receipt. Inspect container ' +
+                basename(docker.control) +
+                ' and existing results before any retry. ' +
+                stderr.slice(-1000),
+            ),
+          );
+          return;
+        }
+      }
       resolve({
         code,
         stdout,
@@ -235,7 +322,7 @@ export function execute(
         aborted: signal.aborted,
         truncated,
         execution: {
-          backend: settings.commandBackend,
+          backend: docker ? 'docker' : 'approval-host',
           shell: docker ? 'sh' : process.platform === 'win32' ? 'cmd.exe' : 'sh',
           cwd: docker ? '/workspace' : cwd,
         },

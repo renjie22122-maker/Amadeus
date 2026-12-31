@@ -4,7 +4,7 @@ import { followupDecision } from './deferred-followup.js';
 import { reviewHash } from './review-cache.js';
 import { commandScopeSignals } from './process-review.js';
 import { approvalRisk } from '../../shared/approval-risk.js';
-import type { Conversation, PendingInput, Run } from '../../shared/types.js';
+import type { Conversation, PendingInput, Run, Settings } from '../../shared/types.js';
 import { abortError, assert, NotStartedError } from '../foundation/errors.js';
 import { Store, id } from '../storage/store.js';
 
@@ -26,13 +26,43 @@ export class Inputs {
   readonly grants: ApprovalGrants;
   private waiting = new Map<
     string,
-    { resolve: (value: string) => void; reject: (e: Error) => void }
+    {
+      resolve: (value: string) => void;
+      reject: (e: Error) => void;
+      hostPolicy?: Settings['hostCommandPolicy'];
+    }
   >();
   constructor(
     private store: Store,
     private review?: (run: Run, payload: Record<string, any>, signal: AbortSignal) => Promise<any>,
+    private currentHostPolicy?: () => Settings['hostCommandPolicy'],
   ) {
     this.grants = new ApprovalGrants(store);
+  }
+  private hostPolicy(
+    kind: PendingInput['kind'],
+    payload: PendingInput['payload'],
+  ): Settings['hostCommandPolicy'] {
+    if (
+      kind !== 'approval' ||
+      payload.backend !== 'approval-host' ||
+      typeof payload.command !== 'string'
+    )
+      return;
+    // A policy bound to the request must still agree with the live host setting.
+    const bound: unknown = payload.policy?.hostCommandPolicy;
+    const live = this.currentHostPolicy?.() ?? bound ?? 'configured';
+    if (live !== 'configured' && live !== 'manual')
+      throw new NotStartedError(
+        'HOST_EXECUTION_DISABLED',
+        'Host commands are disabled. No action started.',
+      );
+    if (bound !== undefined && bound !== live)
+      throw new NotStartedError(
+        'EXECUTION_CHANGED',
+        'Host command policy changed. Request approval again.',
+      );
+    return live;
   }
   private defer(item: PendingInput, key: string): never {
     const { conversationId, runId, kind } = item;
@@ -74,10 +104,13 @@ export class Inputs {
         'APPROVAL_DENIED',
         'The user skipped this step. Do not retry or rephrase it. Continue independent work.',
       );
-    // Only a selected operation needs a new live waiter. Other approvals,
-    // questions and independent jobs retain their usual conversation policy.
-    const manual = followup === 'review';
-    if (manual) payload = { ...payload, forceManual: true, followupReview: true };
+    const hostPolicy = this.hostPolicy(kind, payload);
+    // Human-only host commands still defer in unattended mode. Only a human's
+    // explicit re-review of a particular held operation opens a live waiter.
+    if (hostPolicy === 'manual')
+      payload = { ...payload, forceManual: true, hostCommandPolicy: hostPolicy };
+    const requestedReview = followup === 'review';
+    if (requestedReview) payload = { ...payload, forceManual: true, followupReview: true };
     // Process identities expire even if the same command and PID are used again.
     if (
       kind === 'approval' &&
@@ -98,14 +131,16 @@ export class Inputs {
     };
     const conversation = this.store.maybe<Conversation>('conversation', run.conversationId);
     const continuous =
-      !manual && conversation?.permission === 'auto' && conversation.continuousReview === true;
+      !requestedReview &&
+      conversation?.permission === 'auto' &&
+      conversation.continuousReview === true;
     const key = continuous ? deferredKey(kind, payload) : undefined;
     if (key && this.store.eventsForRun(run.id, ['input.deferred']).some((e) => e.data.key === key))
       this.defer(item, key);
     if (kind === 'approval' && canRememberApproval(payload))
       item.payload.repeatableBinding = this.grants.binding(run.conversationId);
     const grant =
-      kind === 'approval' && !manual && !run.recoveryOnly && !signal.aborted
+      kind === 'approval' && !payload.forceManual && !run.recoveryOnly && !signal.aborted
         ? this.grants.consume(run.conversationId, payload)
         : undefined;
     if (grant) {
@@ -129,6 +164,11 @@ export class Inputs {
       payload.action !== 'resolve-effect'
     ) {
       const review = await this.review(run, payload, signal);
+      if (hostPolicy !== this.hostPolicy(kind, payload))
+        throw new NotStartedError(
+          'EXECUTION_CHANGED',
+          'Host command policy changed during review. No action started.',
+        );
       if (review) {
         item.payload = {
           ...item.payload,
@@ -234,6 +274,7 @@ export class Inputs {
         reject(abortError());
       };
       this.waiting.set(item.id, {
+        hostPolicy,
         resolve: (value) => {
           signal.removeEventListener('abort', abort);
           this.waiting.delete(item.id);
@@ -303,6 +344,24 @@ export class Inputs {
       'APPROVAL_SCOPE',
       'Only an allowed approval can be remembered.',
     );
+    if (allow && waiter.hostPolicy) {
+      try {
+        if (waiter.hostPolicy !== this.hostPolicy(q.kind, q.payload))
+          throw new NotStartedError(
+            'EXECUTION_CHANGED',
+            'Host command policy changed. Request approval again.',
+            409,
+          );
+      } catch (error) {
+        this.store.put('input', {
+          ...q,
+          status: 'cancelled',
+          payload: { ...q.payload, interruptionReason: 'host_policy_changed' },
+        });
+        waiter.reject(error as Error);
+        throw error;
+      }
+    }
     const grant = remember ? this.grants.create(q.conversationId, q.payload) : undefined;
     this.store.put('input', {
       ...q,

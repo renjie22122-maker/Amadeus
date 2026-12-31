@@ -1,7 +1,8 @@
-import { Shield } from 'lucide-react';
+import { Shield, ShieldAlert } from 'lucide-react';
+import { executionLabels, boundaryText, hostGuardText } from './ExecutionBoundary';
 import { ControlPopover } from './ControlPopover';
 import type { Conversation, Settings } from '../../shared/types';
-import { executionSettings } from '../../shared/execution';
+import { commandPolicy, executionSettings } from '../../shared/execution';
 export function SecurityControl({
   conversation,
   settings,
@@ -31,35 +32,55 @@ export function SecurityControl({
     auto: zh ? '帮我审批' : 'Approve for me',
     trusted: zh ? '无需逐次审批' : 'No per-command approval',
   };
-  const choices = [
-    ['approval-host', zh ? '宿主执行' : 'Host execution'],
-    ['native-host', zh ? 'AppContainer · 文件隔离' : 'AppContainer · Files'],
-    ['native-deny', zh ? 'AppContainer · 严格离线' : 'AppContainer · Offline'],
-    ['mxc', zh ? 'Windows MXC · 临时工作区' : 'Windows MXC · Scratch workspace'],
-    ['docker', zh ? 'Docker · 离线容器' : 'Docker · Offline'],
-  ];
+  const choices = Object.entries(executionLabels(zh, effective.dockerWorkspace));
+  const host = mode === 'approval-host';
+  const guard = effective.hostCommandPolicy;
+  const policy = commandPolicy(effective);
+  const noSandbox = host && !readonly && guard !== 'deny';
+  const constrained = host && !readonly && (guard === 'manual' || guard === 'deny');
+  const label = constrained
+    ? guard === 'deny'
+      ? zh
+        ? '宿主命令已禁用'
+        : 'Host commands blocked'
+      : zh
+        ? '宿主逐条确认'
+        : 'Manual host approval'
+    : continuous
+      ? continuousLabel
+      : names[conversation.permission];
   return (
     <ControlPopover
       command="permissions"
       prefix={zh ? '权限与安全' : 'Access'}
       compactLabel={
-        zh
-          ? undefined
-          : continuous
-            ? 'Continuous'
-            : {
-                'read-only': 'Read only',
-                ask: 'Ask first',
-                auto: 'Auto-review',
-                trusted: 'Trusted',
-              }[conversation.permission]
+        constrained
+          ? label
+          : zh
+            ? noSandbox
+              ? label
+              : undefined
+            : continuous
+              ? 'Continuous'
+              : {
+                  'read-only': 'Read only',
+                  ask: 'Ask first',
+                  auto: 'Auto-review',
+                  trusted: 'Trusted',
+                }[conversation.permission]
       }
-      label={continuous ? continuousLabel : names[conversation.permission]}
-      icon={<Shield size={15} />}
+      label={label + (noSandbox ? (zh ? ' · 无沙箱' : ' · No sandbox') : '')}
+      icon={noSandbox ? <ShieldAlert size={15} className="host-notice" /> : <Shield size={15} />}
       disabled={false}
     >
       <div className="security-control">
         <strong>{zh ? '当前对话的权限与安全' : 'Access and security for this chat'}</strong>
+        {host && !readonly && (
+          <div className="execution-guard" role="note">
+            <strong>{zh ? '宿主执行 · 无沙箱' : 'Host execution · No sandbox'}</strong>
+            <p>{hostGuardText(guard, zh)}</p>
+          </div>
+        )}
         {running && (
           <p className="muted">
             {zh
@@ -78,8 +99,8 @@ export function SecurityControl({
                 permission === 'trusted' &&
                 !confirm(
                   zh
-                    ? '取消逐次命令审批？所选隔离仍生效；宿主模式下命令拥有你的账号权限。'
-                    : 'Disable per-command approval? Isolation remains enforced; host commands have your account permissions.',
+                    ? '取消对话中的逐次命令审批？隔离和全局宿主命令限制仍然生效。'
+                    : 'Disable individual approvals for this chat? Isolation and global host restrictions still apply.',
                 )
               )
                 return;
@@ -134,8 +155,8 @@ export function SecurityControl({
                 v === 'approval-host' &&
                 !confirm(
                   zh
-                    ? '改为宿主执行？命令将不受 OS 文件隔离，使用你的账号权限。'
-                    : 'Use host execution without OS file isolation, with your account permissions?',
+                    ? '改为无沙箱的宿主执行？命令可使用你的账号权限访问项目外文件和网络。'
+                    : 'Switch to host execution without a sandbox? Commands can access files outside the project and use your network.',
                 )
               )
                 return;
@@ -148,34 +169,22 @@ export function SecurityControl({
             }}
           >
             {choices.map(([v, n]) => (
-              <option key={v} value={v}>
+              <option key={v} value={v} disabled={v === 'approval-host' && guard === 'deny'}>
                 {n}
               </option>
             ))}
           </select>
         </label>
-        <p className="muted">
-          {readonly
-            ? zh
-              ? '只读：不能修改文件或执行命令。恢复执行权限后使用下方环境。'
-              : 'Read only: file writes and command execution are disabled. The selected environment applies when execution is enabled.'
-            : mode === 'approval-host'
+        {(!host || guard !== 'deny' || readonly) && (
+          <p className="muted">
+            {readonly
               ? zh
-                ? '无 OS 文件隔离。批准后的命令使用宿主账号权限。'
-                : 'No OS file isolation. Approved commands run with host account permissions.'
-              : mode === 'native-host'
-                ? zh
-                  ? '文件访问由 AppContainer 限制；允许网络。审批不会解除隔离。'
-                  : 'AppContainer restricts file access; networking is allowed. Approval does not remove isolation.'
-                : mode === 'docker'
-                  ? zh
-                    ? '需 Docker 和本地镜像；离线运行，仅挂载执行目录。不可用时拒绝执行。'
-                    : 'Requires Docker and a local image; runs offline with the execution directory mounted. Unavailable backends reject execution.'
-                  : zh
-                    ? '文件隔离并预检断网。预检失败会拒绝执行，不退回宿主。'
-                    : 'File isolation with offline preflight. Failed checks reject execution; no host fallback.'}
-        </p>
-        {conversation.permission === 'auto' && (
+                ? '只读模式不能修改文件或执行命令。'
+                : 'Read-only mode blocks file changes and commands.'
+              : policy && boundaryText(policy, zh)}
+          </p>
+        )}
+        {conversation.permission === 'auto' && (!host || !guard || guard === 'configured') && (
           <p className="muted">
             {zh
               ? '独立模型会审核操作，但无法保证识别所有风险。遇到风险、依据不足或审核失败时，可能需要你确认。'
@@ -191,8 +200,8 @@ export function SecurityControl({
         )}
         <small>
           {zh
-            ? '仅影响本对话。解释器与镜像在设置中配置。'
-            : 'Applies to this chat only. Configure interpreters and images in Settings.'}
+            ? '审批方式与环境仅影响本对话。宿主命令限制、解释器与 Docker 工作区在全局设置中配置。'
+            : 'Approval and execution choices apply to this chat. Host restrictions, interpreters and Docker workspaces are configured globally.'}
         </small>
         {conversation.execution && (
           <button

@@ -155,6 +155,9 @@ export interface Settings {
   compactionRatio: number;
   dockerImage: string;
   dockerUser?: string;
+  dockerLimits?: { memoryMiB: number; pids: number; cpus: number };
+  dockerWorkspace?: 'project' | 'snapshot';
+  hostCommandPolicy?: 'configured' | 'manual' | 'deny';
   collaborativeInterpretation?: boolean;
   modelRecovery?: 'standard' | 'long' | 'always';
   approveFileWrites?: boolean;

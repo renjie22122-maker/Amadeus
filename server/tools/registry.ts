@@ -1,5 +1,6 @@
 import { isAsyncFunction } from 'node:util/types';
 import { editContent } from '../foundation/literal-edit.js';
+import { approvalSnapshot } from './approval-snapshot.js';
 import { guardApprovedInstructions } from '../services/message-source.js';
 import { commandScopeSignals } from '../services/process-review.js';
 import { inspectOwnedProcess, revalidateOwnedProcess } from '../services/process-identity.js';
@@ -69,7 +70,9 @@ import type { Conversation, Memory, Run, ToolResult, ToolSpec } from '../../shar
 import { AppError, assert, NotStartedError, errorMessage } from '../foundation/errors.js';
 import { searchWeb } from '../services/web-search.js';
 import { fetchPublic, fetchPublicImage } from '../services/network.js';
-import { execute } from '../services/process.js';
+import type { CommandGuard } from '../contracts/ports.js';
+import { execute, prepareCommand } from '../services/process.js';
+import { policyDigest, commandRequirement } from '../services/sandbox-policy.js';
 import { Store, id } from '../storage/store.js';
 export type { ToolContext, TeamPort } from '../contracts/tool-context.js';
 import type { ToolContext } from '../contracts/tool-context.js';
@@ -100,13 +103,21 @@ type Definition = ToolMetadata &
   );
 const effectiveSettings = (c: ToolContext) =>
   executionSettings(c.config.get(), c.store.get<Conversation>('conversation', c.conversation.id));
-const executionSignature = (c: ToolContext) =>
-  JSON.stringify([
-    effectiveSettings(c).commandBackend,
-    effectiveSettings(c).nativePython,
-    effectiveSettings(c).nativeNetwork,
-    effectiveSettings(c).dockerImage,
-  ]);
+// A stale script, folder-specific failure or a policy change must not
+// disable independent work in this run.
+const backendUnavailable = (code?: string) =>
+  !!code &&
+  [
+    'DOCKER_IMAGE_MISSING',
+    'DOCKER_UNAVAILABLE',
+    'DOCKER_ENDPOINT',
+    'DOCKER_IMAGE',
+    'NATIVE_UNAVAILABLE',
+    'MXC_UNAVAILABLE',
+    'EXECUTION_UNAVAILABLE',
+    'SANDBOX_PREFLIGHT_FAILED',
+  ].includes(code);
+const executionSignature = (c: ToolContext) => policyDigest(effectiveSettings(c));
 const text = (value: unknown): ToolResult => ({
   content: typeof value === 'string' ? value : JSON.stringify(value, null, 2),
 });
@@ -207,7 +218,7 @@ export class ToolRegistry {
       executionSettings(ctx.config.get(), admittedConversation),
     );
     const def = this.definitions.get(name);
-    if (def?.effect === 'execute' && ctx.run.executionBlock?.signature === executionSignature(ctx))
+    if (commandRequirement(name) && ctx.run.executionBlock?.signature === executionSignature(ctx))
       throw new NotStartedError(
         'EXECUTION_BLOCKED',
         ctx.run.executionBlock.reason +
@@ -217,7 +228,11 @@ export class ToolRegistry {
     const initialAdmission = def ? capabilityDecision(ctx, name, def.effect) : undefined;
     if (!def || !initialAdmission?.allowed)
       throw new NotStartedError(
-        initialAdmission?.reason === 'recovery-read-only' ? 'RECOVERY_READ_ONLY' : 'TOOL_DENIED',
+        initialAdmission?.reason === 'host-disabled'
+          ? 'HOST_EXECUTION_DISABLED'
+          : initialAdmission?.reason === 'recovery-read-only'
+            ? 'RECOVERY_READ_ONLY'
+            : 'TOOL_DENIED',
         'Tool unavailable: ' +
           name +
           ' did not execute: ' +
@@ -701,7 +716,9 @@ export function tools() {
     }),
     run: async (a, c) => {
       assert(c.files.roots[a.folder], 'FOLDER_UNKNOWN', 'Unknown project folder');
+      const checkAccess = approvalSnapshot(c);
       await c.files.resolve('@' + a.folder + '/.');
+      checkAccess();
       const approvedSettings = effectiveSettings(c);
       const backend = approvedSettings.commandBackend;
       if (a.requiredBackend && backend !== a.requiredBackend)
@@ -710,14 +727,40 @@ export function tools() {
           'Required isolated backend is not selected; no host fallback.',
         );
       const approvedEnvironment = executionSignature(c);
+      const cwd = c.files.roots[a.folder];
+      const prepared = await prepareCommand(approvedSettings, cwd, c.signal).catch((error) => {
+        if (error instanceof NotStartedError && backendUnavailable(error.code)) {
+          c.run.executionBlock = { signature: approvedEnvironment, reason: error.message };
+          c.store.put('run', c.run);
+        }
+        throw error;
+      });
+      let recheck: (() => void) | undefined;
+      const guard: CommandGuard = {
+        policyDigest: prepared.policyDigest,
+        validate: () => {
+          recheck?.();
+          if (executionSignature(c) !== approvedEnvironment)
+            throw new NotStartedError(
+              'EXECUTION_CHANGED',
+              'Execution policy changed. Request approval again.',
+            );
+          checkAccess();
+        },
+      };
+      guard.validate();
       const request = {
+        policy: prepared.policy,
+        policyDigest: prepared.policyDigest,
+        ...(prepared.target && { imageId: prepared.target.imageId }),
         command: a.command,
         cwd: c.files.roots[a.folder],
         backend,
       };
       const requiresApproval =
         c.conversation.permission !== 'trusted' ||
-        (backend === 'approval-host' && c.run.depth > 0) ||
+        (backend === 'approval-host' &&
+          (c.run.depth > 0 || prepared.policy.hostCommandPolicy === 'manual')) ||
         followupDecision(c.store, c.run, 'approval', request);
       if (requiresApproval) {
         const sources = await prepareCommandReview(c.files, request);
@@ -727,6 +770,7 @@ export function tools() {
             ? await inspectOwnedProcess(c.store, c.run, processScope.targetPid, c.signal)
             : undefined;
         const authorize = async (signal: AbortSignal, approvalId?: string) => {
+          guard.validate();
           await c.inputs.request(
             c.run,
             'approval',
@@ -749,12 +793,10 @@ export function tools() {
           await sources.revalidate();
           if (ownedProcess) await revalidateOwnedProcess(c.store, c.run, ownedProcess, signal);
           signal.throwIfAborted();
+          recheck = check;
+          if (backend === 'docker') guard.validateSources = sources.revalidate;
           check();
-          if (executionSignature(c) !== approvedEnvironment)
-            throw new NotStartedError(
-              'EXECUTION_CHANGED',
-              'Execution environment changed during approval. Request approval again.',
-            );
+          guard.validate();
         };
         if (a.background) {
           const approvalId = id();
@@ -768,6 +810,8 @@ export function tools() {
               c.signal,
               a.readyText,
               { id: approvalId, authorize: (signal) => authorize(signal, approvalId) },
+              undefined,
+              guard,
             ),
           );
         }
@@ -784,6 +828,9 @@ export function tools() {
             approvedSettings,
             c.signal,
             a.readyText,
+            undefined,
+            undefined,
+            guard,
           ),
         );
       if (a.yieldAfterSeconds > 0 || c.background) {
@@ -800,6 +847,7 @@ export function tools() {
           a.readyText,
           undefined,
           delivery,
+          guard,
         );
         const settled = await c.background.wait(
           c.conversation.id,
@@ -810,11 +858,13 @@ export function tools() {
         if (settled.result)
           return { ...text(settled.result), outcome: commandOutcome(settled.result) };
         if (settled.notStarted) {
-          c.run.executionBlock = {
-            signature: executionSignature(c),
-            reason: settled.error || 'Execution did not start.',
-          };
-          c.store.put('run', c.run);
+          if (backendUnavailable(settled.errorCode)) {
+            c.run.executionBlock = {
+              signature: approvedEnvironment,
+              reason: settled.error || 'Execution did not start.',
+            };
+            c.store.put('run', c.run);
+          }
           throw new NotStartedError(
             settled.errorCode || 'EXECUTION_NOT_STARTED',
             settled.error || 'Execution did not start.',
@@ -870,11 +920,13 @@ export function tools() {
             pendingOutput = (pendingOutput + chunk).slice(-2000);
             lastOutputAt = Date.now();
           },
+          undefined,
+          guard,
         );
         return { ...text(result), outcome: commandOutcome(result) };
       } catch (error) {
-        if (error instanceof NotStartedError) {
-          c.run.executionBlock = { signature: executionSignature(c), reason: errorMessage(error) };
+        if (error instanceof NotStartedError && backendUnavailable(error.code)) {
+          c.run.executionBlock = { signature: approvedEnvironment, reason: errorMessage(error) };
           c.store.put('run', c.run);
           c.store.event(c.run.conversationId, c.run.id, 'execution.blocked', {
             backend,

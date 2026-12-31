@@ -1,3 +1,4 @@
+import { FileScope, sameWorkspaceRoot } from './paths.js';
 import { createHash } from 'node:crypto';
 import type { FilePort } from '../contracts/ports.js';
 import { NotStartedError } from '../foundation/errors.js';
@@ -28,14 +29,23 @@ export async function prepareCommandReview(
   files: FilePort,
   command: { command: string; cwd: string; backend: string },
 ) {
-  const inspect = async () => commandSourceBinding(await inspectReviewSources(files, command));
+  const inspect = async (snapshot?: string) => {
+    if (!snapshot) return commandSourceBinding(await inspectReviewSources(files, command));
+    // Preserve the original @folder index when checking the actual copied bytes.
+    const roots = files.roots.map((root) =>
+      sameWorkspaceRoot(root, command.cwd) ? snapshot : root,
+    );
+    return commandSourceBinding(
+      await inspectReviewSources(new FileScope(roots), { ...command, cwd: snapshot }),
+    );
+  };
   const binding = await inspect();
   const expected = binding?.fingerprint;
   return {
     binding,
-    async revalidate() {
+    async revalidate(snapshot?: string) {
       // Also notice a previously missing file or a changed package script list.
-      if ((await inspect())?.fingerprint !== expected)
+      if ((await inspect(snapshot))?.fingerprint !== expected)
         throw new NotStartedError(
           'REVIEW_SOURCE_CHANGED',
           'Command sources changed while awaiting approval. Nothing started. Inspect the current files and request a fresh review.',

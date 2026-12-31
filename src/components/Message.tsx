@@ -1,4 +1,5 @@
 import { canRememberApproval, rememberedApprovalScope } from '../../shared/approval-grants.js';
+import { PolicyReceipt, approvalBoundary } from './ExecutionBoundary';
 import { ReadAloud } from './ReadAloud';
 import { AttachmentPreview } from './AttachmentPreview';
 import { CopyButton } from './CopyButton';
@@ -935,25 +936,34 @@ export function InputCard({ input, zh, t, refresh, notify, resume, followup }: a
             ))}
             {input.payload.backend && (
               <small>
-                {input.payload.cwd} · {input.payload.backend} · {input.payload.timeoutSeconds}s
+                {[
+                  input.payload.cwd,
+                  input.payload.backend === 'approval-host'
+                    ? zh
+                      ? '宿主执行 · 无沙箱'
+                      : 'Host execution · No sandbox'
+                    : input.payload.backend,
+                  input.payload.timeoutSeconds && input.payload.timeoutSeconds + 's',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
               </small>
             )}
-            {!deferred && (
-              <p className="muted">
-                {input.payload.backend === 'media-service'
-                  ? zh
-                    ? '请求内容将发送给所选媒体服务，可能产生费用。'
-                    : 'Request content is sent to the selected media provider and may incur charges.'
-                  : input.payload.backend === 'approval-host'
-                    ? zh
-                      ? '宿主执行：批准后可访问当前账号的文件和网络。工作目录不是隔离边界。'
-                      : 'Host execution: approval permits access to your account’s files and network. The working directory is not an isolation boundary.'
-                    : input.payload.backend
-                      ? zh
-                        ? '使用所示隔离后端；预检失败不会退回宿主。网络策略由设置决定。'
-                        : 'Uses the indicated isolation backend; no host fallback on preflight failure. Network policy is configured separately.'
-                      : t('trustedWarning')}
-              </p>
+            {input.payload.policy && input.payload.backend === input.payload.policy.backend ? (
+              <PolicyReceipt
+                policy={input.payload.policy}
+                digest={input.payload.policyDigest}
+                imageId={input.payload.imageId}
+                zh={zh}
+              />
+            ) : (
+              !deferred && (
+                <p className="muted">
+                  {input.payload.backend
+                    ? approvalBoundary(input.payload.backend, zh)
+                    : t('trustedWarning')}
+                </p>
+              )
             )}
           </>
         ) : null}

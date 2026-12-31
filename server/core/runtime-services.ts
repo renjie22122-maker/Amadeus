@@ -62,7 +62,11 @@ export function createRuntimeServices(
   const reviewer = new AutoReview(store, config, resolveProvider, (run) =>
     filesForConversation(store.get<Conversation>('conversation', run.conversationId)),
   );
-  const inputs = new Inputs(store, (r, p, s) => reviewer.review(r, p, s));
+  const inputs = new Inputs(
+    store,
+    (r, p, s) => reviewer.review(r, p, s),
+    () => config.get().hostCommandPolicy ?? 'configured',
+  );
   const knowledge = new Knowledge(
     store,
     new Embeddings(() => config.get().embedding),

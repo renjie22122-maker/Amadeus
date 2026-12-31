@@ -1,5 +1,7 @@
 import { TokenActivity } from '../components/TokenActivity';
 import { ExecutionBudget } from '../components/ExecutionBudget';
+import { ExecutionReport, type ExecutionCheck } from '../components/ExecutionBoundary';
+import { ExecutionSettings, invalidDockerLimits } from '../components/ExecutionSettings';
 import { invalidOutputField, OutputSettings } from '../components/OutputSettings';
 import { changedSettings, mergeImportedModels } from '../settings-draft';
 import './settings.css';
@@ -35,11 +37,22 @@ export function SettingsPage({
     [selected, setSelected] = useState(settings.defaultProfileId),
     [busy, setBusy] = useState(false),
     [models, setModels] = useState<any[]>([]),
-    [executionCheck, setExecutionCheck] = useState<any>(null);
+    [executionCheck, setExecutionCheck] = useState<ExecutionCheck | null>(null);
   const [operational, setOperational] = useState<any>(null);
   const [mxcReport, setMxcReport] = useState<any>(null);
   const profile = value.profiles.find((p: any) => p.id === selected);
   const changes = changedSettings(base, value);
+  const executionChanged = [
+    'commandBackend',
+    'nativePython',
+    'nativeNetwork',
+    'dockerImage',
+    'dockerUser',
+    'hostCommandPolicy',
+    'dockerWorkspace',
+    'dockerLimits',
+  ].some((field) => Object.hasOwn(changes, field));
+  useEffect(() => setExecutionCheck(null), [base.editVersion]);
   const dirty = Object.keys(changes).length > 0;
   const version = { 'If-Match': '"' + base.editVersion + '"' };
   const discardPrompt = zh ? '有尚未保存的设置，确定放弃修改吗？' : 'Discard unsaved settings?';
@@ -593,19 +606,28 @@ export function SettingsPage({
             </h2>
             <div className="execution-diagnostics">
               <button
-                disabled={busy}
+                disabled={busy || executionChanged}
                 onClick={() =>
-                  run(async () => setExecutionCheck(await api('/execution/check', {})))
+                  run(async () => {
+                    setExecutionCheck(null);
+                    setExecutionCheck(await api<ExecutionCheck>('/execution/check', {}));
+                  })
                 }
               >
                 {language === 'zh' ? '检查已保存的执行环境' : 'Check saved execution environment'}
               </button>
               <p className="muted">
-                {language === 'zh'
-                  ? '运行固定的无害就绪检查，显示缺失依赖或预检原因；不会切换后端或自动安装 Docker。检查通过不等于安全性已被全面证明。'
-                  : 'Runs a fixed harmless readiness check. Shows missing dependencies or preflight failures; never switches backends or installs Docker. Passing is not a comprehensive security proof.'}
+                {executionChanged
+                  ? zh
+                    ? '执行设置已修改，保存后再检查。'
+                    : 'Save changes to execution settings before checking.'
+                  : zh
+                    ? '在临时目录测试已保存的默认环境，不运行项目代码，不安装软件。'
+                    : 'Tests the saved default in a temporary directory without running project code or installing software.'}
               </p>
-              {executionCheck && <pre role="status">{JSON.stringify(executionCheck, null, 2)}</pre>}
+              {!executionChanged && executionCheck && (
+                <ExecutionReport check={executionCheck} zh={zh} />
+              )}
             </div>
             <details
               onToggle={(event) => {
@@ -643,91 +665,7 @@ export function SettingsPage({
                 </div>
               )}
             </details>
-            <fieldset className="execution-modes">
-              <legend>
-                {language === 'zh'
-                  ? '默认执行环境（对话中可覆盖）'
-                  : 'Default execution environment (overridable per chat)'}
-              </legend>
-              {[
-                {
-                  key: 'host',
-                  backend: 'approval-host',
-                  network: 'host',
-                  en: 'Host approval',
-                  cn: '宿主审批',
-                  detail: 'No OS file isolation; commands use your account permissions.',
-                  note: '无 OS 文件隔离；命令使用宿主账号权限。',
-                },
-                {
-                  key: 'native-host',
-                  backend: 'native-windows',
-                  network: 'host',
-                  en: 'AppContainer · file isolation',
-                  cn: 'AppContainer · 文件隔离',
-                  detail: 'Restricts filesystem access; host network remains available.',
-                  note: '限制文件访问；允许宿主网络。',
-                },
-                {
-                  key: 'native-deny',
-                  backend: 'native-windows',
-                  network: 'deny',
-                  en: 'AppContainer · strict offline',
-                  cn: 'AppContainer · 严格离线',
-                  detail:
-                    'File isolation plus offline preflight. Refuses commands if verification fails.',
-                  note: '文件隔离并检查断网能力；预检失败则拒绝执行。',
-                },
-                {
-                  key: 'mxc',
-                  backend: 'mxc',
-                  network: 'deny',
-                  en: 'Windows MXC · Scratch workspace',
-                  cn: 'Windows MXC · 临时工作区',
-                  detail:
-                    'Offline command execution in a fresh workspace. Project files are not mounted.',
-                  note: '在新的离线临时目录执行命令，不挂载项目文件。',
-                },
-                {
-                  key: 'docker',
-                  backend: 'docker',
-                  network: 'deny',
-                  en: 'Docker · offline container',
-                  cn: 'Docker · 离线容器',
-                  detail: 'Requires Docker and an installed image; mounts the execution folder.',
-                  note: '需 Docker 和已安装镜像；挂载当前执行目录。',
-                },
-              ].map((mode) => (
-                <label key={mode.key} className="execution-mode">
-                  <input
-                    type="radio"
-                    name="execution-mode"
-                    checked={
-                      value.commandBackend === mode.backend &&
-                      (mode.backend !== 'native-windows' || value.nativeNetwork === mode.network)
-                    }
-                    onChange={() =>
-                      setValue({
-                        ...value,
-                        commandBackend: mode.backend,
-                        ...(mode.backend === 'native-windows'
-                          ? { nativeNetwork: mode.network }
-                          : {}),
-                      })
-                    }
-                  />
-                  <span>
-                    <strong>{language === 'zh' ? mode.cn : mode.en}</strong>
-                    <small>{language === 'zh' ? mode.note : mode.detail}</small>
-                  </span>
-                </label>
-              ))}
-              <small>
-                {language === 'zh'
-                  ? '保存后对后续命令生效；不会终止已有进程或改变会话审批权限。'
-                  : 'Applies to subsequent commands after saving; does not terminate existing processes or change conversation approval permissions.'}
-              </small>
-            </fieldset>
+            <ExecutionSettings value={value} onChange={setValue} zh={zh} />
             <label className="checkbox">
               <input
                 type="checkbox"
@@ -776,60 +714,11 @@ export function SettingsPage({
                   onChange={(e) => setValue({ ...value, approveFileWrites: e.target.checked })}
                 />
                 {language === 'zh'
-                  ? '文件写入也需审批（完全访问模式除外）；关闭时仅命令需审批'
-                  : 'Also approve file writes (except Full access); otherwise approval applies to commands'}
+                  ? '文件写入工具也需审批（信任模式除外）'
+                  : 'Also require approval for file-writing tools outside trusted mode'}
               </label>
-              <label>
-                {language === 'zh' ? 'Docker 执行用户 UID:GID' : 'Docker execution UID:GID'}
-                <input
-                  value={value.dockerUser || '1000:1000'}
-                  onChange={(e) => setValue({ ...value, dockerUser: e.target.value })}
-                />
-              </label>
-              {value.commandBackend === 'approval-host'
-                ? language === 'zh'
-                  ? '宿主执行 · 无 OS 文件隔离。批准后命令可访问当前 Windows 账号可访问的文件与网络；工作目录不是安全边界。可信模式可跳过审批。'
-                  : 'Host execution · No OS file isolation. Approved commands can access files and network available to your account. The working directory is not a boundary. Trusted mode may bypass approval.'
-                : value.commandBackend === 'mxc'
-                  ? language === 'zh'
-                    ? 'MXC 只挂载本次临时工作区，限制网络并使用独立桌面。'
-                    : 'MXC uses a disposable workspace, offline networking and a private desktop.'
-                  : value.commandBackend === 'native-windows'
-                    ? language === 'zh'
-                      ? 'AppContainer 文件隔离。运行时与系统公共资源可能可读；网络策略单独设置，预检失败不会退回宿主执行。'
-                      : 'AppContainer file isolation. Runtime and public system resources may remain readable. Network policy is separate; failed preflight never falls back to host execution.'
-                    : language === 'zh'
-                      ? 'Docker：仅挂载当前执行目录，禁用网络；容器不可用时不会退回宿主。'
-                      : 'Docker: mounts the execution folder with networking disabled; no host fallback.'}
             </p>
             <div className="form-grid">
-              <label>
-                {t('Native Python interpreter')}
-                <input
-                  placeholder="C:\Python311\python.exe"
-                  value={value.nativePython || ''}
-                  onChange={(e) => setValue({ ...value, nativePython: e.target.value })}
-                />
-              </label>
-              <label>
-                {t('Native network policy')}
-                <select
-                  value={value.nativeNetwork || 'deny'}
-                  onChange={(e) => setValue({ ...value, nativeNetwork: e.target.value })}
-                >
-                  <option value="deny">{t('Strict offline · fail closed')}</option>
-                  <option value="host">
-                    {t('File isolation · network not guaranteed blocked')}
-                  </option>
-                </select>
-              </label>
-              <label>
-                {t('Docker image')}
-                <input
-                  value={value.dockerImage}
-                  onChange={(e) => setValue({ ...value, dockerImage: e.target.value })}
-                />
-              </label>
               <label>
                 {language !== 'zh'
                   ? 'Parallel model requests per conversation (including children)'
@@ -881,12 +770,6 @@ export function SettingsPage({
               </label>
             </div>
             <ExecutionBudget value={value} onChange={setValue} zh={zh} />
-            <p className="muted">
-              {t('trustedWarning')}{' '}
-              {zh
-                ? 'Docker 需要已安装的服务和镜像，失败时不会回退到宿主机。'
-                : 'Docker requires a working installation and image. Errors never fall back to host execution.'}
-            </p>
           </section>
           <div hidden={section !== 'retrieval'}>
             <section id="settings-retrieval" tabIndex={-1} className="panel">
@@ -1247,6 +1130,20 @@ export function SettingsPage({
           onClick={() =>
             run(async () => {
               if (dirty) {
+                if (invalidDockerLimits(value)) {
+                  setSection('execution');
+                  notify(
+                    zh
+                      ? '请为 Docker 资源上限填写范围内的整数。'
+                      : 'Enter whole numbers within the Docker limit ranges.',
+                  );
+                  requestAnimationFrame(() =>
+                    document
+                      .querySelector<HTMLInputElement>('.docker-limits [aria-invalid="true"]')
+                      ?.focus(),
+                  );
+                  return;
+                }
                 const invalid = value.profiles.find(invalidOutputField);
                 if (invalid) {
                   setSection('models');

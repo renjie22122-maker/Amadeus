@@ -21,7 +21,7 @@ import {
   selectReviewMessages,
 } from './review-evidence.js';
 import { approvalRisk } from '../../shared/approval-risk.js';
-import { executionSettings } from '../../shared/execution.js';
+import { executionSettings, commandPolicy } from '../../shared/execution.js';
 import { ModelPool } from '../core/pool.js';
 import { createHash } from 'node:crypto';
 import {
@@ -206,12 +206,7 @@ export class AutoReview {
                     })),
                   },
             sandbox: settings.commandBackend,
-            network:
-              settings.commandBackend === 'approval-host'
-                ? 'host'
-                : settings.commandBackend === 'docker' || settings.commandBackend === 'mxc'
-                  ? 'deny'
-                  : settings.nativeNetwork,
+            network: commandPolicy(settings)?.network,
             cwdIsSecurityBoundary: false,
             hostAccountPermissions: settings.commandBackend === 'approval-host',
             risk,

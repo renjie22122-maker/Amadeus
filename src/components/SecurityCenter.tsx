@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { reportSummary } from '../security-report';
+import { ExecutionReport, executionLabels, type ExecutionCheck } from './ExecutionBoundary';
 import './SecurityCenter.css';
 
 type Overview = {
@@ -56,7 +57,7 @@ export function SecurityCenter({
   const [fault, fail] = useState('');
   const [busy, setBusy] = useState(false);
   const [selected, select] = useState<string>();
-  const [check, setCheck] = useState<{ ready: boolean; backend: string }>();
+  const [check, setCheck] = useState<ExecutionCheck>();
   const [report, setReport] = useState<ReturnType<typeof reportSummary>>();
   const [invalid, setInvalid] = useState(false);
   const generation = useRef(0);
@@ -172,16 +173,26 @@ export function SecurityCenter({
               </h2>
               <dl>
                 <dt>{tr('命令后端', 'Backend')}</dt>
-                <dd>{data.backend}</dd>
-                <dt>{tr('网络', 'Network')}</dt>
-                <dd>{data.network}</dd>
+                <dd>
+                  {data.backend === 'approval-host'
+                    ? executionLabels(zh, undefined)['approval-host']
+                    : data.backend}
+                </dd>
+                <dt>{tr('网络策略', 'Network policy')}</dt>
+                <dd>
+                  {data.network === 'deny'
+                    ? tr('禁止', 'Denied')
+                    : data.network === 'host'
+                      ? tr('允许', 'Allowed')
+                      : tr('未知', 'Unknown')}
+                </dd>
                 <dt>{tr('原生电脑助手', 'Native desktop')}</dt>
                 <dd>{state(data.native)}</dd>
               </dl>
               <p>
                 {tr(
-                  '使用临时目录执行固定的 echo 测试。会话可以单独覆盖执行设置。',
-                  'Runs a fixed echo test in a temporary folder. Chats may override these settings.',
+                  '在临时目录检查已保存的默认环境。对话可另选环境。',
+                  'Checks the saved default in a temporary directory. Chats may override it.',
                 )}
               </p>
               <button
@@ -195,12 +206,7 @@ export function SecurityCenter({
               >
                 {tr('测试执行环境', 'Check readiness')}
               </button>
-              {check && (
-                <span role="status">
-                  {check.backend} ·{' '}
-                  {check.ready ? tr('可用', 'Ready') : tr('检查失败', 'Check failed')}
-                </span>
-              )}
+              {check && <ExecutionReport check={check} zh={zh} />}
             </section>
             <section className="panel">
               <h2>

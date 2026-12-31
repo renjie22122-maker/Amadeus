@@ -1,3 +1,5 @@
+import { defaultDockerLimits } from '../../shared/execution.js';
+import { validDockerSettings } from './sandbox-policy.js';
 import { migrateLegacyVoice } from '../../shared/media-capabilities.js';
 import { localQwen4, qwen4Efforts } from '../../shared/model-metadata.js';
 import { randomUUID } from 'node:crypto';
@@ -237,6 +239,16 @@ const schema = z.object({
   maxChildren: z.number().int().min(0).max(32).default(0),
   compactionRatio: z.number().min(0.3).max(0.9).default(0.75),
   dockerImage: z.string().default('node:24-bookworm-slim'),
+  dockerWorkspace: z.enum(['project', 'snapshot']).default('project'),
+  hostCommandPolicy: z.enum(['configured', 'manual', 'deny']).default('configured'),
+  dockerLimits: z
+    .object({
+      memoryMiB: z.number().int().min(256).max(8192),
+      pids: z.number().int().min(32).max(512),
+      cpus: z.number().int().min(1).max(8),
+    })
+    .strict()
+    .default(defaultDockerLimits),
   commandBackend: z
     .enum(['approval-host', 'docker', 'native-windows', 'mxc'])
     .default(process.platform === 'win32' ? 'native-windows' : 'docker'),
@@ -455,6 +467,10 @@ export class Configuration {
   }
   save(input: unknown) {
     const raw = input as any;
+    // Older editors don't know the safety controls. Missing fields must not
+    // silently relax a host restriction or re-enable a writable project mount.
+    for (const key of ['hostCommandPolicy', 'dockerWorkspace', 'dockerLimits'] as const)
+      if (raw && typeof raw === 'object' && raw[key] === undefined) raw[key] = this.value[key];
     for (const k of ['vectors', 'rerank', 'lightRag']) {
       const c = raw.retrieval?.[k],
         old = (this.value.retrieval as any)?.[k];
@@ -481,6 +497,12 @@ export class Configuration {
             : '';
       }
     const next = schema.parse(raw);
+    if (next.commandBackend === 'docker')
+      assert(
+        validDockerSettings(next.dockerImage, next.dockerUser),
+        'DOCKER_POLICY',
+        'Choose a local image reference and a non-root numeric user and group.',
+      );
     assert(
       new Set(next.media.connections.map((p) => p.id)).size === next.media.connections.length,
       'DUPLICATE_MEDIA',

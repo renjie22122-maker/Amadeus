@@ -582,8 +582,9 @@
 .execution-modes {
   border: 0;
   padding: 0;
+  min-width: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   gap: 10px;
   margin: 16px 0;
 }
@@ -620,6 +621,100 @@
 }
 .execution-modes > small {
   grid-column: 1/-1;
+}
+.execution-modes .execution-mode,
+.panel .execution-guard label,
+.panel .docker-limits label {
+  margin: 0;
+  min-width: 0;
+}
+.control-chip > svg.host-notice,
+.execution-mode[data-host='true'] strong,
+.security-control .execution-guard strong {
+  color: light-dark(#865114, #efbe7f);
+}
+.execution-mode[data-host='true']:has(input:checked) {
+  border-color: light-dark(#9b6a32, #dcaa72);
+  background: #c995470f;
+}
+.execution-guard,
+.execution-report {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface2);
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  min-width: 0;
+  margin-bottom: 18px;
+}
+.execution-guard select {
+  background: var(--surface);
+}
+.security-control .execution-guard {
+  margin: 0;
+}
+.execution-report {
+  margin: 10px 0 0;
+  border: 1px solid var(--border);
+}
+.execution-test {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 10px;
+}
+.execution-test b,
+.execution-guard small,
+.execution-report small,
+.docker-limits small,
+.execution-receipt {
+  color: var(--muted);
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+.execution-test small {
+  grid-column: 1 / -1;
+}
+.execution-test[data-status='passed'] b {
+  color: var(--green);
+}
+.execution-test[data-status='failed'] b,
+.execution-report .execution-error {
+  color: light-dark(#ae3d35, #ffa095);
+}
+.execution-receipt {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  margin: 0.35rem 0;
+}
+.docker-limits {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  align-items: center;
+  min-width: 0;
+  border-radius: 12px;
+  padding: 14px;
+  margin: 0 0 20px;
+  border: 1px solid var(--border);
+}
+.docker-limits legend {
+  padding: 0 5px;
+}
+.docker-limits input[aria-invalid='true'] {
+  border-color: light-dark(#ae3d35, #ffa095);
+}
+.form-grid.execution-runtime {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+.security-control,
+.security-control label,
+.execution-runtime label,
+.execution-guard label {
+  min-width: 0;
 }
 
 .file-diff summary {

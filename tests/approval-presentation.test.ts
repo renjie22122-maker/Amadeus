@@ -32,6 +32,20 @@ test('a manual follow-up has its own label and cannot conceal recursive removal'
     'high',
   );
 });
+test('manual host settings explain the prompt and preserve independent danger signals', () => {
+  const payload = {
+    command: 'python report.py',
+    backend: 'approval-host',
+    hostCommandPolicy: 'manual',
+    forceManual: true,
+  };
+  assert.equal(view(payload, true).level, 'unknown');
+  assert.match(view(payload, true).detail, /逐条确认/);
+  assert.match(view(payload, false).detail, /remembered approvals/);
+  assert.equal(view({ ...payload, command: 'git push' }, true).level, 'high');
+  assert.equal(approvalRisk({ ...payload, command: 'cd' }).automatic, false);
+  assert.equal(view({ ...payload, followupReview: true }, true).label, '需重新确认');
+});
 test('review failures distinguish capacity, provider and response from action danger', () => {
   for (const code of [
     'REVIEW_TIMEOUT',

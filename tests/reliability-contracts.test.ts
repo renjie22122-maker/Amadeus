@@ -36,13 +36,13 @@ test('metadata paths reject mixed-case reads and writes', async () => {
 test('Docker masks metadata directories and rejects metadata pointer files', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agentdemo-mask-'));
   await mkdir(join(root, '.GiT'));
-  assert.deepEqual(dockerMetadataMasks(root), [
+  assert.deepEqual(await dockerMetadataMasks(root), [
     '--tmpfs',
     '/workspace/.GiT:ro,noexec,nosuid,size=1m,mode=000',
   ]);
   await mkdir(join(root, 'nested'));
   await writeFile(join(root, 'nested', '.git'), 'gitdir: outside');
-  assert.throws(() => dockerMetadataMasks(root), /Metadata file/);
+  await assert.rejects(dockerMetadataMasks(root), /Metadata file/);
 });
 test('typed outcomes override misleading output text; command timeout never proves success', () => {
   assert.equal(

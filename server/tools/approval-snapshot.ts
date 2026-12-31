@@ -12,6 +12,11 @@ export function approvalSnapshot(c: ToolContext) {
       current.projectId,
       current.isolationId,
       current.allowedTools,
+      current.archived,
+      current.remoteChatOnly,
+      current.remoteMemoryOnly,
+      current.remoteSharedKnowledge,
+      current.projectId ? c.store.maybe('project', current.projectId) : undefined,
       executionSettings(c.config.get(), current),
       !!c.run.recoveryOnly,
     ]);

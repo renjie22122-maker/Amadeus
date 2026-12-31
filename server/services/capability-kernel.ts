@@ -4,6 +4,7 @@ import { deferOutcomeReview } from './outcome-review.js';
 import type { ToolContext } from '../contracts/tool-context.js';
 import type { ToolSpec } from '../../shared/types.js';
 import { executionSettings } from '../../shared/execution.js';
+import { policyDigest, commandRequirement } from './sandbox-policy.js';
 /** Shared admission policy for registered capabilities; never substitutes for backend enforcement. */
 export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolSpec['effect']) {
   const settings = executionSettings(ctx.config.get(), ctx.conversation);
@@ -11,12 +12,8 @@ export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolS
     process.platform === 'win32' &&
     !!ctx.config.get().desktopAssistant?.enabled &&
     (ctx.run.commandMode === 'guide' || ctx.run.commandMode === 'computer');
-  const signature = JSON.stringify([
-    settings.commandBackend,
-    settings.nativePython,
-    settings.nativeNetwork,
-    settings.dockerImage,
-  ]);
+  const requirement = commandRequirement(name);
+  const signature = ctx.run.executionBlock && policyDigest(settings);
   const tests: [boolean, string][] = [
     [!modeAllows(ctx.run.commandMode, name, effect), 'command-mode'],
     [
@@ -80,12 +77,23 @@ export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolS
       name === 'bash' && process.platform === 'win32' && settings.commandBackend !== 'docker',
       'bash-backend',
     ],
+    [!!requirement?.container && settings.commandBackend !== 'docker', 'isolated-compute-required'],
     [
-      ['run_python', 'extract_media_frames', 'extract_media_audio'].includes(name) &&
-        settings.commandBackend !== 'docker',
-      'isolated-compute-required',
+      !!requirement &&
+        settings.commandBackend === 'approval-host' &&
+        settings.hostCommandPolicy === 'deny',
+      'host-disabled',
     ],
-    [effect === 'execute' && ctx.run.executionBlock?.signature === signature, 'execution-blocked'],
+    [
+      !!requirement?.persists &&
+        (settings.commandBackend === 'mxc' ||
+          (settings.commandBackend === 'docker' && settings.dockerWorkspace === 'snapshot')),
+      'durable-output-required',
+    ],
+    [
+      !!requirement && !!signature && ctx.run.executionBlock?.signature === signature,
+      'execution-blocked',
+    ],
     [effect === 'network' && ctx.config.get().web?.enabled === false, 'network-disabled'],
     [name === 'web_search' && ctx.conversation.webSearch === false, 'web-search-disabled'],
     [
@@ -120,6 +128,10 @@ export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolS
 /** Recovery guidance only; admission still uses the live capability decision. */
 export function admissionGuidance(reason: string) {
   switch (reason) {
+    case 'host-disabled':
+      return 'Host commands are disabled. Use available project tools and respect the selected isolation policy.';
+    case 'durable-output-required':
+      return 'Snapshot commands discard all changes. This tool requires a writable, persistent workspace.';
     case 'command-mode':
       return 'This tool is outside the active command. Stay within the selected mode and do not bypass it.';
     case 'recovery-read-only':

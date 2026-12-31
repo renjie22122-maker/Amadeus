@@ -8,7 +8,7 @@ import { knowledgeDiscovery } from '../services/knowledge-discovery.js';
 import { discoverTaskSkills } from '../services/skill-discovery.js';
 import { MemoryChecks } from '../services/memory-checks.js';
 import { planningPolicy } from '../services/planning-policy.js';
-import { executionSettings } from '../../shared/execution.js';
+import { executionSettings, commandPolicy } from '../../shared/execution.js';
 import { Isolations } from '../services/isolation.js';
 import { FileScope } from '../services/paths.js';
 import { MemoryIndex } from '../services/memory-index.js';
@@ -125,6 +125,7 @@ export class RunEnvironment {
       fallback: recalled.fallback,
       queryCharacters: query.length,
     });
+    const command = commandPolicy(executionSettings(this.config.get(), ctx.conversation));
     const maxDepth = this.config.get().maxAgentDepth;
     const canDelegate =
       run.depth < maxDepth &&
@@ -238,16 +239,19 @@ export class RunEnvironment {
         uncertainOperations: run.recoveryOnly
           ? this.store.unknownEffects(run.conversationId).map((e) => ({ id: e.id, tool: e.tool }))
           : [],
-        commandBackend: executionSettings(this.config.get(), ctx.conversation).commandBackend,
+        commandBackend: command?.backend,
+        executionPolicy: command,
         commandShell:
-          executionSettings(this.config.get(), ctx.conversation).commandBackend === 'mxc'
+          command?.backend === 'mxc'
             ? 'Windows cmd.exe, disposable offline workspace; project files unavailable and changes discarded'
-            : executionSettings(this.config.get(), ctx.conversation).commandBackend === 'docker'
-              ? 'Linux sh inside container; cwd=/workspace; Windows paths and cmd.exe are unavailable'
-              : process.platform === 'win32'
-                ? 'Windows cmd.exe'
-                : 'POSIX sh',
-        commandNetwork: executionSettings(this.config.get(), ctx.conversation).nativeNetwork,
+            : command?.workspace === 'snapshot'
+              ? 'Linux sh, /workspace is a filtered one-command copy without metadata, dependencies or secrets by filename. Changes are discarded. Print findings, never claim a file was published.'
+              : command?.backend === 'docker'
+                ? 'Linux sh inside container; cwd=/workspace; Windows paths and cmd.exe are unavailable'
+                : process.platform === 'win32'
+                  ? 'Windows cmd.exe'
+                  : 'POSIX sh',
+        commandNetwork: command?.network,
         publicWebToolsEnabled: this.config.get().web?.enabled !== false,
         depth: run.depth,
         maxDepth,

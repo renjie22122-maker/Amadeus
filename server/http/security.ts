@@ -1,3 +1,4 @@
+import { commandPolicy } from '../../shared/execution.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
@@ -62,12 +63,8 @@ export function securityRoutes(app: FastifyInstance, runtime: Runtime, read = re
     return {
       checkedAt: now,
       backend: settings.commandBackend,
-      network:
-        settings.commandBackend === 'approval-host'
-          ? 'host'
-          : settings.commandBackend === 'native-windows'
-            ? settings.nativeNetwork || 'unknown'
-            : 'deny',
+      policy: commandPolicy(settings),
+      network: commandPolicy(settings)?.network ?? 'unknown',
       liveApprovals: store.pendingInputs().filter((i) => i.kind === 'approval').length,
       trusted: chats.filter((c) => c.permission === 'trusted').length,
       auto: chats.filter((c) => c.permission === 'auto').length,

@@ -82,6 +82,38 @@ test('interrupted and historical cards distinguish outcome decisions from permis
   assert.doesNotMatch(command, /核对中断操作结果/);
 });
 
+test('command approvals use the recorded workspace and never imply desktop isolation', () => {
+  const command = { command: 'test command' };
+  assert.match(card({ ...command, backend: 'approval-host' }), /宿主执行 · 无沙箱/);
+  assert.match(card({ ...command, backend: 'windows-native' }), /不受命令沙箱限制/);
+  assert.match(
+    card({ ...command, backend: 'document-renderer' }, false),
+    /outside command sandbox/,
+  );
+  const docker = {
+    ...command,
+    backend: 'docker',
+    policyDigest: '0123456789abcdef',
+    imageId: 'sha256:' + 'b'.repeat(64),
+    policy: {
+      backend: 'docker',
+      image: 'test-image',
+      workspace: 'snapshot',
+      network: 'deny',
+      limits: { memoryMiB: 256, pids: 32, cpus: 1 },
+    },
+  };
+  const html = card(docker);
+  assert.match(html, /改动不会写回/);
+  assert.match(html, /策略指纹 · 0123456789ab/);
+  assert.match(html, /256 MiB/);
+  assert.match(html, /sha256:bbbbbbbbbbbb/);
+  assert.match(
+    card({ ...docker, policy: { ...docker.policy, workspace: 'project' } }, false),
+    /directly in the mounted project/,
+  );
+});
+
 function panel(extra: object, running = false, zh = true) {
   return renderToStaticMarkup(
     createElement(InterruptedOperation, {

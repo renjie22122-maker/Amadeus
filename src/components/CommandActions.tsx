@@ -1,3 +1,4 @@
+import { executionSettings, commandPolicy } from '../../shared/execution';
 import { useEffect, useState } from 'react';
 import { X, Folder, FileText } from 'lucide-react';
 import { Modal } from './Modal';
@@ -631,7 +632,8 @@ export function CommandActions({
           ...(id === 'debug-config'
             ? {
                 build: state.serviceBuild,
-                commandBackend: state.settings.commandBackend,
+                commandBackend: executionSettings(state.settings, c).commandBackend,
+                commandPolicy: commandPolicy(executionSettings(state.settings, c)),
                 desktop: state.settings.desktopAssistant?.enabled || false,
                 enabledHooks: state.settings.hooks?.filter((h) => h.enabled).length,
               }

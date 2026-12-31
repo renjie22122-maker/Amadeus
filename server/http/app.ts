@@ -48,7 +48,7 @@ import { automationInput } from '../services/team-automation.js';
 import type { Run } from '../../shared/types.js';
 import { Teams } from '../services/team-space.js';
 import { inspectEffects } from '../services/recovery.js';
-import { execute as executeCommand } from '../services/process.js';
+import { checkExecution } from '../services/execution-check.js';
 import { inspectionRoutes } from './inspection.js';
 import multipart from '@fastify/multipart';
 import staticPlugin from '@fastify/static';
@@ -56,7 +56,7 @@ import Fastify from 'fastify';
 import { randomBytes, createHash } from 'node:crypto';
 import { revisionState, stateRun } from './state-response.js';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, mkdtemp, rm, open, rename } from 'node:fs/promises';
+import { mkdir, readFile, rm, open, rename } from 'node:fs/promises';
 import { basename, join, resolve, extname } from 'node:path';
 import { z } from 'zod';
 import type { Attachment, Conversation, Project, Skill } from '../../shared/types.js';
@@ -1306,34 +1306,23 @@ export async function createApp(options: { directory: string; dist?: string; run
       };
     }
   });
+  let check: ReturnType<typeof checkExecution> | undefined;
+  let checkingVersion: number | undefined;
   app.post('/api/execution/check', async () => {
-    const settings = config.get(),
-      folder = await mkdtemp(join(directory, 'execution-check-'));
-    try {
-      const result = await executeCommand(
-        'echo Amadeus-backend-ready',
-        folder,
-        AbortSignal.timeout(30000),
-        10000,
-        settings,
+    if (check) {
+      assert(
+        checkingVersion === config.revision,
+        'CHECK_BUSY',
+        'Another configuration is being checked. Retry after it finishes.',
+        409,
       );
-      return {
-        backend: settings.commandBackend,
-        network:
-          settings.commandBackend === 'docker' || settings.commandBackend === 'mxc'
-            ? 'deny'
-            : settings.commandBackend === 'native-windows'
-              ? settings.nativeNetwork
-              : 'host',
-        ready: result.code === 0,
-        ...result,
-        note: 'Readiness check only, not proof of sandbox security.',
-      };
-    } catch (error) {
-      return { backend: settings.commandBackend, ready: false, error: errorMessage(error) };
-    } finally {
-      await rm(folder, { recursive: true, force: true });
+      return check;
     }
+    checkingVersion = config.revision;
+    check = checkExecution(config.get()).finally(() => {
+      check = undefined;
+    });
+    return check;
   });
   settingsRoutes(app, store, runtime, config, directory);
   // Reconnect to the latest snapshot. Do not turn transient progress into durable chat events.

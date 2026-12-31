@@ -5,7 +5,7 @@ import { Store, id } from '../storage/store.js';
 import { execute } from './process.js';
 import { trackHostProcess } from './process-identity.js';
 import { assert, abortError, errorMessage, NotStartedError } from '../foundation/errors.js';
-import type { CommandJob } from '../contracts/ports.js';
+import type { CommandJob, CommandGuard } from '../contracts/ports.js';
 export type { CommandJob } from '../contracts/ports.js';
 
 /** Give the same host guidance on both the completion notification and later job inspection. */
@@ -95,6 +95,7 @@ export class BackgroundCommands {
     readyText?: string,
     approval?: { id: string; authorize: (signal: AbortSignal) => Promise<void> },
     delivery?: { detached: boolean },
+    guard?: CommandGuard,
   ) {
     signal.throwIfAborted();
     const job = this.store.transaction(() => {
@@ -170,6 +171,7 @@ export class BackgroundCommands {
             }
           },
           (child, before, after) => trackHostProcess(this.store, job, child, before, after),
+          guard,
         );
         job.result = result;
         job.stdout = result.stdout.slice(-64000);
