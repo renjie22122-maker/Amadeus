@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { projectHistory } from '../server/core/history-projector.js';
+import { historySource } from '../server/services/conversation-history.js';
 import { Runtime } from '../server/core/runtime.js';
 import { Store } from '../server/storage/store.js';
 import { Configuration } from '../server/services/settings.js';
@@ -370,3 +372,250 @@ test('on demand desktop permission is admitted per local turn only and can be re
     assert.equal(result.desktopAccess, undefined);
   }
 });
+
+test('MCP quarantine survives old clients, renamed paths and explicit enable attempts', async (t) => {
+  const { config } = await fixture(t);
+  const external = {
+    id: 'custom',
+    labOnly: true,
+    enabled: true,
+    name: 'External',
+    command: 'fixture',
+    args: [],
+  };
+  config.save({
+    ...config.get(),
+    mcp: [
+      ...adapters,
+      external,
+      { ...external, id: 'alias', labOnly: false, args: ['D:\\Demo\\v6-lab\\lab.mjs'] },
+      { ...external, id: 'dsh-purge-lab', labOnly: false },
+    ],
+  });
+  for (const flag of [undefined, false]) {
+    const old = config.get();
+    const restricted = old.mcp.slice(adapters.length);
+    assert.equal(restricted.length, 3);
+    assert.ok(restricted.every((s) => s.labOnly && !s.enabled));
+    for (const s of restricted) {
+      s.labOnly = flag;
+      s.enabled = true;
+    }
+    config.save(old);
+    assert(
+      config
+        .get()
+        .mcp.slice(adapters.length)
+        .every((s) => s.labOnly && !s.enabled),
+    );
+    assert.deepEqual(config.get().mcp.slice(0, adapters.length), adapters);
+  }
+});
+
+test('Lab MCP runtime never invokes the model or consumes draft attachments', async (t) => {
+  const { store, runtime, config } = await fixture(t);
+  store.put('project', { id: 'p', folders: [tmpdir()] });
+  store.put('conversation', { ...chat, title: 'New chat', projectId: 'p' });
+  store.put('attachment', {
+    id: 'draft',
+    conversationId: chat.id,
+    name: 'draft',
+    text: 'not for the model',
+    size: 10,
+  });
+  const select = { commandMode: 'lab' as const, origin: 'user' as const, localComposer: true };
+  for (const text of ['/lab workspace list', '/lab mcp sample']) {
+    assert.throws(() => runtime.submitMessage(chat.id, text), { code: 'LAB_SELECTION' });
+    assert.throws(() => runtime.submitMessage(chat.id, text, { ...select, localComposer: false }), {
+      code: 'LAB_SELECTION',
+    });
+  }
+  assert.throws(() => runtime.submitMessage(chat.id, '/lab mcp sample and run extra', select), {
+    code: 'LAB_SELECTION',
+  });
+  assert.throws(
+    () => runtime.submitMessage(chat.id, '/lab mcp sample', { ...select, localComposer: false }),
+    { code: 'LAB_SELECTION' },
+  );
+  config.save({ ...config.get(), dockerImage: 'different:1' });
+  const { runId } = runtime.submitMessage(chat.id, '/lab mcp sample', select);
+  for (let i = 0; i < 150 && runtime.active(chat.id); i++)
+    await new Promise((r) => setTimeout(r, 20));
+  assert.equal(store.runHeader(runId).status, 'completed', store.runHeader(runId).error ?? '');
+  assert.equal(store.runHeader(runId).modelCalls, 0);
+  assert.equal(store.eventsForRun(runId, ['tool.started']).length, 1);
+  assert.equal(store.get<any>('attachment', 'draft').messageEventId, undefined);
+  assert.equal(store.get<any>('conversation', chat.id).titleGeneration, undefined);
+  assert.equal(store.eventsForRun(runId, ['user.message'])[0].data.attachments.length, 0);
+  const privateEvents = store.eventsForRun(runId, ['user.message', 'assistant.message']);
+  assert.equal(privateEvents.length, 2);
+  for (const event of privateEvents) assert.equal(historySource(store, chat, event.id), undefined);
+  assert.deepEqual(projectHistory(privateEvents, store.runMetadata(chat.id)), []);
+});
+
+test(
+  'opt in: continuous chat Lab request waits for a one-time human decision and uses no model',
+  {
+    skip: process.env.AMADEUS_LAB_DOCKER_TEST !== '1',
+    timeout: 90000,
+  },
+  async (t) => {
+    const { store, runtime, config } = await fixture(t);
+    const folder = await mkdtemp(join(tmpdir(), 'lab-turn-'));
+    t.after(() => rm(folder, { force: true, recursive: true }));
+    store.put('project', { id: 'p', folders: [folder] });
+    store.put('conversation', {
+      ...chat,
+      projectId: 'p',
+      permission: 'auto',
+      continuousReview: true,
+    });
+    config.save({ ...config.get(), dockerImage: 'node:24-bookworm-slim' });
+    const { runId } = runtime.submitMessage(chat.id, '/lab mcp sample', {
+      commandMode: 'lab',
+      localComposer: true,
+      origin: 'user',
+    });
+    for (let i = 0; i < 600 && runtime.active(chat.id) && !store.pendingInputs().length; i++)
+      await new Promise((r) => setTimeout(r, 40));
+    const approval = store.pendingInputs()[0];
+    assert.ok(approval, JSON.stringify(store.eventsForRun(runId, ['tool.completed'])));
+    assert(
+      approval.payload.localLab &&
+        approval.payload.forceManual &&
+        !approval.payload.repeatableBinding,
+    );
+    assert.throws(() => runtime.inputs.answer(approval.id, '', true, true), {
+      code: 'APPROVAL_SCOPE',
+    });
+    runtime.inputs.answer(approval.id, '', true, false);
+    for (let i = 0; i < 900 && runtime.active(chat.id); i++)
+      await new Promise((r) => setTimeout(r, 40));
+    const row = store.runHeader(runId);
+    assert.equal(row.status, 'completed', row.error ?? '');
+    assert.equal(row.modelCalls, 0);
+    assert.equal(store.eventsForRun(runId, ['tool.started']).length, 1);
+    assert.equal(store.eventsForRun(runId, ['approval.reviewing', 'input.deferred']).length, 0);
+    assert.match(store.eventsForRun(runId, ['assistant.message']).at(-1)?.data.text, /资产 2 项/);
+  },
+);
+
+test(
+  'opt in: isolated workspace edits and one-time report downloads require local approval even under continuous review',
+  { skip: process.env.AMADEUS_LAB_DOCKER_TEST !== '1', timeout: 300_000 },
+  async (t) => {
+    const { LabStore } = await import('../server/services/lab-store.js');
+    const { takeLabExport } = await import('../server/services/lab-export.js');
+    const { readdir, rmdir } = await import('node:fs/promises');
+    const { store, runtime, config } = await fixture(t);
+    const folder = await mkdtemp(join(tmpdir(), 'lab-workspace-turn-'));
+    t.after(() => rmdir(folder));
+    store.put('project', { id: 'p', folders: [folder] });
+    const other = 'other-chat';
+    for (const id of [chat.id, other])
+      store.put('conversation', {
+        ...chat,
+        id,
+        projectId: 'p',
+        permission: 'auto',
+        continuousReview: true,
+      });
+    const lab = new LabStore(store, 'p', chat.id);
+    const select = { commandMode: 'lab' as const, localComposer: true, origin: 'user' as const };
+    const policy = (labWorkspacePolicy: 'disabled' | 'inspect' | 'manage' | 'confirm-all') =>
+      config.save({ ...config.get(), dockerImage: 'node:24-bookworm-slim', labWorkspacePolicy });
+    const submit = (command: string, id = chat.id) =>
+      runtime.submitMessage(id, '/lab workspace ' + command, select);
+    const run = async (command: string, allow = true, id = chat.id) => {
+      const { runId } = submit(command, id);
+      for (let i = 0; i < 600 && runtime.active(id) && !store.pendingInputs().length; i++)
+        await new Promise((r) => setTimeout(r, 40));
+      const approvals = store.pendingInputs();
+      assert.equal(
+        approvals.length,
+        1,
+        command + ' ' + JSON.stringify(store.eventsForRun(runId, ['tool.completed'])),
+      );
+      const approval = approvals[0];
+      assert.equal(approval.runId, runId);
+      assert.equal(approval.kind, 'approval');
+      const { payload } = approval;
+      assert.ok(payload.localLab && payload.forceManual && !payload.repeatableBinding);
+      assert.equal(payload.action, 'defensive-lab');
+      assert.equal(payload.check, 'workspace');
+      assert.equal(
+        payload.labLevel,
+        command.startsWith('export') ? 'export' : /^(show|list)\b/.test(command) ? 'read' : 'write',
+      );
+      assert.equal(payload.backend, 'docker');
+      assert.equal(payload.policy.network, 'deny');
+      assert.equal(payload.policy.workspace, 'snapshot');
+      assert.throws(() => runtime.inputs.answer(approval.id, '', true, true), {
+        code: 'APPROVAL_SCOPE',
+      });
+      runtime.inputs.answer(approval.id, '', allow, false);
+      for (let i = 0; i < 1000 && runtime.active(id) && !store.pendingInputs().length; i++)
+        await new Promise((r) => setTimeout(r, 40));
+      const result = store.runHeader(runId);
+      assert.equal(result.status, 'completed', command + ' ' + (result.error ?? result.status));
+      assert.equal(result.modelCalls, 0);
+      assert.equal(store.eventsForRun(runId, ['input.requested']).length, 1);
+      assert.equal(store.eventsForRun(runId, ['approval.reviewing', 'input.deferred']).length, 0);
+      const tools = store.eventsForRun(runId, ['tool.completed']);
+      assert.equal(tools.length, 1);
+      assert.equal(tools[0].data.name, 'research_lab');
+      const { outcome } = tools[0].data;
+      assert.equal(outcome.status, allow ? 'succeeded' : 'denied', command + ' ' + outcome.code);
+      if (!allow) assert.equal(outcome.executionStarted, false);
+      assert.equal(store.unknownEffects(id).length, 0);
+      const messages = store.eventsForRun(runId, ['user.message', 'assistant.message']);
+      assert.equal(messages.length, 2);
+      assert.deepEqual(projectHistory(messages, store.runMetadata(id)), []);
+      return { runId, text: String(messages[1].data.text) };
+    };
+
+    const blocked = { code: 'LAB_WORKSPACE_POLICY' };
+    policy('disabled');
+    assert.throws(() => submit('list'), blocked);
+    policy('inspect');
+    assert.throws(() => submit('create W37'), blocked);
+    policy('manage');
+    assert.throws(() => submit('export W37 json'), blocked);
+    assert.throws(() => submit('create W37 extra'), { code: 'LAB_SELECTION' });
+    assert.equal(store.runMetadata(chat.id).length, 0);
+    await run('create W37', false);
+    assert.deepEqual(lab.list(), []);
+    await run('create W37');
+    assert.equal(lab.get('W37')?.version, 1);
+    await run('asset W37 A7 yes yes no application');
+    const current = lab.get('W37');
+    assert.ok(current);
+    assert.equal(current.version, 2);
+    assert.deepEqual(current.data.assets, [
+      { id: 'A7', ownerAssigned: true, inScope: true, reviewed: false, kind: 'application' },
+    ]);
+    policy('inspect');
+    const show = await run('show W37');
+    assert.match(show.text, /\| 资产 \| 1 \|/);
+    const isolated = await run('list', true, other);
+    assert.doesNotMatch(isolated.text, /\b(?:W37|A7)\b/);
+    assert.deepEqual(new LabStore(store, 'p', other).list(), []);
+    policy('confirm-all');
+    const report = await run('export W37 json');
+    const token = /\/api\/lab\/exports\/([a-f0-9-]{36})/i.exec(report.text)?.[1];
+    assert.ok(token, 'A successful export must return a local download link');
+    const take = (id = chat.id, runId = report.runId) =>
+      takeLabExport(store, config, token, id, runId);
+    assert.throws(() => take(other), { code: 'LAB_EXPORT_GONE' });
+    assert.throws(() => take(chat.id, show.runId), { code: 'LAB_EXPORT_GONE' });
+    policy('manage');
+    assert.throws(() => take(), { code: 'LAB_EXPORT_SCOPE' });
+    policy('confirm-all');
+    const file = take();
+    assert.equal(file.fileName, 'lab-W37-v2.json');
+    assert.deepEqual(JSON.parse(file.body), current.data);
+    assert.throws(() => take(), { code: 'LAB_EXPORT_GONE' });
+    assert.deepEqual(lab.get('W37'), current);
+    assert.deepEqual(await readdir(folder), []);
+  },
+);

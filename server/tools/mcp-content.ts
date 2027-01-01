@@ -1,3 +1,4 @@
+import { isQuarantinedMcp } from '../../shared/lab-policy.js';
 import { z } from 'zod';
 import type { Conversation } from '../../shared/types.js';
 import { assert } from '../foundation/errors.js';
@@ -25,6 +26,12 @@ export function installMcpContent(registry: ToolRegistry) {
       );
       const server = c.config.get().mcp.find((s) => s.id === a.serverId && s.enabled);
       assert(server, 'MCP_DISABLED', 'MCP server is not enabled.');
+      assert(
+        c.run.commandMode !== 'lab' && !isQuarantinedMcp(server),
+        'MCP_LAB_SCOPE',
+        'Host MCP resources and prompts are unavailable for research sessions and restricted servers.',
+        403,
+      );
       assert(
         a.operation !== 'read' || a.uri,
         'MCP_URI',
@@ -95,6 +102,7 @@ export function installMcpContent(registry: ToolRegistry) {
       waitSeconds: z.number().min(0).max(30).default(0),
     }),
     run: async (a, c) => {
+      assert(c.run.commandMode !== 'lab', 'MCP_LAB_SCOPE', 'No host MCP jobs in a lab turn.', 403);
       assert(c.mcp.jobs, 'MCP_JOBS', 'MCP job service unavailable.');
       const scope = c.conversation.id;
       if (a.operation === 'list') return { content: JSON.stringify(c.mcp.jobs.list(scope)) };
@@ -116,7 +124,8 @@ export function installMcpContent(registry: ToolRegistry) {
     schema: z.object({ jobId: z.string() }),
     run: async (a, c) => {
       assert(
-        c.mcp.jobs &&
+        c.run.commandMode !== 'lab' &&
+          c.mcp.jobs &&
           c.run.depth === 0 &&
           !c.run.recoveryOnly &&
           c.conversation.permission !== 'read-only',

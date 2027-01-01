@@ -1,3 +1,6 @@
+import { workspaceIntent, parseLabWorkspace } from '../../shared/lab-workspace.js';
+import { prepareWorkspace, workspaceGate } from '../services/lab-workspace.js';
+import { labPathPattern, parseLabMcp } from '../../shared/lab-policy.js';
 import { existsSync, realpathSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
@@ -5,7 +8,7 @@ import type { Conversation, Settings, ToolResult } from '../../shared/types.js';
 import type { ToolContext } from '../contracts/tool-context.js';
 import type { ToolRegistry } from './registry.js';
 import { approvalSnapshot } from './approval-snapshot.js';
-import { NotStartedError } from '../foundation/errors.js';
+import { AppError, NotStartedError } from '../foundation/errors.js';
 import { guardApprovedInstructions, humanInput } from '../services/message-source.js';
 import { execute, prepareCommand } from '../services/process.js';
 import {
@@ -27,15 +30,15 @@ const schema = z
       .enum(labChecks)
       .default('sample')
       .describe(
-        'isolation = local container checks, sample = synthetic package example. package or tsconfig also requires a file path explicitly named by the user.',
+        'isolation or sample, package or tsconfig for an explicitly named project file. workspace, mcp-sample and mcp-inventory are reserved for exact local /lab mcp selections.',
       ),
     path: z
       .string()
       .max(256)
-      .regex(/^(?:@(?:[0-9]|1[01])\/)?(?:[\p{L}\p{N}_-]{1,60}\/){0,8}(?:package|tsconfig)\.json$/u)
+      .regex(labPathPattern)
       .optional()
       .describe(
-        'One project-relative package.json or tsconfig.json. UTF-8 strict JSON, 128 KiB maximum. No other paths, scripts or commands.',
+        'One project-relative package.json, tsconfig.json or anonymized lab-inventory.json. Strict UTF-8 JSON, 128 KiB maximum.',
       ),
   })
   .strict();
@@ -55,6 +58,7 @@ function liveContext(c: ToolContext) {
     r.scheduledTaskId ||
     r.recoveryOnly ||
     r.controlTicket ||
+    r.recoveredFrom ||
     !live.projectId ||
     !c.files.roots.length ||
     live.id !== r.conversationId ||
@@ -73,6 +77,35 @@ function liveContext(c: ToolContext) {
   return { ...c, conversation: live };
 }
 function checkFile(c: ToolContext, { check, path }: Input) {
+  const events = c.store.eventsForRun(c.run.id, ['user.message']).filter(humanInput);
+  const text0 = String(events[0]?.data.text ?? '');
+  if (check === 'workspace' || workspaceIntent(text0)) {
+    const cmd = parseLabWorkspace(text0);
+    if (
+      check !== 'workspace' ||
+      events.length !== 1 ||
+      !cmd ||
+      events[0].data.steering ||
+      events[0].data.attachments?.length ||
+      (cmd.action === 'import' ? cmd.args[0] : undefined) !== path
+    )
+      fail('Select one lab workspace action explicitly in the local composer.');
+    workspaceGate(c, cmd);
+    return cmd;
+  }
+  const selected = parseLabMcp(text0);
+  if (check === 'mcp-sample' || check === 'mcp-inventory' || selected) {
+    if (
+      events.length !== 1 ||
+      !selected ||
+      events[0].data.steering ||
+      events[0].data.attachments?.length ||
+      selected.check !== check ||
+      (selected.check === 'mcp-inventory' ? selected.path : undefined) !== path
+    )
+      fail('Choose a single matching built-in MCP check explicitly in this local turn.');
+    return;
+  }
   if (check === 'sample' || check === 'isolation') {
     if (path !== undefined) fail('Built-in fixtures cannot receive a project file.');
     return;
@@ -144,20 +177,35 @@ const drivers: Drivers = { prepare: prepareCommand, execute };
 
 export async function runLab(a: Input, c: ToolContext, io: Drivers = drivers): Promise<ToolResult> {
   const live = liveContext(c);
-  checkFile(c, a);
+  const workspace = checkFile(c, a);
+  const initialPolicy = c.config.get().labWorkspacePolicy;
+  const mcp = a.check === 'mcp-sample' || a.check === 'mcp-inventory';
+  if (mcp || workspace) {
+    // Claim before the first await. A refusal, timeout or concurrent request
+    // cannot create another launch or a second approval for the same turn.
+    if (c.store.eventsForRun(c.run.id, ['lab.selected']).length)
+      fail('This selection was already used. Start a fresh local /lab turn.');
+    c.store.event(c.run.conversationId, c.run.id, 'lab.selected', { check: a.check });
+  }
   const approved = approvalSnapshot(c);
   const instruction = guardApprovedInstructions(c.store, c.conversation.id);
   const validate = () => {
     approved();
     instruction();
     liveContext(c);
+    if (workspace) {
+      workspaceGate(c, workspace);
+      if (c.config.get().labWorkspacePolicy !== initialPolicy)
+        throw new NotStartedError('LAB_CHANGED', 'Workspace permission changed.');
+    }
   };
   const settings = isolatedSettings(c);
   validate();
   await checkRules(live, a);
   if (a.path) await enforceActionPolicy(live, 'read_file', { path: a.path });
   validate();
-  const input = await labInput(a.check, a.path, c.files);
+  const plan = workspace ? await prepareWorkspace(c, workspace) : undefined;
+  const input = plan ?? (await labInput(a.check, a.path, c.files));
   validate();
   // Only inspect the user's configured local daemon and image. No pull, no host launch.
   checkCli(c.files.roots);
@@ -192,13 +240,21 @@ export async function runLab(a: Input, c: ToolContext, io: Drivers = drivers): P
       checkedFile: a.path,
       sourceSha256: input.digest,
       probeSha256: labProgramHash,
-      reason:
-        '安全研究模式 · ' +
-        a.check +
-        '。离线临时容器只接收内置检查程序和布尔值，不会运行或挂载项目。' +
-        (a.path
-          ? '所选配置 ' + a.path + '，SHA-256 ' + input.digest + '。'
-          : '仅使用合成样例或环境自检。'),
+      ...(workspace
+        ? { labLevel: workspace.level, labOperation: workspace.action, labWorkspace: workspace.key }
+        : {}),
+      reason: plan
+        ? plan.reason
+        : mcp
+          ? '安全研究 · 单次内置 MCP。仅在断网临时 Docker 内分析' +
+            (a.path ? a.path + ' 的匿名检查标记（SHA-256 ' + input.digest + '）' : '合成清单') +
+            '。不挂载项目，不加载外部脚本，不调用对话模型。确认仅本次有效。'
+          : '安全研究模式 · ' +
+            a.check +
+            '。离线临时容器只接收内置检查程序和布尔值，不会运行或挂载项目。' +
+            (a.path
+              ? '所选配置 ' + a.path + '，SHA-256 ' + input.digest + '。'
+              : '仅使用合成样例或环境自检。'),
     },
     c.signal,
   );
@@ -208,21 +264,16 @@ export async function runLab(a: Input, c: ToolContext, io: Drivers = drivers): P
   try {
     validate();
     checkCli(c.files.roots);
-    const execution = await io.execute(
-      labCommand,
-      stage.folder,
-      c.signal,
-      timeout * 1000,
-      settings,
-      undefined,
-      undefined,
-      {
+    const execution = await io
+      .execute(labCommand, stage.folder, c.signal, timeout * 1000, settings, undefined, undefined, {
         policyDigest,
         validateSources: async (snapshot) => {
           await stage.verify(snapshot);
           validate();
           await checkRules(liveContext(c), a);
-          const verified = await labInput(a.check, a.path, c.files);
+          const verified = workspace
+            ? await prepareWorkspace(c, workspace)
+            : await labInput(a.check, a.path, c.files);
           if (verified.digest !== input.digest || verified.projected !== input.projected)
             throw new NotStartedError(
               'LAB_CHANGED',
@@ -234,12 +285,23 @@ export async function runLab(a: Input, c: ToolContext, io: Drivers = drivers): P
           validate();
           c.beforeExecution?.();
         },
-      },
-    );
+      })
+      .catch((error: unknown) => {
+        if (c.signal.aborted || error instanceof NotStartedError) throw error;
+        if (error instanceof AppError && error.code === 'EXECUTION_OUTCOME_UNKNOWN')
+          throw new AppError(
+            'EXECUTION_OUTCOME_UNKNOWN',
+            'The disposable lab could not confirm cleanup. Do not retry automatically.',
+          );
+        throw new AppError(
+          'LAB_EXECUTION',
+          'No reliable lab result. Review the local Docker service before another check.',
+        );
+      });
     const uncertain = execution.aborted || execution.timedOut || execution.code === null;
     const report =
       !uncertain && execution.code === 0 && !execution.truncated
-        ? labReport(execution.stdout)
+        ? labReport(execution.stdout, mcp || !!plan?.usesMcp)
         : undefined;
     const ok = !!report?.observationsPassed;
     result = {
@@ -256,7 +318,7 @@ export async function runLab(a: Input, c: ToolContext, io: Drivers = drivers): P
       },
       content: JSON.stringify({
         check: a.check,
-        synthetic: !a.path,
+        synthetic: !a.path && !workspace,
         configSha256: input.digest,
         projectMounted: false,
         sourceCodeRun: false,
@@ -275,7 +337,6 @@ export async function runLab(a: Input, c: ToolContext, io: Drivers = drivers): P
             : 'Only observed runtime flags and explicitly declared configuration fields. No effective inherited configuration, external checks or security certification.',
       }),
     };
-    return result;
   } finally {
     try {
       await stage.dispose();
@@ -285,6 +346,31 @@ export async function runLab(a: Input, c: ToolContext, io: Drivers = drivers): P
       else c.store.event(c.conversation.id, c.run.id, 'lab.cleanup_pending', { callId: c.callId });
     }
   }
+  if (workspace && plan && result.outcome?.status === 'succeeded') {
+    const receipt = JSON.parse(result.content);
+    try {
+      validate();
+      if (receipt.cleanupWarning || receipt.report.review.length)
+        throw new AppError('LAB_WORKSPACE_UNVERIFIED', 'Workspace probe incomplete.');
+      await checkRules(liveContext(c), a);
+      validate();
+      const current = await prepareWorkspace(c, workspace);
+      validate();
+      if (current.digest !== plan.digest || current.projected !== plan.projected)
+        throw new AppError('LAB_CHANGED', 'Workspace source changed.');
+      // No awaits between the final check and the transactional publication.
+      const workspaceText = current.finish(receipt.report.inventory);
+      result.content = JSON.stringify({ ...receipt, workspaceText });
+    } catch (error) {
+      const code =
+        error instanceof AppError && error.code.startsWith('LAB_')
+          ? error.code
+          : 'LAB_WORKSPACE_UNVERIFIED';
+      result.outcome = { status: 'failed', code, executionStarted: true };
+      result.content = JSON.stringify({ ...receipt, workspaceError: code });
+    }
+  }
+  return result;
 }
 export function installResearchLab(registry: ToolRegistry) {
   registry.add({

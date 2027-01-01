@@ -5,11 +5,21 @@ import {
   choicesFor,
   isMode,
   parseCommand,
+  startsLabCommand,
   type CommandId,
   type Choice,
 } from '../commands';
 import { interactionTarget, type CommandMode } from '../../shared/command-modes';
 import type { UiState } from '../types';
+import { labMcpIntent, parseLabMcp } from '../../shared/lab-policy';
+import {
+  workspaceAllowed,
+  parseLabWorkspace,
+  workspaceIntent,
+  type LabWorkspacePolicy,
+} from '../../shared/lab-workspace';
+import { localLabOrigin } from '../api';
+import { LabHint } from './LabMcp';
 
 type Options = {
   draft: string;
@@ -19,6 +29,9 @@ type Options = {
   skills: UiState['skills'];
   adapters: readonly { builtin?: string; enabled: boolean }[];
   nativeDesktop?: boolean;
+  labProject: boolean;
+  labPolicy?: LabWorkspacePolicy;
+  labHasAttachments?: boolean;
   disabled: boolean;
   composing: boolean;
   onCommand?: (id: CommandId, argument?: string) => void;
@@ -33,6 +46,9 @@ export function useCommandMenu({
   skills,
   adapters,
   nativeDesktop,
+  labProject,
+  labPolicy,
+  labHasAttachments,
   disabled,
   composing,
   onCommand,
@@ -53,6 +69,19 @@ export function useCommandMenu({
   const open = active && (manual || !!rows.length);
   const selected = Math.min(index, rows.length - 1);
   const command = parseCommand(draft);
+  const malformedLab = startsLabCommand(draft) && command?.id !== 'lab';
+  const labMcp = labMcpIntent(draft);
+  const workspace = workspaceIntent(draft);
+  const labCommand = workspace ? parseLabWorkspace(draft) : undefined;
+  const labBlocked =
+    malformedLab ||
+    (workspace &&
+      (!labProject ||
+        !localLabOrigin() ||
+        !labCommand ||
+        !workspaceAllowed(labPolicy, labCommand.level))) ||
+    (command?.id === 'lab' &&
+      (!!labHasAttachments || (labMcp && (!labProject || !parseLabMcp(draft)))));
   const focus = () => requestAnimationFrame(() => input.current?.focus());
   const close = () => {
     setManual(false);
@@ -119,7 +148,7 @@ export function useCommandMenu({
       select(0);
       return;
     }
-    const keep = manual && (!command || command.task) ? draft : '';
+    const keep = manual && !startsLabCommand(draft) && (!command || command.task) ? draft : '';
     close();
     if (isMode(id) && (complete || !['swarm', 'computer'].includes(id))) {
       const task = parseCommand(keep)?.task ?? keep;
@@ -159,6 +188,7 @@ export function useCommandMenu({
     !(adapter === 'computer' && nativeDesktop) &&
     !adapters.some((s) => s.builtin === adapter && s.enabled);
   function submit() {
+    if (labBlocked) return true;
     if (!command) return false;
     if (!command.task || argumentCommands.has(command.id)) {
       choose(command);
@@ -179,6 +209,7 @@ export function useCommandMenu({
   const title = zh ? '指令' : 'Commands';
   return {
     submit,
+    labBlocked,
     missing,
     mode,
     local: !!command && (!command.task || argumentCommands.has(command.id)),
@@ -265,9 +296,31 @@ export function useCommandMenu({
             </div>
           </div>
         )}
+        {!open && malformedLab && (
+          <div className="command-hint" role="status">
+            {zh
+              ? '请从行首输入小写 /lab，防止作为普通消息发送。'
+              : 'Start with lowercase /lab at the beginning of the line.'}
+          </div>
+        )}
         {!open && command && isMode(command.id) && (
           <div className="command-hint">
-            {missing ? (
+            {command.id === 'lab' ? (
+              <LabHint
+                zh={zh}
+                draft={draft}
+                task={command.task}
+                project={labProject}
+                policy={labPolicy}
+                attachments={!!labHasAttachments}
+                running={!!running}
+                disabled={disabled || composing}
+                fill={(value) => {
+                  setDraft(value);
+                  focus();
+                }}
+              />
+            ) : missing ? (
               <button
                 type="button"
                 className="command-setup"
@@ -293,10 +346,22 @@ export function useCommandMenu({
             <button
               type="button"
               onClick={() => {
-                setDraft(command.task);
+                setDraft(labMcp || workspace ? '/lab ' : command.task);
                 focus();
               }}
-              aria-label={zh ? '取消指令，保留任务描述' : 'Remove command and keep task'}
+              aria-label={
+                workspace
+                  ? zh
+                    ? '取消工作区选择'
+                    : 'Clear workspace selection'
+                  : labMcp
+                    ? zh
+                      ? '取消 MCP 选择'
+                      : 'Clear MCP selection'
+                    : zh
+                      ? '取消指令，保留任务描述'
+                      : 'Remove command and keep task'
+              }
             >
               <X size={13} />
             </button>

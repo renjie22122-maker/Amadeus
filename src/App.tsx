@@ -1,3 +1,4 @@
+import { workspaceAllowed } from '../shared/lab-workspace';
 import { useConversationDetail } from './hooks/useConversationDetail';
 import { useEventWindow } from './hooks/useEventWindow';
 import { useLiveEvents } from './hooks/useLiveEvents';
@@ -768,6 +769,18 @@ export function App() {
         .map((e) => [e.runId, e.id]),
     );
     const complete = new Set(currentRuns.filter((r) => r.status === 'completed').map((r) => r.id));
+    const labRuns = new Set(
+      currentRuns
+        .filter(
+          (r) =>
+            r.commandMode === 'lab' &&
+            r.status === 'completed' &&
+            !r.parentRunId &&
+            !r.scheduledTaskId &&
+            !r.controlTicket,
+        )
+        .map((r) => r.id),
+    );
     const delivered = (id: string) => complete.has(id) && finals.has(id);
     const processOpen = (id: string) => processIsOpen(expandedProcesses[id], delivered(id));
     const lastByRun = new Map(all.filter((e) => e.runId).map((e) => [e.runId, e.id]));
@@ -803,6 +816,22 @@ export function App() {
             zh={language === 'zh'}
             key={e.id}
             event={e}
+            labReport={
+              !!e.runId &&
+              labRuns.has(e.runId) &&
+              conversation?.id === e.conversationId &&
+              !!conversation?.projectId &&
+              !conversation.archived &&
+              !conversation.allowedTools &&
+              conversation.permission !== 'read-only' &&
+              !!state &&
+              workspaceAllowed(state.settings.labWorkspacePolicy, 'export') &&
+              !conversation.remoteChatOnly &&
+              !conversation.remoteMemoryOnly &&
+              !conversation.remoteSharedKnowledge &&
+              !conversation.parentId &&
+              !conversation.isolationId
+            }
             onPreviewResult={(text) => {
               if (selectedRef.current !== selected) return false;
               if (draft.length + text.length + 2 > 100000) {

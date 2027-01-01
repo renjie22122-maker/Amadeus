@@ -1,3 +1,4 @@
+import { isQuarantinedMcp } from '../../shared/lab-policy.js';
 import { assert } from '../foundation/errors.js';
 import { join } from 'node:path';
 import type { Conversation, Profile, Run } from '../../shared/types.js';
@@ -20,10 +21,29 @@ export function createRuntimeServices(
   resolveProvider: (p: Profile, run: Run) => ModelProvider,
   filesForConversation: (c: Conversation) => Promise<FileScope>,
 ) {
-  const mcp = new McpHub(join(directory, 'browser-sessions'), store);
+  // Jobs outlive individual turns. Apply the current restrictions even to
+  // existing receipts without cloning all settings once per historical job.
+  let restrictedIds: Set<string> | undefined;
+  let revision: number | undefined;
+  const mcp = new McpHub(join(directory, 'browser-sessions'), store, (id) => {
+    if (!restrictedIds || revision !== config.revision) {
+      restrictedIds = new Set(
+        config
+          .get()
+          .mcp.filter(isQuarantinedMcp)
+          .map((s) => s.id),
+      );
+      revision = config.revision;
+    }
+    return restrictedIds.has(id);
+  });
   mcp.jobs!.configureRecovery(async (job, signal, update) => {
     const server = config.get().mcp.find((s) => s.id === job.serverId);
-    assert(server, 'MCP_RECOVERY_DENIED', 'MCP server is no longer configured.');
+    assert(
+      server && !isQuarantinedMcp(server),
+      'MCP_RECOVERY_DENIED',
+      'MCP server is unavailable.',
+    );
     const validate = () => {
       const conversation = store.get<Conversation>('conversation', job.conversationId);
       assert(

@@ -1,4 +1,6 @@
 import { SpecialistsPanel } from './SpecialistsPanel';
+import type { Settings } from '../../shared/types';
+import { isQuarantinedMcp } from '../../shared/lab-policy';
 import { ActionRulesPanel } from './ActionRulesPanel';
 export function ToolEcosystemSettings({ value, setValue, zh }: any) {
   return (
@@ -177,8 +179,10 @@ export function ToolEcosystemSettings({ value, setValue, zh }: any) {
 }
 
 export function BuiltinAdapters({ value, setValue, zh }: any) {
+  const indexOf = (builtin: 'computer' | 'browser') =>
+    (value.mcp as Settings['mcp']).findIndex((s) => !isQuarantinedMcp(s) && s.builtin === builtin);
   const select = (builtin: 'computer' | 'browser') => {
-    const index = value.mcp.findIndex((s: { builtin?: string }) => s.builtin === builtin);
+    const index = indexOf(builtin);
     const id = 'mcp-enabled-' + (index < 0 ? value.mcp.length : index);
     if (index < 0)
       setValue({
@@ -220,7 +224,7 @@ export function BuiltinAdapters({ value, setValue, zh }: any) {
               : zh
                 ? '内置浏览器'
                 : 'Browser';
-          const exists = value.mcp.some((s: { builtin?: string }) => s.builtin === builtin);
+          const exists = indexOf(builtin) >= 0;
           return (
             <button type="button" key={builtin} onClick={() => select(builtin)}>
               {(exists ? (zh ? '配置' : 'Configure') : zh ? '添加' : 'Add') + ' ' + label}

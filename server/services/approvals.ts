@@ -98,6 +98,8 @@ export class Inputs {
     options: { id?: string; background?: boolean } = {},
   ): Promise<string> {
     if (signal.aborted) throw abortError();
+    const localLab = run.commandMode === 'lab';
+    if (localLab) payload = { ...payload, forceManual: true, localLab: true };
     const followup = followupDecision(this.store, run, kind, payload);
     if (followup === 'skip')
       throw new NotStartedError(
@@ -131,6 +133,7 @@ export class Inputs {
     };
     const conversation = this.store.maybe<Conversation>('conversation', run.conversationId);
     const continuous =
+      !localLab &&
       !requestedReview &&
       conversation?.permission === 'auto' &&
       conversation.continuousReview === true;
@@ -340,7 +343,7 @@ export class Inputs {
       409,
     );
     assert(
-      !remember || (allow && q.kind === 'approval'),
+      !remember || (allow && q.kind === 'approval' && !q.payload.localLab),
       'APPROVAL_SCOPE',
       'Only an allowed approval can be remembered.',
     );

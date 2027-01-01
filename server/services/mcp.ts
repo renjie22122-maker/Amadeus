@@ -1,3 +1,4 @@
+import { isQuarantinedMcp } from '../../shared/lab-policy.js';
 import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,9 +22,10 @@ export class McpHub {
   constructor(
     private stateDirectory?: string,
     store?: Store,
+    private readonly restrictedId?: (serverId: string) => boolean,
   ) {
     if (stateDirectory) this.oauth = new McpOAuth(join(stateDirectory, 'oauth'));
-    if (store) this.jobs = new McpJobs(store);
+    if (store) this.jobs = new McpJobs(store, this.restrictedId);
   }
   private clients = new Map<
     string,
@@ -128,6 +130,14 @@ export class McpHub {
   }
   private connecting = new Map<string, { fingerprint: string; promise: Promise<Client> }>();
   private credentials(server: Settings['mcp'][number]) {
+    // All stdio/HTTP connections, including cached clients, catalogs and recovery,
+    // pass here before resolving host secrets or opening a transport.
+    assert(
+      !isQuarantinedMcp(server) && !this.restrictedId?.(server.id),
+      'MCP_LAB_SCOPE',
+      'Restricted servers cannot use the host MCP transport.',
+      403,
+    );
     const read = (name: string) => {
       assert(
         /^[A-Za-z_][A-Za-z0-9_]*$/.test(name),

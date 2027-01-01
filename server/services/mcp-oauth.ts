@@ -1,3 +1,4 @@
+import { isQuarantinedMcp } from '../../shared/lab-policy.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -46,6 +47,12 @@ export class McpOAuth {
       : undefined,
   ) {}
   private key(server: Server) {
+    assert(
+      !isQuarantinedMcp(server),
+      'MCP_LAB_SCOPE',
+      'OAuth unavailable for restricted servers.',
+      403,
+    );
     return createHash('sha256')
       .update(JSON.stringify([server.id, server.url, server.oauth]))
       .digest('hex');

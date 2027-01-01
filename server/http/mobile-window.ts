@@ -1,3 +1,4 @@
+import type { AgentEvent, PendingInput } from '../../shared/types.js';
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import type { Store } from '../storage/store.js';
@@ -22,9 +23,63 @@ function intact<T>(data: T) {
   );
   return data;
 }
+// Apply the same visibility checks before LIMIT, pagination and cursor
+// calculation. A local-only report must not push the last visible row off a page.
+const mobileEvent = `NOT EXISTS (
+  SELECT 1 FROM run_metadata AS r
+  WHERE r.id=events.run_id AND json_extract(r.data,'$.commandMode')='lab'
+)`;
+const mobileMessage = "type IN ('user.message','assistant.message') AND " + mobileEvent;
+
+export function mobileInputs(store: Store, conversationId: string) {
+  return store.db
+    .prepare(
+      `SELECT id,json_extract(data,'$.kind') AS kind FROM records
+    WHERE kind='input' AND json_extract(data,'$.status')='pending'
+    AND json_extract(data,'$.conversationId')=?
+    AND coalesce(json_extract(data,'$.payload.localLab'),0)=0
+    AND NOT EXISTS (
+      SELECT 1 FROM run_metadata AS r
+      WHERE r.id=json_extract(records.data,'$.runId') AND json_extract(r.data,'$.commandMode')='lab'
+    )
+    ORDER BY rowid LIMIT 100`,
+    )
+    .all(conversationId);
+}
+
+export function mobileInputVisible(store: Store, input: PendingInput) {
+  return (
+    !input.payload?.localLab &&
+    (!input.runId || store.maybeRunHeader(input.runId)?.commandMode !== 'lab')
+  );
+}
+
+export function mobileEvents(store: Store, conversationId: string): AgentEvent[] {
+  const rows = store.db
+    .prepare(
+      `SELECT id,conversation_id AS conversationId,run_id AS runId,type,data,created_at AS createdAt
+    FROM events WHERE conversation_id=? AND type IN ('user.message','assistant.message','run.status')
+    AND ${mobileEvent} ORDER BY id DESC LIMIT 80`,
+    )
+    .all(conversationId) as unknown as (Omit<AgentEvent, 'data'> & { data: string })[];
+  return rows.reverse().map((row) => ({ ...row, data: JSON.parse(row.data) }));
+}
+
+export function mobileLastReply(store: Store, conversationId: string) {
+  return (
+    store.db
+      .prepare(
+        "SELECT id FROM events WHERE conversation_id=? AND type='assistant.message' AND " +
+          mobileEvent +
+          ' ORDER BY id DESC LIMIT 1',
+      )
+      .get(conversationId)?.id ?? null
+  );
+}
+
 export function mobileWindow(store: Store, conversation: string, raw: unknown) {
   const { before, known } = windowQuery.parse(raw);
-  const types = "type IN ('user.message','assistant.message')";
+  const types = mobileMessage;
   const newest = Number(
     store.db
       .prepare(
@@ -81,7 +136,8 @@ export function mobileRoutes(
     const { id, offset } = z.object({ id: cursor, offset: cursor.default(0) }).parse(req.query);
     const row = store.db
       .prepare(
-        "SELECT substr(json_extract(data,'$.text'),?,8193) AS txt FROM events WHERE conversation_id=? AND id=? AND type IN ('user.message','assistant.message')",
+        "SELECT substr(json_extract(data,'$.text'),?,8193) AS txt FROM events WHERE conversation_id=? AND id=? AND " +
+          mobileMessage,
       )
       .get(offset + 1, c.id, id);
     assert(row, 'NOT_FOUND', 'Message unavailable.', 404);
@@ -91,9 +147,11 @@ export function mobileRoutes(
   app.get('/v1/pending', async (req) => {
     const { c } = context(req, ['approve']);
     const { id } = z.object({ id: z.string().min(1).max(128) }).parse(req.query);
-    const pending = store.maybe<import('../../shared/types.js').PendingInput>('input', id);
+    const pending = store.maybe<PendingInput>('input', id);
     assert(
-      pending?.conversationId === c.id && pending.status === 'pending',
+      pending?.conversationId === c.id &&
+        pending.status === 'pending' &&
+        mobileInputVisible(store, pending),
       'SCOPE',
       'Refresh pending items.',
       409,
@@ -104,33 +162,42 @@ export function mobileRoutes(
     const { c, d } = context(req);
     const last = store.db
       .prepare(
-        "SELECT id FROM run_metadata WHERE conversation_id=? AND json_extract(data,'$.parentRunId') IS NULL ORDER BY created_at DESC,rowid DESC LIMIT 1",
+        `SELECT id,(SELECT id FROM run_metadata WHERE conversation_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1) AS latest
+         FROM run_metadata WHERE conversation_id=? AND json_extract(data,'$.parentRunId') IS NULL
+         AND json_extract(data,'$.commandMode') IS NOT 'lab' ORDER BY created_at DESC,rowid DESC LIMIT 1`,
       )
-      .get(c.id);
+      .get(c.id, c.id);
     const run = last && store.runHeader(String(last.id));
     // Use the same primary plan and evidence projection as the transcript.
     // Expired checks remain pending even when the raw row says "done".
     const current = run && store.maybe<Board>('task-board', run.id);
-    const board = current?.tasks.length
-      ? current
-      : run
-        ? previousPlans(store, c.id, run.id).next().value
-        : undefined;
+    let board = current?.tasks.length ? current : undefined;
+    if (!board && run) {
+      for (const prior of previousPlans(store, c.id, run.id)) {
+        if (store.runHeader(prior.id).commandMode !== 'lab') {
+          board = prior;
+          break;
+        }
+      }
+    }
     const tasks = board
       ? reviewedTasks(service.runtime, c, store.runHeader(board.id), board).tasks
       : [];
     const available =
       run?.status === 'interrupted' &&
       d.scopes.includes('approve') &&
+      last?.latest === run.id &&
       !store.maybe('deferred-response', run.id);
     const deferred = available
-      ? outstanding(store, run).map(({ item }) => ({
-          id: item.id,
-          kind: item.kind,
-          label: String(
-            item.payload.reason || item.payload.question || item.payload.action || item.kind,
-          ).slice(0, 240),
-        }))
+      ? outstanding(store, run)
+          .filter(({ item }) => mobileInputVisible(store, item))
+          .map(({ item }) => ({
+            id: item.id,
+            kind: item.kind,
+            label: String(
+              item.payload.reason || item.payload.question || item.payload.action || item.kind,
+            ).slice(0, 240),
+          }))
       : [];
     return intact({
       source: board?.id,
@@ -153,6 +220,14 @@ export function mobileRoutes(
   });
   app.post('/v1/deferred', async (req) => {
     const { c } = context(req, ['approve', 'message']);
+    const { runId } = z.object({ runId: z.string().min(1).max(128) }).parse(req.body);
+    const run = store.maybeRunHeader(runId);
+    assert(
+      run && run.conversationId === c.id && run.commandMode !== 'lab',
+      'SCOPE',
+      'Unavailable on this device.',
+      403,
+    );
     return continueDeferred(service.runtime, c.id, req.body);
   });
 }

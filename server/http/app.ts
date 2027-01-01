@@ -22,6 +22,7 @@ import { deliverFile } from '../services/file-delivery.js';
 import { tokenActivityRoutes } from './token-activity.js';
 import { memoryReviewViews } from '../services/memory-conflict-review.js';
 import { ChatConnections } from '../services/chat-connections.js';
+import { labExportRoutes } from './lab-exports.js';
 import { mcpRoutes } from './mcp.js';
 import { ChatTransports } from '../services/chat-transports.js';
 import { chatConnectionRoutes } from './chat-connections.js';
@@ -197,6 +198,7 @@ export async function createApp(options: { directory: string; dist?: string; run
   );
   mediaRoutes(app, runtime);
   mcpRoutes(app, runtime);
+  labExportRoutes(app, runtime);
   tokenActivityRoutes(app, store.path);
   runtime.media.start();
   const build = buildIdentity();
@@ -321,11 +323,7 @@ export async function createApp(options: { directory: string; dist?: string; run
       error: j.error,
       updatedAt: j.updatedAt,
     })),
-    mcp: store.list<any>('mcp-job').map(({ result, recovery, ...job }) => ({
-      ...job,
-      resumable:
-        !!recovery && !!job.remoteTask && job.status !== 'completed' && !job.cancellationRequested,
-    })),
+    mcp: runtime.mcp.jobs?.listAll() ?? [],
     teams: store.list<any>('team-space').map((j) => ({ id: j.id, status: j.status })),
   }));
 

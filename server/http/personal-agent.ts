@@ -1,4 +1,11 @@
-import { mobileWindow, mobileRoutes } from './mobile-window.js';
+import {
+  mobileWindow,
+  mobileRoutes,
+  mobileInputs,
+  mobileInputVisible,
+  mobileEvents,
+  mobileLastReply,
+} from './mobile-window.js';
 import { composerPredictionRoute } from './composer-prediction.js';
 import { runReceipt } from '../services/run-receipt.js';
 import { dotStatusReader } from '../services/dot-status.js';
@@ -68,22 +75,20 @@ export function createPersonalGateway(
       const d = device(req);
       service.require(d, 'read');
       const c = service.conversation(d, req.query.conversationId);
+      const streams = [...(service.runtime.streams?.entries() || [])]
+        .filter(([key, stream]) => {
+          if (stream.conversationId !== c.id) return false;
+          const run = service.store.maybeRunHeader(key);
+          return run?.conversationId === c.id && run.commandMode !== 'lab';
+        })
+        .map(([, stream]) => ({ messageId: stream.messageId, text: stream.text.slice(-30000) }));
       if (req.query.compact === '1') {
-        const stream = [...(service.runtime.streams?.values() || [])].find(
-          (s) => s.conversationId === c.id,
-        );
         const recent = service.store.db
           .prepare(
-            "SELECT id,created_at AS createdAt,json_extract(data,'$.status') AS status FROM run_metadata WHERE conversation_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
+            "SELECT id,created_at AS createdAt,json_extract(data,'$.status') AS status FROM run_metadata WHERE conversation_id=? AND json_extract(data,'$.commandMode') IS NOT 'lab' ORDER BY created_at DESC,rowid DESC LIMIT 1",
           )
           .all(c.id);
-        const inputs = d.scopes.includes('approve')
-          ? service.store.db
-              .prepare(
-                "SELECT id,json_extract(data,'$.kind') AS kind FROM records WHERE kind='input' AND json_extract(data,'$.status')='pending' AND json_extract(data,'$.conversationId')=? ORDER BY rowid LIMIT 100",
-              )
-              .all(c.id)
-          : [];
+        const inputs = d.scopes.includes('approve') ? mobileInputs(service.store, c.id) : [];
         return {
           compact: true,
           conversation: {
@@ -95,7 +100,7 @@ export function createPersonalGateway(
           },
           runs: recent,
           inputs,
-          streams: stream ? [{ messageId: stream.messageId, text: stream.text.slice(-30000) }] : [],
+          streams: streams.slice(0, 1),
           ...mobileWindow(service.store, c.id, req.query),
         };
       }
@@ -111,21 +116,18 @@ export function createPersonalGateway(
           reasoning: c.reasoning,
           webSearch: c.webSearch !== false,
         },
-        streams: [...(service.runtime.streams?.values() || [])]
-          .filter((s) => s.conversationId === c.id)
-          .map((s) => ({ messageId: s.messageId, text: s.text.slice(-30000) })),
+        streams,
         goals: s.goals.filter((g) => g.conversationId === d.conversationId),
-        events: service.store.selectedEvents(
-          c.id,
-          ['user.message', 'assistant.message', 'run.status'],
-          80,
-        ),
+        events: mobileEvents(service.store, c.id),
         runs: service.store
           .runMetadata(c.id)
+          .filter((r) => r.commandMode !== 'lab')
           .slice(-10)
           .map(({ id, status, createdAt }) => ({ id, status, createdAt })),
         inputs: d.scopes.includes('approve')
-          ? service.store.pendingInputs().filter((q) => q.conversationId === c.id)
+          ? service.store
+              .pendingInputs()
+              .filter((q) => q.conversationId === c.id && mobileInputVisible(service.store, q))
           : [],
         device: { id: d.id, name: d.name, scopes: d.scopes },
       };
@@ -305,7 +307,17 @@ export function createPersonalGateway(
     const d = device(req);
     service.require(d, 'stop');
     const b = z.object({ conversationId: z.string().optional() }).parse(req.body);
-    service.runtime.stop(service.conversation(d, b.conversationId).id);
+    const c = service.conversation(d, b.conversationId);
+    const active = service.runtime.active(c.id);
+    if (active) {
+      assert(
+        active.conversationId === c.id && active.commandMode !== 'lab',
+        'SCOPE',
+        'Unavailable on this device.',
+        403,
+      );
+      service.runtime.stop(active.id);
+    }
     return { ok: true };
   });
   app.post('/v1/input', async (req) => {
@@ -319,7 +331,12 @@ export function createPersonalGateway(
       })
       .parse(req.body);
     const input = service.store.pendingInputs().find((q) => q.id === body.id);
-    assert(input, 'SCOPE', 'Input is no longer pending in this conversation.', 403);
+    assert(
+      input && mobileInputVisible(service.store, input),
+      'SCOPE',
+      'Input is unavailable on this device.',
+      403,
+    );
     service.conversation(d, input.conversationId);
     service.runtime.inputs.answer(body.id, body.answer || '', body.allow ?? false, false);
     return { ok: true };
@@ -356,12 +373,12 @@ export function createPersonalGateway(
       capabilities: d.scopes.includes('device-control') ? capabilities : [],
       lastSeenAt: Date.now(),
     });
-    const last = d.scopes.includes('read')
-      ? service.store.selectedEvents(d.conversationId, ['assistant.message'], 1).at(-1)
-      : undefined;
+    const latestEventId = d.scopes.includes('read')
+      ? mobileLastReply(service.store, d.conversationId)
+      : null;
     return {
       command: d.scopes.includes('device-control') ? commands.claim(d) : null,
-      latestEventId: last?.id || null,
+      latestEventId,
     };
   });
   app.post<{ Params: { id: string } }>('/v1/device/results/:id', async (req) => {

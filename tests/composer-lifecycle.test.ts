@@ -106,6 +106,12 @@ test('draft recovery, idempotent retry and microphone teardown survive a convers
     await mount();
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     const field = page.locator('textarea');
+    // An old composer without the mode envelope must never route a lab draft as chat.
+    await field.fill('/lab workspace list');
+    await button('Send').click();
+    assert.equal(await field.inputValue(), '/lab workspace list');
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('amadeus.pending.first')), null);
+    assert.equal(posts.length, 0);
     await field.fill('draft');
     await button('Continue').click();
     await page.waitForFunction(

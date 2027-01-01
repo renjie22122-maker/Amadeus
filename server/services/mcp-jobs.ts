@@ -1,3 +1,4 @@
+import { isReservedLabId } from '../../shared/lab-policy.js';
 import type { Run } from '../../shared/types.js';
 import { Store, id } from '../storage/store.js';
 import { assert, AppError } from '../foundation/errors.js';
@@ -47,7 +48,22 @@ export class McpJobs {
         !!recovery && !!job.remoteTask && job.status !== 'completed' && !job.cancellationRequested,
     };
   }
-  constructor(private store: Store) {
+  // Run mode is immutable. Resolve it once per historical run, even if the
+  // original research adapter was renamed, removed or reconfigured.
+  private readonly labOrigins = new Map<string, boolean>();
+  private restricted(job: Pick<Job, 'runId' | 'serverId'>) {
+    if (isReservedLabId(job.serverId) || this.restrictedId?.(job.serverId)) return true;
+    if (!this.labOrigins.has(job.runId)) {
+      const origin = this.store.maybeRunHeader(job.runId);
+      if (!origin) return true;
+      this.labOrigins.set(job.runId, origin.commandMode === 'lab');
+    }
+    return this.labOrigins.get(job.runId);
+  }
+  constructor(
+    private store: Store,
+    private readonly restrictedId?: (id: string) => boolean,
+  ) {
     this.events.setMaxListeners(100);
     for (const job of store.list<Job>('mcp-job').filter((j) => j.status === 'running')) {
       job.status = 'unknown';
@@ -59,22 +75,25 @@ export class McpJobs {
   get(scope: string, key: string) {
     const job = this.store.get<Job>('mcp-job', key);
     assert(
-      job.conversationId === scope,
+      job.conversationId === scope && !this.restricted(job),
       'MCP_JOB_SCOPE',
-      'MCP job belongs to another conversation.',
+      'MCP job unavailable in this scope.',
     );
     return this.publicJob(job);
   }
   list(scope: string) {
+    return this.listAll(scope);
+  }
+  listAll(scope?: string) {
     return this.store
       .list<Job>('mcp-job')
-      .filter((j) => j.conversationId === scope)
+      .filter((j) => (scope === undefined || j.conversationId === scope) && !this.restricted(j))
       .map(({ result, ...job }) => this.publicJob(job));
   }
   running(runId: string) {
     return this.store
       .list<Job>('mcp-job')
-      .filter((j) => j.runId === runId && j.status === 'running');
+      .filter((j) => j.runId === runId && j.status === 'running' && !this.restricted(j));
   }
   start(
     run: Run,
@@ -86,6 +105,12 @@ export class McpJobs {
     signal.throwIfAborted();
     assert(!this.closed, 'MCP_CLOSING', 'MCP jobs are shutting down.');
     assert(this.active.size < 32, 'MCP_JOB_LIMIT', 'Too many active MCP jobs.');
+    assert(
+      run.commandMode !== 'lab' && !this.restricted({ runId: run.id, serverId }),
+      'MCP_LAB_SCOPE',
+      'Restricted jobs cannot use the host MCP queue.',
+      403,
+    );
     const job: Job = {
       id: id(),
       conversationId: run.conversationId,
@@ -282,6 +307,7 @@ export class McpJobs {
       if (
         job.recovery &&
         job.remoteTask &&
+        !this.restricted(job) &&
         job.status !== 'completed' &&
         !job.cancellationRequested &&
         this.store.maybe('conversation', job.conversationId)

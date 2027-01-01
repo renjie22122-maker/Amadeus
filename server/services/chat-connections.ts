@@ -879,6 +879,7 @@ export class ChatConnections {
     for (const row of rows) {
       const q: PendingInput = JSON.parse(row.data);
       if (
+        q.payload.localLab ||
         !this.belongs(c, q.runId) ||
         this.store.db.prepare('SELECT 1 FROM chat_approval WHERE input_id=?').get(q.id)
       )
@@ -1006,6 +1007,7 @@ export class ChatConnections {
     const q = this.store.get<PendingInput>('input', ticket.input_id);
     assert(
       q.status === 'pending' &&
+        !q.payload.localLab &&
         this.approvalDigest(q) === ticket.digest &&
         q.payload.action !== 'resolve-effect',
       'CHAT_APPROVAL',

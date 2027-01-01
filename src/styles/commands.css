@@ -122,6 +122,69 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.lab-command {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+.lab-command .lab-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.lab-command .lab-choices button {
+  font-size: inherit;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+.lab-command .lab-choices button:hover {
+  border-color: var(--accent);
+}
+.lab-command.lab-workspace {
+  flex: 1;
+  max-height: min(38dvh, 18rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 3px;
+}
+.lab-workspace .lab-choices {
+  align-items: center;
+  color: var(--text);
+}
+.lab-workspace .lab-choices label {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 5px;
+  margin: 0;
+}
+.lab-workspace .lab-choices .lab-path {
+  flex: 1 1 17rem;
+}
+.lab-workspace .lab-choices :is(input, select) {
+  min-width: 0;
+  max-width: 100%;
+  width: auto;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  font: inherit;
+  padding: 5px;
+  background: var(--surface);
+  color: var(--text);
+}
+.lab-workspace .lab-choices input {
+  width: 6em;
+}
+.lab-workspace .lab-path input {
+  flex: 1;
+}
+.lab-workspace .lab-choices button {
+  color: var(--accent);
+}
 .composer .command-trigger {
   flex: none;
   padding: 4px;

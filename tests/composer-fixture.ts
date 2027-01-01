@@ -3,7 +3,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { chromium } from '@playwright/test';
 import { uiStyles } from './ui-styles.js';
-export async function composerFixture(t: TestContext) {
+export async function composerFixture(
+  t: TestContext,
+  options: { loopback?: boolean; extra?: string } = {},
+) {
+  const origin = options.loopback ? 'http://127.0.0.1:34567' : 'https://fixture.invalid';
   const edge = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
   let browser;
   try {
@@ -37,13 +41,13 @@ export async function composerFixture(t: TestContext) {
         const running=!!layout?.running;
         const zh=layout?.language!=='en';
         const profile={...model,name:layout?.name||'Mock',model:layout?.model||model.model};
-        const conversation={id:layout?.chat||'chat',profileId:model.id,permission:'ask',skillIds:[]};
-        const run={id:layout?.runId||'run',status:running?'running':'completed',conversationId:conversation.id};
+        const conversation={id:layout?.chat||'chat',projectId:layout?.projectId,profileId:model.id,permission:layout?.permission||'ask',skillIds:[]};
+        const run={id:layout?.runId||'run',status:running?'running':'completed',conversationId:conversation.id,commandMode:layout?.commandMode};
         const events=[{id:layout?.eventId||1,type:layout?.lastUser?'user.message':'assistant.message',
           runId:run.id,conversationId:conversation.id,data:{text:'Done',final:!running}}];
         return <Composer ready zh={zh} t={layout?translator(zh?'zh':'en'):k=>k} draft={draft} setDraft={setDraft}
           draftRef={useRef(null)} upload={useRef(null)}
-          state={{...state,settings:{...state.settings,profiles:[profile]}}} conversation={conversation} profile={profile}
+          state={{...state,settings:{...state.settings,profiles:[profile],labWorkspacePolicy:layout?.policy}}} conversation={conversation} profile={profile}
           running={running} detail={{conversation,events,teamSpace:layout?.member?{id:'team'}:null,attachments:[]}}
           run={run}
           onCommand={id=>window.commands.push(id)} send={async(_,mode)=>{window.modes.push(mode??null);window.sent.push(draft)}} action={fn=>fn()} />;
@@ -57,6 +61,7 @@ export async function composerFixture(t: TestContext) {
         return <><BuiltinAdapters value={value} setValue={setValue} zh/>{value.mcp.map((s,i)=><input key={s.id} id={'mcp-enabled-'+i} type="checkbox" readOnly checked={s.enabled}/>)}</>;
       }
       window.setup=()=>root.render(<Setup/>);
+      ${options.extra ?? ''}
     `,
       resolveDir: process.cwd(),
       loader: 'tsx',
@@ -82,7 +87,7 @@ export async function composerFixture(t: TestContext) {
   await page.route('**/*', (route) => {
     const req = route.request(),
       url = new URL(req.url());
-    if (url.origin !== 'https://fixture.invalid') return route.abort();
+    if (url.origin !== origin) return route.abort();
     if (req.isNavigationRequest())
       return route.fulfill({
         contentType: 'text/html',
@@ -106,7 +111,7 @@ export async function composerFixture(t: TestContext) {
     }
     return route.abort();
   });
-  await page.goto('https://fixture.invalid/');
+  await page.goto(origin + '/');
   await page.addStyleTag({
     content:
       uiStyles() +

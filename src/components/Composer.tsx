@@ -227,6 +227,7 @@ export function Composer({
     !conversation.remoteSharedKnowledge &&
     profile?.id === conversation.profileId &&
     run?.conversationId === conversation.id &&
+    run.commandMode !== 'lab' &&
     ready &&
     !limitedRun &&
     !modelSaving &&
@@ -335,6 +336,15 @@ export function Composer({
     input: draftRef,
     skills: state.skills,
     adapters: state.settings.mcp || [],
+    labPolicy: state.settings.labWorkspacePolicy,
+    labProject: !!(conversation
+      ? localChat &&
+        conversation.projectId &&
+        !conversation.remoteSharedKnowledge &&
+        !conversation.allowedTools &&
+        conversation.permission !== 'read-only'
+      : project),
+    labHasAttachments: attached,
     nativeDesktop: state.settings.desktopAssistant?.enabled,
     disabled: blocked || preview,
     composing,
@@ -344,6 +354,7 @@ export function Composer({
   });
   const canSend =
     !blocked &&
+    !menu.labBlocked &&
     (menu.local ||
       (!menu.missing &&
         !(running && menu.mode) &&
@@ -413,7 +424,7 @@ export function Composer({
             </button>
           </div>
         )}
-        {run && ['interrupted', 'failed'].includes(run.status) && (
+        {run && run.commandMode !== 'lab' && ['interrupted', 'failed'].includes(run.status) && (
           <button
             className="resume-button"
             disabled={blocked}

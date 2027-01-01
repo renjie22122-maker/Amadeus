@@ -1,4 +1,50 @@
 let csrf = '';
+export function localLabOrigin() {
+  return (
+    typeof window !== 'undefined' &&
+    window === window.top &&
+    ['http:', 'https:'].includes(window.location.protocol) &&
+    ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)
+  );
+}
+const labExportPath = /^\/api\/lab\/exports\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+export function canDownloadLabExport(path: string) {
+  return localLabOrigin() && labExportPath.test(path);
+}
+export async function downloadLabExport(
+  path: string,
+  source: { runId: string; conversationId: string },
+) {
+  if (!csrf || !canDownloadLabExport(path)) throw new Error('Unavailable');
+  const response = await fetch(path, {
+    method: 'POST',
+    mode: 'same-origin',
+    redirect: 'error',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+    body: JSON.stringify(source),
+    signal: AbortSignal.timeout(20000),
+  });
+  const name = response.headers
+    .get('Content-Disposition')
+    ?.match(/^attachment; filename="(lab-W[1-9]\d{0,3}-v\d+\.(?:json|md|csv))"$/)?.[1];
+  if (
+    !response.ok ||
+    !name ||
+    response.headers.get('Content-Type')?.split(';')[0] !== 'application/octet-stream'
+  )
+    throw new Error('Invalid export');
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(await response.blob());
+  try {
+    link.href = url;
+    link.download = name;
+    link.click();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+}
 const stateResponses = new Map<string, { etag: string; value: unknown }>();
 export function streamReadAloud(
   conversationId: string,

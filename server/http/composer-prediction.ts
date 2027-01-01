@@ -39,7 +39,7 @@ function context(service: PersonalAgent, input: z.infer<typeof schema>) {
     'Choose a local conversation.',
     403,
   );
-  if (!sourceRunId || c.profileId !== profileId) return;
+  if (!sourceRunId || c.profileId !== profileId || /^\s*\/lab\b/i.test(draft)) return;
   const { store, runtime } = service;
   const profile = runtime.config.profile(profileId);
   const target = input.destination;
@@ -64,6 +64,7 @@ function context(service: PersonalAgent, input: z.infer<typeof schema>) {
     const run = store.maybeRunHeader(key);
     if (
       run?.conversationId === id &&
+      run.commandMode !== 'lab' &&
       !run.parentRunId &&
       !run.scheduledTaskId &&
       !store.maybe('deferred-followup', key) &&

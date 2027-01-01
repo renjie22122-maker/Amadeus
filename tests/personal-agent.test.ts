@@ -751,3 +751,109 @@ test('local Dot can switch to a project without rebinding the primary identity o
   assert.equal((await app.inject('/api/personal/dot')).json().identity.conversationId, id);
   assert.equal(f.service.identity()?.conversationId, 'c');
 });
+
+test('mobile views exclude local research before cursors, pagination, pending approvals, streams and notification queries', async (t) => {
+  const f = fixture(t),
+    g = createPersonalGateway(f.service);
+  t.after(() => g.close());
+  const headers = {
+    authorization: 'Bearer ' + f.pair(['read', 'message', 'approve', 'stop']).token,
+  };
+  const get = (url: string) => g.inject({ url, headers });
+  const post = (url: string, payload: any) => g.inject({ method: 'POST', url, headers, payload });
+  const ordinary = f.store.put('run', {
+    id: 'ordinary',
+    conversationId: 'c',
+    status: 'running',
+    createdAt: 1,
+  });
+  const hidden = f.store.put('run', {
+    id: 'lab-private',
+    conversationId: 'c',
+    status: 'running',
+    createdAt: 2,
+    commandMode: 'lab',
+  });
+  const old = f.store.event('c', null, 'user.message', { text: 'head' });
+  for (let i = 0; i < 23; i++)
+    f.store.event('c', ordinary.id, 'assistant.message', { text: String(i) });
+  const visible = f.store.event('c', ordinary.id, 'assistant.message', { text: 'visible' });
+  const message = f.store.event('c', hidden.id, 'user.message', { text: 'lab-private command' });
+  for (let i = 0; i < 82; i++)
+    f.store.event('c', hidden.id, 'assistant.message', { text: 'lab-private report' });
+  f.store.event('c', hidden.id, 'run.status', { status: 'running' });
+  f.store.put('task-board', {
+    id: hidden.id,
+    revision: 1,
+    tasks: [{ id: 'lab-private', title: 'lab-private', status: 'pending' }],
+  });
+  f.runtime.streams = new Map(
+    [hidden, ordinary].map((r) => [
+      r.id,
+      { conversationId: 'c', messageId: r.id, text: r.id + ' delta' },
+    ]),
+  );
+  const pending = (id: string, runId: string, localLab?: boolean) =>
+    f.store.put('input', {
+      id,
+      conversationId: 'c',
+      runId,
+      status: 'pending',
+      kind: 'approval',
+      payload: { localLab, command: id },
+    });
+  pending('lab-private-legacy', hidden.id);
+  pending('lab-private-marked', ordinary.id, true);
+  pending('allow-normal', ordinary.id);
+  for (const url of ['/v1/state?compact=1', '/v1/state']) {
+    const response = await get(url);
+    assert.equal(response.statusCode, 200);
+    assert.doesNotMatch(response.body, /lab-private/);
+    const state = response.json();
+    assert.equal(state.events.at(-1).id, visible.id);
+    assert.equal(state.events.length, state.compact ? 24 : 25);
+    assert.deepEqual(
+      state.inputs.map((v: any) => v.id),
+      ['allow-normal'],
+    );
+    assert.deepEqual(state.streams, [{ messageId: 'ordinary', text: 'ordinary delta' }]);
+    assert.deepEqual(
+      state.runs.map((r: any) => r.id),
+      [ordinary.id],
+    );
+  }
+  const page = (await get('/v1/history')).json();
+  assert.equal(page.cursor, visible.id);
+  assert.equal(page.events.length, 24);
+  assert.deepEqual(
+    (await get('/v1/history?before=' + page.before)).json().events.map((e: any) => e.id),
+    [old.id],
+  );
+  assert.equal((await get('/v1/state?compact=1&known=' + visible.id)).json().unchanged, true);
+  assert.equal((await get('/v1/history/text?id=' + message.id)).statusCode, 404);
+  assert.equal((await get('/v1/history/text?id=' + visible.id)).json().text, 'visible');
+  assert.equal(
+    (await post('/v1/device/poll', { capabilities: [] })).json().latestEventId,
+    visible.id,
+  );
+  const progress = await get('/v1/progress');
+  assert.doesNotMatch(progress.body, /lab-private/);
+  assert.equal(progress.json().runId, ordinary.id);
+  assert.equal((await post('/v1/deferred', { runId: hidden.id })).statusCode, 403);
+  for (const id of ['lab-private-legacy', 'lab-private-marked']) {
+    assert.equal((await get('/v1/pending?id=' + id)).statusCode, 409);
+    assert.equal((await post('/v1/input', { id, allow: true })).statusCode, 403);
+  }
+  const answered: string[] = [];
+  f.runtime.inputs = { answer: (id: string) => answered.push(id) };
+  assert.equal((await post('/v1/input', { id: 'allow-normal', allow: true })).statusCode, 200);
+  assert.deepEqual(answered, ['allow-normal']);
+  const stopped: string[] = [];
+  f.runtime.stop = (id: string) => stopped.push(id);
+  f.runtime.active = () => hidden;
+  assert.equal((await post('/v1/stop', {})).statusCode, 403);
+  assert.deepEqual(stopped, []);
+  f.runtime.active = () => ordinary;
+  assert.equal((await post('/v1/stop', {})).statusCode, 200);
+  assert.deepEqual(stopped, [ordinary.id]);
+});

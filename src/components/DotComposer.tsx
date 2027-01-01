@@ -10,7 +10,7 @@ import {
   checkSubmission,
   writeComposerEntry,
 } from '../message-submission';
-import { parseCommand } from '../commands';
+import { parseCommand, startsLabCommand } from '../commands';
 import type { DotSnapshot } from './PersonalDot';
 
 type Props = {
@@ -66,7 +66,9 @@ export function DotComposer({
   const command = parseCommand(text);
   const action = command?.id === 'guide' || command?.id === 'computer' ? command.id : null;
   const aside = command?.id === 'side' || command?.id === 'btw';
-  const block = !!action && (!snapshot.computerEnabled || !!snapshot.active || !command?.task);
+  const lab = startsLabCommand(pending?.body.text ?? text);
+  const block =
+    lab || (!!action && (!snapshot.computerEnabled || !!snapshot.active || !command?.task));
   const locked = !enabled || !!pending || sending;
   useLayoutEffect(() => {
     try {
@@ -117,6 +119,7 @@ export function DotComposer({
     if (
       locked ||
       assist === 'off' ||
+      snapshot.run?.commandMode === 'lab' ||
       composing ||
       side !== undefined ||
       text.trim().length < 4 ||
@@ -145,7 +148,7 @@ export function DotComposer({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [id, assist, locked, composing, text, side, snapshot.profileId]);
+  }, [id, assist, locked, composing, text, side, snapshot.profileId, snapshot.run?.commandMode]);
   const active = !composing && suggestion?.draft === text && !locked ? suggestion.value : '';
   const completion =
     assist === 'sentence' || assist === 'paragraph' ? completionSuffix(text, active) : '';
@@ -195,7 +198,7 @@ export function DotComposer({
     if (aside && snapshot.profileId) setText('');
   }
   async function send(retry = false) {
-    if (dispatching.current || !enabled || capturing || !!pending !== retry) return;
+    if (lab || dispatching.current || !enabled || capturing || !!pending !== retry) return;
     if (!retry && aside) {
       openSide();
       return;
@@ -251,7 +254,7 @@ export function DotComposer({
         <div role="alert">
           上次发送未确认{pending.body.attachmentIds.length ? '，含一张已上传截图' : ''}
           。请先核对会话记录。
-          <button disabled={!enabled} onClick={() => void send(true)}>
+          <button disabled={!enabled || lab} onClick={() => void send(true)}>
             重试原请求
           </button>
           <button
@@ -280,6 +283,13 @@ export function DotComposer({
       )}
       {assistError && <small role="status">{assistError}</small>}
       {assist !== 'off' && <small>停顿后将最近 2,000 个字符发给当前模型，可能计费。</small>}
+      {lab && (
+        <small>
+          <button type="button" onClick={open}>
+            请在主窗口的本机项目对话中使用 /lab ↗
+          </button>
+        </small>
+      )}
       {action && (
         <small>
           {!snapshot.computerEnabled ? (

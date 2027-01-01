@@ -1,3 +1,4 @@
+import { isQuarantinedMcp } from '../../shared/lab-policy.js';
 import type { FastifyInstance } from 'fastify';
 import type { Runtime } from '../core/runtime.js';
 import { assert } from '../foundation/errors.js';
@@ -16,7 +17,7 @@ export function mcpRoutes(app: FastifyInstance, runtime: Runtime) {
   );
   const server = (id: string) => {
     const value = runtime.config.get().mcp.find((s) => s.id === id);
-    assert(value, 'MCP_SERVER', 'MCP server not found.');
+    assert(value && !isQuarantinedMcp(value), 'MCP_SERVER', 'MCP server not found.');
     assert(runtime.mcp.oauth, 'MCP_OAUTH', 'OAuth service unavailable.');
     return value;
   };
@@ -41,7 +42,7 @@ export function mcpRoutes(app: FastifyInstance, runtime: Runtime) {
     try {
       const id = await runtime.mcp.oauth!.finish(
         new URL(req.url, 'http://localhost').searchParams,
-        (id) => runtime.config.get().mcp.find((s) => s.id === id),
+        (id) => runtime.config.get().mcp.find((s) => s.id === id && !isQuarantinedMcp(s)),
       );
       await runtime.mcp.closeServer(id);
       return reply.type('text/plain').send('MCP sign-in completed. Return to Amadeus.');

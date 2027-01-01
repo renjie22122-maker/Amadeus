@@ -1,3 +1,5 @@
+import { inventoryProjection, inventoryReport } from './lab-inventory.js';
+import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import {
   lstat,
@@ -16,7 +18,15 @@ import { NotStartedError } from '../foundation/errors.js';
 import type { FilePort } from '../contracts/ports.js';
 import { inside } from './paths.js';
 
-export const labChecks = ['sample', 'isolation', 'package', 'tsconfig'] as const;
+export const labChecks = [
+  'sample',
+  'isolation',
+  'package',
+  'tsconfig',
+  'mcp-sample',
+  'mcp-inventory',
+  'workspace',
+] as const;
 export type LabCheck = (typeof labChecks)[number];
 export const labCommand = 'node --disable-proto=throw lab.cjs';
 export const labImage = 'node:24-bookworm-slim';
@@ -40,7 +50,9 @@ const compiler = z.object({
     .optional(),
   extends: z.union([z.string(), z.array(z.string())]).optional(),
 });
-function flags(check: LabCheck, data: unknown): Record<string, boolean> {
+function flags(check: LabCheck, data: unknown) {
+  if (check === 'mcp-sample' || check === 'mcp-inventory')
+    return inventoryProjection(data, check === 'mcp-sample');
   if (check === 'isolation') return {};
   if (check === 'sample')
     return { private: true, managerPinned: false, engineSpecified: true, lifecycle: true };
@@ -88,7 +100,25 @@ function parseDocument(bytes: Buffer) {
   return parsed;
 }
 export async function labInput(check: LabCheck, file: string | undefined, files: FilePort) {
+  if (check === 'workspace')
+    throw new NotStartedError('LAB_SCOPE', 'Select a workspace action locally.');
+  if (!bundledWorker && (check === 'mcp-inventory' || check === 'mcp-sample'))
+    throw new NotStartedError(
+      'LAB_UNAVAILABLE',
+      'The offline inventory component is missing. Repair the installation.',
+    );
   if (!file) return { digest: undefined, projected: JSON.stringify(flags(check, {})) };
+  try {
+    const { digest, document } = await readLabDocument(file, files);
+    return { digest, projected: JSON.stringify(flags(check, document)) };
+  } catch {
+    throw new NotStartedError(
+      'LAB_INPUT',
+      'Check the file schema, size, encoding and path. No file contents were exported.',
+    );
+  }
+}
+export async function readLabDocument(file: string, files: FilePort) {
   try {
     const target = await files.resolve(file);
     const before = await lstat(target, { bigint: true });
@@ -110,7 +140,7 @@ export async function labInput(check: LabCheck, file: string | undefined, files:
       throw Error();
     return {
       digest: labHash(bytes),
-      projected: JSON.stringify(flags(check, parseDocument(bytes))),
+      document: parseDocument(bytes),
     };
   } catch {
     throw new NotStartedError(
@@ -122,7 +152,21 @@ export async function labInput(check: LabCheck, file: string | undefined, files:
 
 // Only this fixed program and booleans reach the disposable container. No user
 // code, commands, names, values, host environment, or repository are mounted.
-const program = String.raw`'use strict';
+// A damaged optional component must not stop ordinary conversations or
+// the original lab checks. Missing worker => refuse the MCP check only.
+function loadBundledWorker() {
+  try {
+    return readFileSync(new URL('./lab-mcp.cjs', import.meta.url), 'utf8');
+  } catch {
+    return '';
+  }
+}
+const bundledWorker = loadBundledWorker();
+export const labWorkerAvailable = !!bundledWorker;
+const program =
+  bundledWorker +
+  String.raw`
+
 const fs=require('node:fs');
 const text=p=>fs.readFileSync(p,'utf8');
 const mounts=text('/proc/self/mountinfo').split('\n').map(l=>l.split(' '));
@@ -157,8 +201,13 @@ if('strict' in flags){
  if(flags.inherits)review.push('inherited-options');
 }
 const report={isolation,review};
-fs.writeFileSync('/workspace/report.json',JSON.stringify(report),{flag:'wx'});
-console.log(text('/workspace/report.json'));
+function finish(){
+  fs.writeFileSync('/workspace/report.json',JSON.stringify(report),{flag:'wx'});
+  console.log(text('/workspace/report.json'));
+}
+if (!flags.inventory || !Object.values(isolation).every(Boolean)) finish();
+else if(process.argv[2]==='worker') worker(flags.inventory);
+else collect().then(summary=>{report.inventory=summary;finish();}).catch(()=>{process.exitCode=1;});
 `;
 export const labProgramHash = labHash(program);
 const recommendations = {
@@ -191,6 +240,7 @@ const report = z
         inputsOnly: z.boolean(),
       })
       .strict(),
+    inventory: inventoryReport.optional(),
     review: z
       .array(
         z.enum(
@@ -203,11 +253,14 @@ const report = z
       .max(10),
   })
   .strict();
-export function labReport(raw: string) {
+export function labReport(raw: string, mcp = false) {
   try {
     if (raw.length > 4096) return;
     const r = report.parse(JSON.parse(raw));
+    const passed = Object.values(r.isolation).every(Boolean);
+    if ((mcp && passed) !== !!r.inventory || (mcp && r.review.length)) return;
     return {
+      ...(r.inventory ? { inventory: r.inventory } : {}),
       isolation: r.isolation,
       observationsPassed: Object.values(r.isolation).every(Boolean),
       review: r.review.map((code) => ({ code, action: recommendations[code] })),

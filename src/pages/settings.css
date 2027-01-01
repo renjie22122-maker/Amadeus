@@ -34,6 +34,16 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.lab-quarantine {
+  margin-top: 0.75rem;
+  padding-block: 0.5rem;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.lab-quarantine span {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
 .settings-body > [hidden] {
   display: none !important;
 }

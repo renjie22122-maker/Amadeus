@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type RefObject, type SetStateAction } from 'react';
-import { api } from '../api';
+import { api, localLabOrigin } from '../api';
+import { workspaceIntent, parseLabWorkspace } from '../../shared/lab-workspace';
+import { startsLabCommand } from '../commands';
 import { pastedTextFilename } from '../composer-paste';
 import {
   createSubmission,
@@ -169,6 +171,22 @@ export function useComposerActions({
     const body = retry?.body || createSubmission(draft, detail?.attachments || [], zh, resume);
     if (!body) return;
     if (commandMode && !resume && !retry) body.commandMode = commandMode;
+    // Stale pending entries must never turn a research command into ordinary chat.
+    if (
+      (startsLabCommand(body.text) && body.commandMode !== 'lab') ||
+      (workspaceIntent(body.text) &&
+        (!localLabOrigin() ||
+          !parseLabWorkspace(body.text) ||
+          body.attachmentIds.length ||
+          body.origin !== 'user'))
+    ) {
+      notify(
+        zh
+          ? '请在本机项目对话中重新选择 /lab 指令。'
+          : 'Select a fresh /lab command in a local project chat.',
+      );
+      return;
+    }
     const record = retry ?? { body, draft: body.origin === 'user' ? draft : '' };
     busy.current = true;
     setSending(true);

@@ -34,6 +34,7 @@
 ### 安装与权限
 
 - [安全模型](SECURITY.zh-CN.md)
+- [安全研究模式与离线工作区](DEFENSIVE-LAB.zh-CN.md)
 - [自动审批](AUTO-REVIEW.zh-CN.md)
 - [安装、升级与执行后端](MIGRATION.zh-CN.md)
 - [Windows Sandbox 设计与原型](WINDOWS-SANDBOX.zh-CN.md)

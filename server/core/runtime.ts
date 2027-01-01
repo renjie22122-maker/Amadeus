@@ -1,3 +1,10 @@
+import {
+  workspaceIntent,
+  parseLabWorkspace,
+  workspaceAllowed,
+} from '../../shared/lab-workspace.js';
+import { labMcpIntent, parseLabMcp } from '../../shared/lab-policy.js';
+import { localLabTurn } from './local-lab-turn.js';
 import { checkCommand } from '../services/command-mode.js';
 import { projectHistory } from './history-projector.js';
 import { automaticEffort, taskProfile } from './task-reasoning.js';
@@ -300,6 +307,13 @@ export class Runtime implements TeamPort {
     if (latest?.commandMode === 'lab' && options.origin === 'resume')
       assert(false, 'LAB_RESUME', 'Start a new /lab check explicitly.', 409);
     const lab = options.commandMode === 'lab';
+    if (!lab && (workspaceIntent(message) || labMcpIntent(message)))
+      assert(
+        false,
+        'LAB_SELECTION',
+        '请从本机项目对话的 /lab 入口重新选择，不可作为普通消息发送。',
+        403,
+      );
     if (lab) {
       assert(
         !options.attachmentIds?.length && !this.store.pendingUserInbox(conversationId).length,
@@ -307,7 +321,29 @@ export class Runtime implements TeamPort {
         'Start a lab check with only a plain text request and no queued messages.',
         409,
       );
-      options = { ...options, fresh: true };
+      if (workspaceIntent(message)) {
+        const choice = parseLabWorkspace(message);
+        assert(
+          options.localComposer && options.origin !== 'resume' && choice,
+          'LAB_SELECTION',
+          '请在本机研究工作区选择操作并按提示填写匿名参数。',
+          403,
+        );
+        assert(
+          workspaceAllowed(this.config.get().labWorkspacePolicy, choice.level),
+          'LAB_WORKSPACE_POLICY',
+          '当前研究工作区权限不允许此操作，请核对本机设置。',
+          403,
+        );
+      }
+      if (labMcpIntent(message))
+        assert(
+          options.localComposer && options.origin !== 'resume' && parseLabMcp(message),
+          'LAB_SELECTION',
+          '请在本机选择 /lab mcp sample 或 /lab mcp inventory @0/lab-inventory.json。',
+          403,
+        );
+      options = { ...options, fresh: true, attachmentIds: [] };
       maxSteps = Math.min(maxSteps || 6, 6);
     }
     if (options.commandMode) {
@@ -428,8 +464,14 @@ export class Runtime implements TeamPort {
       run.contextSample = undefined;
     this.store.put('conversation', {
       ...c,
-      title: c.title === 'New chat' && !c.titleGeneration ? shortTitle(message) : c.title,
-      ...(!previous &&
+      title:
+        c.title === 'New chat' && !c.titleGeneration
+          ? lab
+            ? '安全研究'
+            : shortTitle(message)
+          : c.title,
+      ...(!lab &&
+      !previous &&
       !c.parentId &&
       !options.parentRunId &&
       c.title === 'New chat' &&
@@ -475,6 +517,12 @@ export class Runtime implements TeamPort {
       run.commandMode !== 'lab',
       'LAB_ACTIVE',
       'Wait for the isolated check to finish before sending another message.',
+      409,
+    );
+    assert(
+      !workspaceIntent(message) && !labMcpIntent(message),
+      'LAB_SELECTION',
+      '请在当前任务结束后另开本机研究轮次。',
       409,
     );
     const eventId = recordInput(this.store, run, message, true, options);
@@ -692,7 +740,9 @@ export class Runtime implements TeamPort {
       const ctx = await this.context(run);
       await prepareResume(this.store, run, ctx.files);
       ctx.signal = signal;
-      await observePlan(this, run, signal, true);
+      if (run.commandMode === 'lab') {
+        if (await localLabTurn(ctx, this.toolExecutor)) return;
+      } else await observePlan(this, run, signal, true);
       let profile = { ...this.config.profile(run.profileId), reasoning: run.reasoning };
       const resumed = run.checkpoints.findLast((m) => m.role === 'user' && !m.contextKind);
       let automatic = resumed

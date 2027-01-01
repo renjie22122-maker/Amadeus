@@ -161,6 +161,7 @@ export interface Settings {
   dockerLimits?: { memoryMiB: number; pids: number; cpus: number };
   memberWorkspace?: 'copy' | 'git';
   dockerWorkspace?: 'project' | 'snapshot';
+  labWorkspacePolicy?: import('./lab-workspace.js').LabWorkspacePolicy;
   hostCommandPolicy?: 'configured' | 'manual' | 'deny';
   collaborativeInterpretation?: boolean;
   modelRecovery?: 'standard' | 'long' | 'always';
@@ -202,6 +203,8 @@ export interface Settings {
     startupTimeoutSeconds?: number;
     toolTimeoutSeconds?: number;
     enabled: boolean;
+    /** Quarantined host adapter. Offline research uses only the bundled Docker service. */
+    labOnly?: boolean;
     capability?: 'general' | 'browser' | 'computer';
     builtin?: 'browser' | 'computer';
     browser?: { allowedHosts: string[]; persistSession: boolean };

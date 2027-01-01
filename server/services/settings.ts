@@ -1,3 +1,4 @@
+import { isQuarantinedMcp } from '../../shared/lab-policy.js';
 import { defaultDockerLimits } from '../../shared/execution.js';
 import { validDockerSettings } from './sandbox-policy.js';
 import { migrateLegacyVoice } from '../../shared/media-capabilities.js';
@@ -244,6 +245,9 @@ const schema = z.object({
   dockerImage: z.string().default('node:24-bookworm-slim'),
   memberWorkspace: z.enum(['copy', 'git']).default('copy'),
   dockerWorkspace: z.enum(['project', 'snapshot']).default('project'),
+  labWorkspacePolicy: z
+    .enum(['disabled', 'inspect', 'manage', 'confirm-all'])
+    .default('confirm-all'),
   hostCommandPolicy: z.enum(['configured', 'manual', 'deny']).default('configured'),
   dockerLimits: z
     .object({
@@ -382,6 +386,8 @@ const schema = z.object({
             .optional(),
           args: z.array(z.string()),
           enabled: z.boolean(),
+          /** Restricted to explicit local /lab turns (security research). */
+          labOnly: z.boolean().optional(),
         })
         .refine((s) => s.transport !== 'http' || (!s.builtin && !!s.url && validMcpUrl(s.url)), {
           message:
@@ -403,6 +409,14 @@ const schema = z.object({
           },
         ),
     )
+    .transform((servers) => {
+      // An old settings export can contain the same server twice. Quarantine
+      // every alias with the same id so a lookup never chooses an unsafe copy.
+      const restricted = new Set(servers.filter(isQuarantinedMcp).map((s) => s.id));
+      return servers.map((s) =>
+        restricted.has(s.id) ? { ...s, enabled: false, labOnly: true } : s,
+      );
+    })
     .refine((servers) => {
       const protectedIds = new Set(
         servers.filter((s) => s.manualApprovalTools?.length).map((s) => s.id),
@@ -503,6 +517,7 @@ export class Configuration {
     for (const key of [
       'memberWorkspace',
       'projectDiagnostics',
+      'labWorkspacePolicy',
       'hostCommandPolicy',
       'dockerWorkspace',
       'dockerLimits',
@@ -518,9 +533,12 @@ export class Configuration {
     // Older settings editors omit new per-server restrictions. Clearing the list is explicit.
     if (Array.isArray(raw.mcp))
       for (const server of raw.mcp) {
-        if (!server || typeof server !== 'object' || server.manualApprovalTools !== undefined)
-          continue;
+        if (!server || typeof server !== 'object') continue;
+        // A full PUT from a legacy client must not convert a lab connection
+        // into an ordinary one. Disabling/removing the entry remains possible.
         const old = this.value.mcp.find((s) => s.id === server.id);
+        if (old && isQuarantinedMcp(old)) server.labOnly = true;
+        if (server.manualApprovalTools !== undefined) continue;
         if (old?.manualApprovalTools?.length)
           server.manualApprovalTools = [...old.manualApprovalTools];
       }

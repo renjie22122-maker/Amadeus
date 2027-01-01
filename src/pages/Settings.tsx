@@ -13,6 +13,8 @@ import { RetrievalSettings } from '../components/RetrievalSettings';
 import { BuiltinAdapters, ToolEcosystemSettings } from '../components/ToolEcosystemSettings';
 import { McpConnectionSettings } from '../components/McpConnectionSettings';
 import { McpExamples } from '../components/McpExamples';
+import { isQuarantinedMcp } from '../../shared/lab-policy';
+import { LabMcpSettings } from '../components/LabMcp';
 import { ApprovalSettings } from '../components/ApprovalSettings';
 import { MediaSettings } from '../components/MediaSettings';
 import { declaredOutputLimit, matchModel, qwen4Efforts } from '../../shared/model-metadata';
@@ -59,6 +61,9 @@ export function SettingsPage({
   const [mxcReport, setMxcReport] = useState<any>(null);
   const profile = value.profiles.find((p: any) => p.id === selected);
   const changes = changedSettings(base, value);
+  // Keep the original indices for focus targets and edits of ordinary servers.
+  const servers = (value.mcp as Settings['mcp']).map((server, index) => ({ server, index }));
+  const ordinary = servers.filter(({ server }) => !isQuarantinedMcp(server));
   const recovery = { ...recoveryDefaults, ...value.recoveryPlugin };
   const changeRecovery = (patch: Partial<typeof recoveryDefaults>) => {
     const next = { ...recovery, ...patch };
@@ -982,12 +987,21 @@ export function SettingsPage({
                 ? 'Trust the configured executable or remote endpoint before enabling. Discovery and tool calls require approval.'
                 : '启用前请确认信任本地程序或远程服务。发现工具和调用工具仍需审批。'}
             </p>
+            <LabMcpSettings
+              zh={zh}
+              servers={value.mcp.filter(isQuarantinedMcp)}
+              policy={value.labWorkspacePolicy}
+              onPolicy={(labWorkspacePolicy) => setValue({ ...value, labWorkspacePolicy })}
+              remove={(id) =>
+                setValue({ ...value, mcp: value.mcp.filter((s: { id: string }) => s.id !== id) })
+              }
+            />
             <BuiltinAdapters value={value} setValue={setValue} zh={language === 'zh'} />
             <McpExamples
               zh={language === 'zh'}
               add={(server) => setValue({ ...value, mcp: [...value.mcp, server] })}
             />
-            {value.mcp.map((server: any, index: number) => (
+            {ordinary.map(({ server, index }) => (
               <div className="panel" key={server.id}>
                 <McpConnectionSettings
                   server={server}
@@ -1008,7 +1022,7 @@ export function SettingsPage({
                       <input
                         disabled={!!server.builtin && key === 'command'}
                         placeholder={server.builtin ? 'Bundled adapter' : undefined}
-                        value={server[key]}
+                        value={key === 'name' ? server.name : server.command}
                         onChange={(e) =>
                           setValue({
                             ...value,

@@ -156,7 +156,12 @@ export class MemoryLearning {
   }
   private sources(c: Conversation): MemorySource[] {
     if (conversationMemoryScope(c).startsWith('chat:')) return chatMemorySources(this.store, c.id);
-    const runs = new Map(this.store.runMetadata(c.id).map((r) => [r.id, r]));
+    const runs = new Map(
+      this.store
+        .runMetadata(c.id)
+        .filter((r) => r.commandMode !== 'lab')
+        .map((r) => [r.id, r]),
+    );
     const compressionBoundaries = new Map<string, number>();
     for (const e of this.store.events(c.id, 0, 'context.compacting'))
       if (e.runId) compressionBoundaries.set(e.runId, e.id);

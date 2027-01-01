@@ -48,8 +48,8 @@ const catalogue = [
     'lab',
     '安全研究',
     'Defensive lab',
-    '断网容器自检、内置样例，或检查指定 package.json / tsconfig.json',
-    'Offline container checks, synthetic sample or a named package.json / tsconfig.json',
+    '离线自检、配置检查、内置防御 MCP 和研究工作区',
+    'Offline checks, project configuration, defensive MCP and lab workspaces',
   ],
   [
     'browser',
@@ -425,6 +425,8 @@ export const argumentCommands = new Set<CommandId>([
   'cloud-environment',
   'fast',
 ]);
+// Do not send a malformed Lab request as an ordinary conversation message.
+export const startsLabCommand = (text: string) => /^\s*\/lab(?:\s|$)/i.test(text);
 export function parseCommand(text: string) {
   const prompt = /^\/prompts:([^\s/]{1,60})\s*$/u.exec(text);
   if (prompt) return { id: 'prompts' as const, task: prompt[1] };

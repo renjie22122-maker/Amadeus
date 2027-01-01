@@ -24,6 +24,7 @@ export function Message({
   t,
   onBranch,
   completed,
+  labReport,
   notify,
   onPreviewResult,
 }: {
@@ -33,6 +34,7 @@ export function Message({
   t: (s: string) => string;
   onBranch: (id: number) => void;
   completed: boolean;
+  labReport?: boolean;
   notify: (s: string) => void;
 }) {
   const user = event.type === 'user.message';
@@ -109,6 +111,15 @@ export function Message({
           interaction={{
             zh,
             sourceId: String(event.id),
+            labSource:
+              labReport &&
+              completed &&
+              event.type === 'assistant.message' &&
+              event.data.final === true &&
+              !event.data.incomplete &&
+              event.runId
+                ? { runId: event.runId, conversationId: event.conversationId }
+                : undefined,
             onResult: user ? undefined : onPreviewResult,
           }}
         />

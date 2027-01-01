@@ -1,4 +1,5 @@
 import { PreviewContext, type PreviewInteraction } from '../preview-context';
+import { canDownloadLabExport, downloadLabExport } from '../api';
 import { richMarkdown, localMediaKind } from '../markdown-rich';
 import { CodePreview } from './CodePreview';
 import { mathDelimiters } from '../markdown-source';
@@ -17,8 +18,56 @@ function plain(node: any): string {
   if (Array.isArray(node)) return node.map(plain).join('');
   return node?.props ? plain(node.props.children) : '';
 }
+// Export links are local capabilities. Never create a navigable link or preload one as media.
+function isLabExport(value?: string) {
+  if (!value) return false;
+  try {
+    return /^\/api\/lab\/exports(?:$|\/)/i.test(
+      decodeURIComponent(new URL(value, 'https://local.invalid/').pathname),
+    );
+  } catch {
+    return /\/api\/lab\/exports/i.test(value);
+  }
+}
+function LabDownload({ path, label }: { path: string; label: string }) {
+  const { zh, labSource } = React.useContext(PreviewContext);
+  const [status, setStatus] = React.useState<'ready' | 'busy' | 'used' | 'failed'>('ready');
+  if (!labSource || !canDownloadLabExport(path)) return <span>{label}</span>;
+  return (
+    <button
+      type="button"
+      disabled={status !== 'ready'}
+      onClick={async (event) => {
+        if (!event.isTrusted || status !== 'ready') return;
+        setStatus('busy');
+        try {
+          await downloadLabExport(path, labSource);
+          setStatus('used');
+        } catch {
+          setStatus('failed');
+        }
+      }}
+    >
+      {status === 'ready'
+        ? label || (zh ? '下载研究报告' : 'Download lab report')
+        : status === 'busy'
+          ? zh
+            ? '正在下载…'
+            : 'Downloading…'
+          : status === 'used'
+            ? zh
+              ? '已发起下载'
+              : 'Download started'
+            : zh
+              ? '无法下载，请重新导出'
+              : 'Unavailable. Export again.'}
+    </button>
+  );
+}
 function MediaLink({ node, ...props }: any) {
   const viewer = useMediaViewer();
+  if (isLabExport(props.href))
+    return <LabDownload key={props.href} path={props.href} label={plain(props.children)} />;
   const kind = localMediaKind(props.href || '');
   function hasImage(child: any): boolean {
     return child.tagName === 'img' || child.children?.some(hasImage);
@@ -115,7 +164,8 @@ const options = {
   components: {
     pre: Code,
     a: MediaLink,
-    img: ({ node: _node, ...props }: any) => <MediaImage {...props} />,
+    img: ({ node: _node, ...props }: any) =>
+      isLabExport(props.src) ? <span>{props.alt}</span> : <MediaImage {...props} />,
     blockquote: ({ node, children, ...props }: any) => (
       <blockquote {...props}>
         {(props['data-speaker'] || node?.properties?.dataSpeaker) && (

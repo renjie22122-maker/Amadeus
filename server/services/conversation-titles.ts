@@ -37,6 +37,7 @@ export class ConversationTitles {
     const c = this.store.maybe<Conversation>('conversation', run.conversationId);
     if (
       !c ||
+      run.commandMode === 'lab' ||
       c.parentId ||
       run.parentRunId ||
       run.status !== 'completed' ||

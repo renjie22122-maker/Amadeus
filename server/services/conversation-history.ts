@@ -57,7 +57,7 @@ export function historySource(
 ) {
   const row = store.db
     .prepare(
-      "SELECT type,data,created_at,run_id FROM events WHERE conversation_id=? AND id=? AND type IN ('user.message','assistant.message','chat.memory-source')",
+      "SELECT type,data,created_at,run_id FROM events WHERE conversation_id=? AND id=? AND type IN ('user.message','assistant.message','chat.memory-source') AND NOT EXISTS (SELECT 1 FROM run_metadata r WHERE r.id=events.run_id AND json_extract(r.data,'$.commandMode')='lab')",
     )
     .get(c.id, eventId) as any;
   if (

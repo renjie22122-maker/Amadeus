@@ -34,6 +34,7 @@ This is the maintained English/Chinese documentation set, reviewed on 2026-10-05
 ### Installation and permissions
 
 - [Security model](SECURITY.md)
+- [Defensive lab and offline workspaces](DEFENSIVE-LAB.md)
 - [Automatic approval](AUTO-REVIEW.md)
 - [Installation, upgrades and execution backends](MIGRATION.md)
 - [Windows Sandbox design and prototype](WINDOWS-SANDBOX.md)

@@ -1,3 +1,4 @@
+import { isQuarantinedMcp } from '../../shared/lab-policy.js';
 import { interactionResult } from './interaction-result.js';
 import { interactionTarget, onDemandDesktop } from '../../shared/command-modes.js';
 import { checkInteractionCall } from '../services/command-mode.js';
@@ -25,25 +26,27 @@ export function installMcp(registry: ToolRegistry) {
             process.platform === 'win32' && onDemandDesktop(c.run, c.config.get().desktopAssistant),
           next: 'Use computer_action directly if present. Otherwise the user can submit /guide or /computer locally. Never bypass missing permissions.',
         },
-        adapters: c.config.get().mcp.map((s) => ({
-          id: s.id,
-          name: s.name,
-          capability: s.builtin || s.capability || 'general',
-          status:
-            interactionTarget(c.run.commandMode) &&
-            s.builtin !== interactionTarget(c.run.commandMode)
-              ? 'policy-blocked'
-              : !s.enabled
-                ? 'disabled'
+        adapters: c.config
+          .get()
+          .mcp.filter((s) => !isQuarantinedMcp(s))
+          .map((s) => ({
+            id: s.id,
+            name: s.name,
+            capability: s.builtin || s.capability || 'general',
+            status: !s.enabled
+              ? 'disabled'
+              : interactionTarget(c.run.commandMode) &&
+                  s.builtin !== interactionTarget(c.run.commandMode)
+                ? 'policy-blocked'
                 : c.run.depth !== 0 ||
                     c.conversation.permission === 'read-only' ||
                     c.run.recoveryOnly
                   ? 'policy-blocked'
                   : 'enabled-unverified',
-          next: !s.enabled
-            ? 'Ask user to enable in Settings; do not bypass via shell.'
-            : 'Use mcp_tools with serverId to discover actual tools under approval.',
-        })),
+            next: !s.enabled
+              ? 'Ask user to enable in Settings; do not bypass via shell.'
+              : 'Use mcp_tools with serverId to discover actual tools under approval.',
+          })),
         browser:
           'Prefer owned browser tabs for web interactions. They do not depend on desktop focus. No browser adapter listed means unconfigured, not unsupported.',
         desktop:
@@ -75,6 +78,8 @@ export function installMcp(registry: ToolRegistry) {
         .mcp.filter(
           (s) =>
             s.enabled &&
+            c.run.commandMode !== 'lab' &&
+            !isQuarantinedMcp(s) &&
             !(c.run.desktopAccess && s.builtin === 'computer') &&
             (!a.serverId || s.id === a.serverId) &&
             (!interactionTarget(c.run.commandMode) ||
@@ -167,6 +172,12 @@ export function installMcp(registry: ToolRegistry) {
       );
       const server = c.config.get().mcp.find((s) => s.id === a.serverId && s.enabled);
       assert(server, 'MCP_DISABLED', 'Server not enabled.');
+      assert(
+        c.run.commandMode !== 'lab' && !isQuarantinedMcp(server),
+        'MCP_LAB_SCOPE',
+        'The host MCP gateway is unavailable for research sessions and restricted servers.',
+        403,
+      );
       assert(
         !(c.run.desktopAccess && server.builtin === 'computer'),
         'DESKTOP_NATIVE_ONLY',

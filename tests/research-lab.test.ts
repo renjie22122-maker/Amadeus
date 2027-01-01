@@ -413,3 +413,255 @@ test(
     assert.equal(state.launched, 1);
   },
 );
+
+const offline = { check: 'mcp-sample' } as const;
+const inventorySelection = { check: 'mcp-inventory', path: '@0/lab-inventory.json' } as const;
+const checklist = {
+  assets: [{ id: 'A523', ownerAssigned: false, inScope: true, reviewed: false }],
+  evidence: [],
+  findings: [],
+  credentials: [],
+};
+test('offline MCP checks require one exact human selection and cannot retry or use another input', async (t) => {
+  const { c, io, state } = await fixture(t, '/lab mcp sample');
+  await assert.rejects(runLab(inventorySelection, c, io), { code: 'LAB_SCOPE' });
+  await assert.rejects(runLab(sample, c, io), { code: 'LAB_SCOPE' });
+  state.onApprove = async () => {
+    throw Error('declined');
+  };
+  await assert.rejects(runLab(offline, c, io), /declined/);
+  await assert.rejects(runLab(offline, c, io), { code: 'LAB_SCOPE' });
+  assert.equal(state.approvals.length, 1);
+  assert.equal(state.approvals[0].forceManual, true);
+  assert.equal(state.launched, 0);
+  const other = await fixture(t, '/lab ordinary sample');
+  await assert.rejects(runLab(offline, other.c, other.io), { code: 'LAB_SCOPE' });
+});
+test('inventory exports only flag arrays and an unexpected MCP response is discarded', async (t) => {
+  const { c, io, state, root, receipt } = await fixture(
+    t,
+    '/lab mcp inventory @0/lab-inventory.json',
+  );
+  await writeFile(join(root, 'lab-inventory.json'), JSON.stringify(checklist));
+  receipt.stdout = JSON.stringify({
+    isolation,
+    review: [],
+    inventory: { arbitrary: 'not-a-report' },
+  });
+  const result = await runLab(inventorySelection, c, io);
+  assert.equal(result.outcome?.code, 'LAB_REPORT_UNAVAILABLE');
+  assert(!result.content.includes('not-a-report'));
+  assert.deepEqual(state.facts, {
+    inventory: { assets: [[false, true, false]], findings: [], evidence: [], credentials: [] },
+  });
+  assert.equal(state.launched, 1);
+  await assert.rejects(readdir(state.stage), { code: 'ENOENT' });
+});
+test('untrusted inventory fields, broken references and duplicated aliases fail before Docker', async (t) => {
+  for (const value of [
+    {
+      ...checklist,
+      credentials: [{ asset: 'A523', storage: 'vault', rotated: true, secret: 'never-export' }],
+    },
+    { ...checklist, assets: [...checklist.assets, ...checklist.assets] },
+    { ...checklist, evidence: [{ finding: 'F9', redacted: true, integrityChecked: true }] },
+    { ...checklist, assets: [{ ...checklist.assets[0], id: 'https://example.invalid' }] },
+  ]) {
+    const { c, io, root, state } = await fixture(t, '/lab mcp inventory @0/lab-inventory.json');
+    await writeFile(join(root, 'lab-inventory.json'), JSON.stringify(value));
+    await assert.rejects(runLab(inventorySelection, c, io), { code: 'LAB_INPUT' });
+    assert.equal(state.approvals.length, 0);
+  }
+});
+
+test(
+  'opt in: real offline MCP lifecycle, aggregate report and disposable cleanup',
+  {
+    skip: process.env.AMADEUS_LAB_DOCKER_TEST !== '1',
+    timeout: 100000,
+  },
+  async (t) => {
+    for (const input of [offline, inventorySelection]) {
+      const isSample = input.check === 'mcp-sample';
+      const { c, state, root } = await fixture(
+        t,
+        isSample ? '/lab mcp sample' : '/lab mcp inventory @0/lab-inventory.json',
+      );
+      if (!isSample) await writeFile(join(root, 'lab-inventory.json'), JSON.stringify(checklist));
+      const result = await tools().invoke('research_lab', input, c);
+      assert.equal(result.outcome?.status, 'succeeded', result.content);
+      assert(!result.content.includes('A523'));
+      const parsed = JSON.parse(result.content);
+      assert.deepEqual(parsed.report.isolation, isolation);
+      assert.equal(parsed.report.inventory.assets, isSample ? 2 : 1);
+      assert.equal(parsed.report.inventory.plaintext, isSample ? 1 : 0);
+      assert.equal(parsed.report.inventory.unowned, 1);
+      assert.equal(parsed.cleanupWarning, false);
+      assert.equal(state.launched, 1);
+      assert.deepEqual(await readdir(root), isSample ? [] : ['lab-inventory.json']);
+    }
+  },
+);
+
+import { LabStore } from '../server/services/lab-store.js';
+import { prepareWorkspace } from '../server/services/lab-workspace.js';
+import { parseLabWorkspace, workspaceLevels, workspaceAllowed } from '../shared/lab-workspace.js';
+const labOp = { check: 'workspace' } as const;
+const labLoad = { ...labOp, path: '@0/lab-inventory.json' };
+const statsOne = {
+  assets: 1,
+  unowned: 1,
+  outsideScope: 0,
+  unreviewed: 1,
+  findings: 0,
+  open: 0,
+  urgent: 0,
+  unverifiedFixes: 0,
+  missingEvidence: 0,
+  evidence: 0,
+  notRedacted: 0,
+  unchecked: 0,
+  credentials: 0,
+  nonVault: 0,
+  plaintext: 0,
+  notRotated: 0,
+};
+test('workspace contract accepts only typed aliases, single commands and matching authority', () => {
+  for (const text of [
+    'create W0',
+    'list W1',
+    'status W4',
+    'import W1 ../lab-inventory.json',
+    'asset W3 A7 yes yes no invalid',
+    'credential W1 A1 plaintext secret',
+    'export W3 json more',
+    'update W1 F3 open no\nshow W1',
+    '__proto__ W3',
+    'findings W3 A3',
+    'evidence W4 101',
+    'assets W3 A1 2 extra',
+    'link W1 A1 A2 raw',
+  ])
+    assert.equal(parseLabWorkspace('/lab workspace ' + text), undefined, text);
+  for (const level of Object.values(workspaceLevels)) {
+    assert.equal(workspaceAllowed('disabled', level), false);
+    assert.equal(workspaceAllowed('inspect', level), level === 'read');
+    assert.equal(workspaceAllowed('manage', level), level !== 'export');
+    assert.equal(workspaceAllowed('confirm-all', level), true);
+  }
+});
+test('workspace gate rejects substitution, stale authority, approval replay and changed inputs', async (t) => {
+  for (const attack of [
+    'policy',
+    'file',
+    'head',
+    'later',
+    'aggregate',
+    'cleanup',
+    'timeout',
+    'ok',
+  ]) {
+    const { c, io, state, store, root, settings, receipt } = await fixture(
+      t,
+      '/lab workspace import W7 @0/lab-inventory.json',
+    );
+    store.put('project', { id: 'project', folders: [root] });
+    const file = join(root, 'lab-inventory.json');
+    const db = new LabStore(store, 'project', 'chat');
+    await writeFile(file, JSON.stringify(checklist));
+    await assert.rejects(runLab(labOp, c, io), { code: 'LAB_SCOPE' });
+    await assert.rejects(runLab(inventorySelection, c, io), { code: 'LAB_SCOPE' });
+    assert.equal(state.approvals.length, 0);
+    receipt.stdout = JSON.stringify({
+      isolation,
+      review: [],
+      inventory: { ...statsOne, unowned: attack === 'aggregate' ? 0 : 1 },
+    });
+    if (attack === 'cleanup') receipt.stderr = 'Temporary CLI or snapshot cleanup incomplete.';
+    if (attack === 'timeout') receipt.timedOut = true;
+    const modify = () => writeFile(file, JSON.stringify(checklist).replace('A523', 'A524'));
+    state.onApprove = async () => {
+      if (attack === 'policy') settings.labWorkspacePolicy = 'inspect';
+      if (attack === 'file') await modify();
+      if (attack === 'head') db.commit('W7', 0, 'other', 'import', checklist, false);
+    };
+    const execute = io.execute;
+    io.execute = async (...args) => {
+      const r = await execute(...args);
+      if (attack === 'later') await modify();
+      return r;
+    };
+    if (['file', 'head', 'policy'].includes(attack)) {
+      await assert.rejects(runLab(labLoad, c, io), {
+        code: attack === 'policy' ? 'CAPABILITY_CHANGED' : 'LAB_CHANGED',
+      });
+      assert.equal(state.launched, 0);
+    } else {
+      const result = await runLab(labLoad, c, io);
+      assert.equal(
+        result.outcome?.status,
+        attack === 'ok' ? 'succeeded' : attack === 'timeout' ? 'unknown' : 'failed',
+        attack,
+      );
+      assert.equal(state.launched, 1);
+      assert(!JSON.stringify([state.facts, state.approvals, result.content]).includes('A523'));
+    }
+    assert.equal(db.get('W7')?.version, ['ok', 'head'].includes(attack) ? 1 : undefined, attack);
+    if (attack === 'policy') delete settings.labWorkspacePolicy;
+    await assert.rejects(runLab(labLoad, c, io), { code: 'LAB_SCOPE' });
+    assert.equal(state.approvals.length, 1);
+  }
+});
+test('workspace operations preserve evidence, history and independent versions', async (t) => {
+  const { c, store, root } = await fixture(t);
+  store.put('project', { id: 'project', folders: [root] });
+  const seen = new Set<string>();
+  let n = 0;
+  const run = async (text: string, stats?: unknown) => {
+    const op = parseLabWorkspace('/lab workspace ' + text);
+    assert.ok(op, text);
+    seen.add(op.action);
+    return (await prepareWorkspace({ ...c, run: { ...c.run, id: 'r' + ++n } }, op)).finish(stats);
+  };
+  const db = new LabStore(store, 'project', 'chat');
+  const s = { ...statsOne };
+  assert.match(await run('status'), /8 项/);
+  await run('create W1');
+  await run('asset W1 A523 no yes no library', s);
+  await run('asset W1 A2 yes yes yes service', Object.assign(s, { assets: 2 }));
+  await run('link W1 A523 A2 depends-on', s);
+  await run(
+    'finding W1 F1 A2 high open no config',
+    Object.assign(s, { findings: 1, open: 1, urgent: 1, missingEvidence: 1 }),
+  );
+  await assert.rejects(run('finding W1 F1 A523 high fixed yes', s), { code: 'LAB_STORE_INPUT' });
+  await run('attest W1 F1 yes yes', Object.assign(s, { evidence: 1, missingEvidence: 0 }));
+  await run('credential W1 A523 vault yes', Object.assign(s, { credentials: 1 }));
+  await run('update W1 F1 fixed no', Object.assign(s, { open: 0, urgent: 0, unverifiedFixes: 1 }));
+  assert.match(await run('compare W1 5 8', s), /修改 1（F1）/);
+  assert.match(await run('list'), /W1/);
+  for (const text of [
+    'assets W1 A523',
+    'findings W1 F1',
+    'show W1',
+    'score W1',
+    'report W1',
+    'evidence W1 F1 1',
+    'graph W1 A523',
+    'credentials W1 1',
+  ])
+    assert.match(await run(text, s), /W1 · v8/);
+  assert.match(await run('export W1 csv', s), /\/api\/lab\/exports\//);
+  await run('archive W1', s);
+  await assert.rejects(run('show W1', s), { code: 'LAB_STORE_ARCHIVED' });
+  assert.match(await run('timeline W1', s), /v9 · 归档/);
+  await run('restore W1', s);
+  await run('rollback W1 2', statsOne);
+  assert.equal(db.get('W1')?.version, 11);
+  assert.equal(db.get('W1', 8)?.data.evidence.length, 1);
+  assert.equal(db.get('W1')?.data.evidence.length, 0);
+  await writeFile(join(root, 'lab-inventory.json'), JSON.stringify(checklist));
+  await run('import W1 @0/lab-inventory.json', statsOne);
+  assert.equal(db.get('W1')?.version, 12);
+  assert.deepEqual([...seen].sort(), Object.keys(workspaceLevels).sort());
+});
