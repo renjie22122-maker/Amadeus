@@ -21,11 +21,25 @@ export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolS
   const tests: [boolean, string][] = [
     [!modeAllows(ctx.run.commandMode, name, effect), 'command-mode'],
     [
+      name === 'terminal_input' &&
+        (!['docker', 'approval-host'].includes(settings.commandBackend) ||
+          !!ctx.run.controlTicket ||
+          !!ctx.run.scheduledTaskId ||
+          !!ctx.conversation.archived ||
+          !!ctx.conversation.remoteChatOnly ||
+          !!ctx.conversation.remoteMemoryOnly ||
+          !!ctx.conversation.remoteSharedKnowledge ||
+          (!!ctx.conversation.allowedTools &&
+            !ctx.conversation.allowedTools.includes('run_command'))),
+      'terminal-scope',
+    ],
+    [
       [
         'research_lab',
         'inspect_debug_setup',
         'inspect_debug_history',
         'debug_project',
+        'python_intelligence',
         'workflow_doctor',
       ].includes(name) &&
         (!!ctx.run.controlTicket ||
@@ -38,8 +52,13 @@ export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolS
       'local-coordinator-only',
     ],
     [
-      name === 'debug_project' &&
+      (name === 'debug_project' || name === 'python_intelligence') &&
         (!settings.projectDiagnostics ||
+          (name === 'python_intelligence' &&
+            (!ctx.conversation.projectId ||
+              !!ctx.run.scheduledTaskId ||
+              (!!ctx.conversation.allowedTools &&
+                !ctx.conversation.allowedTools.includes('debug_project')))) ||
           settings.commandBackend !== 'approval-host' ||
           ctx.run.depth !== 0 ||
           !!ctx.run.parentRunId ||

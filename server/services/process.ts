@@ -1,4 +1,5 @@
 import { executeMxc } from './mxc-process.js';
+import { createHash } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -31,6 +32,7 @@ export async function prepareCommand(settings: Settings, cwd: string, signal: Ab
   return { policy, target, policyDigest: policyDigest(settings, target) };
 }
 
+type AttachInput = (stream: import('node:stream').Writable) => () => void;
 export async function execute(
   command: string,
   cwd: string,
@@ -40,7 +42,8 @@ export async function execute(
   onOutput?: (stream: string, text: string) => void,
   onHostSpawn?: (child: ChildProcess, before: number, after: number) => () => void,
   guard?: CommandGuard,
-  direct?: { executable: string; args: string[] },
+  direct?: { executable: string; args: string[]; snapshot?: string },
+  attachInput?: AttachInput,
 ): Promise<CommandResult> {
   // Host launch and listener registration must remain synchronous. Only
   // Docker needs asynchronous target discovery before spawning a child.
@@ -51,6 +54,11 @@ export async function execute(
   } = settings.commandBackend === 'docker'
     ? await prepareCommand(settings, cwd, signal)
     : { policy: validatePolicy(settings), target: undefined, policyDigest: policyDigest(settings) };
+  if (attachInput && (!guard || direct || !['approval-host', 'docker'].includes(policy.backend)))
+    throw new NotStartedError(
+      'TERMINAL_BACKEND',
+      'This backend cannot open an interactive command. No host fallback.',
+    );
   if (
     direct &&
     (!guard ||
@@ -61,6 +69,18 @@ export async function execute(
     throw new NotStartedError(
       'BACKEND_MISMATCH',
       'A direct host launch requires an approved host command.',
+    );
+  // A one-shot diagnostic snapshot is immutable. The approved argv binds its
+  // digest. Never pass it to a shell, Docker, or an interactive terminal.
+  const snapshotInput = direct?.snapshot;
+  if (
+    snapshotInput !== undefined &&
+    (Buffer.byteLength(snapshotInput) > 1_600_000 ||
+      direct?.args.at(-1) !== createHash('sha256').update(snapshotInput).digest('hex'))
+  )
+    throw new NotStartedError(
+      'DIAGNOSTIC_INPUT',
+      'The approved snapshot does not match the input.',
     );
   if (guard && guard.policyDigest !== digest)
     throw new NotStartedError(
@@ -95,6 +115,13 @@ export async function execute(
           onHostSpawn,
           undefined,
           true,
+          snapshotInput === undefined
+            ? undefined
+            : (input) => {
+                input.on('error', () => {}); // A helper may reject input before reading it all.
+                input.end(snapshotInput, 'utf8');
+                return () => input.destroy();
+              },
         ),
       );
     if (policy.backend === 'mxc')
@@ -106,7 +133,20 @@ export async function execute(
     const executable = process.platform === 'win32' ? 'C:\\Windows\\System32\\cmd.exe' : '/bin/sh';
     const args =
       process.platform === 'win32' ? ['/d', '/s', '/c', '"' + command + '"'] : ['-c', command];
-    return receipt(runChild(executable, args, cwd, signal, timeoutMs, onOutput, onHostSpawn));
+    return receipt(
+      runChild(
+        executable,
+        args,
+        cwd,
+        signal,
+        timeoutMs,
+        onOutput,
+        onHostSpawn,
+        undefined,
+        false,
+        attachInput,
+      ),
+    );
   }
   let control: string | undefined,
     snapshot: Awaited<ReturnType<typeof createCommandSnapshot>> | undefined;
@@ -123,12 +163,24 @@ export async function execute(
       control,
       command,
       signal,
+      !!attachInput,
     );
     await guard?.validateSources?.(snapshot?.path);
     launch();
     started = true;
     const result = await receipt(
-      runChild(target.cli, args, cwd, signal, timeoutMs, onOutput, undefined, { target, control }),
+      runChild(
+        target.cli,
+        args,
+        cwd,
+        signal,
+        timeoutMs,
+        onOutput,
+        undefined,
+        { target, control },
+        false,
+        attachInput,
+      ),
     );
     if (result.execution) {
       result.execution.imageId = target.imageId;
@@ -173,6 +225,7 @@ function runChild(
   onHostSpawn?: (child: ChildProcess, before: number, after: number) => () => void,
   docker?: { target: DockerTarget; control: string },
   direct = false,
+  attachInput?: AttachInput,
 ): Promise<CommandResult> {
   // Deliberately omit API keys and service secrets. This is environment hygiene, not host isolation.
   const env: NodeJS.ProcessEnv = {};
@@ -200,17 +253,22 @@ function runChild(
       windowsHide: true,
       windowsVerbatimArguments: process.platform === 'win32' && !docker && !direct,
       detached: process.platform !== 'win32',
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [attachInput ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
     const after = Date.now();
     let spawned = false;
     let untrack: (() => void) | undefined;
+    let closeInput: (() => void) | undefined;
     const release = () => {
+      closeInput?.();
+      closeInput = undefined;
       untrack?.();
       untrack = undefined;
     };
     child.once('spawn', () => {
       spawned = true;
+      if (attachInput && child.stdin && !signal.aborted && !settled && !deadline)
+        closeInput = attachInput(child.stdin);
       if (!docker && !signal.aborted && !settled && !deadline)
         untrack = onHostSpawn?.(child, before, after);
     });
@@ -222,17 +280,20 @@ function runChild(
       timedOut = false,
       truncated = false,
       settled = false;
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
+    // stdout and stderr are always pipes, only stdin varies.
+    const outPipe = child.stdout!,
+      errPipe = child.stderr!;
+    outPipe.setEncoding('utf8');
+    errPipe.setEncoding('utf8');
     const take = (s: string, v: string) => {
       if (s.length + v.length > 1000000) truncated = true;
       return (s + v).slice(0, 1000000);
     };
-    child.stdout.on('data', (v) => {
+    outPipe.on('data', (v) => {
       stdout = take(stdout, v);
       onOutput?.('stdout', v);
     });
-    child.stderr.on('data', (v) => {
+    errPipe.on('data', (v) => {
       stderr = take(stderr, v);
       onOutput?.('stderr', v);
     });
@@ -258,8 +319,8 @@ function runChild(
         if (settled) return;
         settled = true;
         cleanup();
-        child.stdout.destroy();
-        child.stderr.destroy();
+        outPipe.destroy();
+        errPipe.destroy();
         child.unref();
         reject(
           new AppError(

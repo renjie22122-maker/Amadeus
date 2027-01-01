@@ -1,0 +1,69 @@
+.file-checkpoint {
+  color: var(--text);
+  font-size: 0.85rem;
+  margin: 6px 0 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.file-checkpoint p,
+.file-checkpoint summary {
+  color: var(--muted);
+  line-height: 1.6;
+}
+.file-checkpoint p[role='alert'] {
+  color: var(--danger, currentColor);
+}
+.file-checkpoint .checkpoint-controls,
+.file-checkpoint label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.file-checkpoint button {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 7px 11px;
+  font: inherit;
+  min-height: 34px;
+  background: var(--surface);
+  color: inherit;
+  cursor: pointer;
+}
+.file-checkpoint button:hover:not(:disabled) {
+  border-color: currentColor;
+}
+.file-checkpoint button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.file-checkpoint .checkpoint-entry {
+  border-top: 1px solid var(--border);
+  padding: 8px 0;
+}
+.file-checkpoint label {
+  cursor: pointer;
+  padding: 6px 0;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.file-checkpoint input[type='checkbox'] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0;
+}
+.file-checkpoint .checkpoint-entry details {
+  margin-left: 1rem;
+}
+.file-checkpoint label span {
+  min-width: 0;
+  flex: 1;
+}
+.file-checkpoint .checkpoint-entry code {
+  display: block;
+  white-space: pre-wrap;
+  max-height: 10rem;
+  overflow: auto;
+  font-size: 0.8rem;
+}

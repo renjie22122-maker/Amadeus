@@ -34,6 +34,7 @@ import { createReadStream } from 'node:fs';
 import { attachmentMediaType, mediaAttachmentText } from '../services/attachment-media.js';
 import { mediaRange } from '../services/media-inspection.js';
 import { conversationViewRoutes } from './conversation-view.js';
+import { serviceResponsiveness } from '../services/responsiveness.js';
 import { startMaintenanceServices } from './maintenance-services.js';
 import { effectRoutes } from './effects.js';
 import { configureLocalRag } from '../services/local-rag.js';
@@ -249,10 +250,12 @@ export async function createApp(options: { directory: string; dist?: string; run
     reply.header('Set-Cookie', 'agentdemo=' + cookie + '; HttpOnly; SameSite=Strict; Path=/');
     return { csrf, version: build.version, settings: config.public() };
   });
+  const responsiveness = serviceResponsiveness(store, !options.runtime);
   app.get('/api/runtime/status', async () => ({
     build,
     schedulerActive: scheduledWork.active,
     notebook: notebookMaintenance.sweepHealth(),
+    responsiveness: responsiveness.status(),
   }));
   const stateEpoch = id();
   const revisions = () => store.stateRevisions(stateEpoch, config.revision);
@@ -318,6 +321,7 @@ export async function createApp(options: { directory: string; dist?: string; run
     memory: store.list('memory-learning'),
     commands: store.list<any>('command-job').map((j) => ({
       id: j.id,
+      ...(j.terminal && { interactive: true }),
       conversationId: j.conversationId,
       status: j.status,
       error: j.error,
@@ -559,6 +563,22 @@ export async function createApp(options: { directory: string; dist?: string; run
       }))
       .sort((a, b) => b.updatedAt - a.updatedAt);
   });
+  app.get<{ Params: { id: string; job: string } }>(
+    '/api/conversations/:id/commands/:job/log',
+    async (req, reply) => {
+      const chat = store.get<Conversation>('conversation', req.params.id);
+      const offset = z.coerce.number().int().nonnegative().default(0);
+      const cursor = z.object({ stdout: offset, stderr: offset }).strict().parse(req.query);
+      reply.header('Cache-Control', 'no-store');
+      return runtime.background.output(
+        chat.id,
+        req.params.job,
+        cursor,
+        16000,
+        new AbortController().signal,
+      );
+    },
+  );
   app.post<{ Params: { id: string } }>('/api/conversations/:id/commands/cancel', async (req) => {
     const chat = store.get<Conversation>('conversation', req.params.id);
     const { ids } = z
@@ -1432,6 +1452,7 @@ export async function createApp(options: { directory: string; dist?: string; run
     await memoryLearning.close();
     await runtime.shutdown();
     await runtime.media.close();
+    await responsiveness.close();
     store.close();
   });
   return { app, runtime, store, config };

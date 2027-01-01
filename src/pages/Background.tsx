@@ -1,4 +1,5 @@
 import { ScheduledTasks } from './ScheduledTasks';
+import { TerminalSessions } from '../components/TerminalSessions';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 export function BackgroundPage({ state, zh, notify, openConversation }: any) {
@@ -45,6 +46,7 @@ export function BackgroundPage({ state, zh, notify, openConversation }: any) {
   return (
     <div className="page">
       <h1>{zh ? '后台任务' : 'Background work'}</h1>
+      <TerminalSessions commands={data.commands} zh={zh} openConversation={openConversation} />
       <ScheduledTasks
         state={state}
         schedules={data.schedules}

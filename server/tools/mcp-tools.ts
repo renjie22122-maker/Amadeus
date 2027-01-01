@@ -1,4 +1,7 @@
+import { githubLogExcerpt } from './github-inspect.js';
+import { catalogScope, indexMcp } from './mcp-index.js';
 import { isQuarantinedMcp } from '../../shared/lab-policy.js';
+import { browserManual } from '../services/browser-policy.js';
 import { interactionResult } from './interaction-result.js';
 import { interactionTarget, onDemandDesktop } from '../../shared/command-modes.js';
 import { checkInteractionCall } from '../services/command-mode.js';
@@ -48,7 +51,7 @@ export function installMcp(registry: ToolRegistry) {
               : 'Use mcp_tools with serverId to discover actual tools under approval.',
           })),
         browser:
-          'Prefer owned browser tabs for web interactions. They do not depend on desktop focus. No browser adapter listed means unconfigured, not unsupported.',
+          'Prefer owned browser tabs for web interactions. Use browser_viewport and browser_acceptance for responsive layout checks and offline reports. Recording requires explicit consent, browser_record_start, a recordingId on each approved action, then browser_record_finish or browser_record_discard. They do not depend on desktop focus. No browser adapter listed means unconfigured, not unsupported.',
         desktop:
           'Use computer_action watch for bounded observation of a named window, point on a current screenshot to guide without input, and visualAfter for feedback without replay. Desktop input requires the target already foreground after approval; do not click other windows to force focus. Window screenshots default to WGC; explicit PrintWindow compatibility capture may omit GPU content. Screenshot success does not prove task success. Browser screenshots use page rendering.',
         permissionsGranted: false,
@@ -73,6 +76,7 @@ export function installMcp(registry: ToolRegistry) {
       );
       const result = [];
       const failures = [];
+      const checked: Array<() => void> = [];
       for (const s of c.config
         .get()
         .mcp.filter(
@@ -85,6 +89,23 @@ export function installMcp(registry: ToolRegistry) {
             (!interactionTarget(c.run.commandMode) ||
               interactionTarget(c.run.commandMode) === s.builtin),
         )) {
+        const stamp = catalogScope(c, s);
+        const currentScope = () => {
+          const live = c.store.get<Conversation>('conversation', c.conversation.id);
+          assert(
+            !live.archived &&
+              !c.run.recoveryOnly &&
+              live.permission !== 'read-only' &&
+              (!live.allowedTools || live.allowedTools.includes('mcp_tools')) &&
+              live.projectId === c.conversation.projectId &&
+              live.profileId === c.conversation.profileId &&
+              JSON.stringify(c.config.get().mcp.find((t) => t.id === s.id)) === JSON.stringify(s) &&
+              stamp === catalogScope(c, s),
+            'MCP_SCOPE',
+            'MCP permission, project or model changed during discovery.',
+          );
+        };
+        checked.push(currentScope);
         await c.inputs.request(
           c.run,
           'approval',
@@ -109,6 +130,7 @@ export function installMcp(registry: ToolRegistry) {
           'MCP_SCOPE',
           'MCP access changed during approval.',
         );
+        currentScope();
         c.beforeExecution?.();
         let catalog;
         try {
@@ -125,6 +147,14 @@ export function installMcp(registry: ToolRegistry) {
           });
           continue;
         }
+        c.signal?.throwIfAborted();
+        assert(
+          JSON.stringify(c.config.get().mcp.find((x) => x.id === s.id)) === JSON.stringify(s),
+          'MCP_CHANGED',
+          'MCP changed while loading tools.',
+        );
+        currentScope();
+        indexMcp(c, s, catalog);
         for (const tool of catalog)
           if (
             !a.query ||
@@ -134,6 +164,7 @@ export function installMcp(registry: ToolRegistry) {
               ...tool,
               manualApprovalRequired:
                 !!(c.run.desktopAccess && s.capability === 'computer') ||
+                browserManual(s.builtin, tool.name) ||
                 !!s.manualApprovalTools?.includes(tool.name),
               description: tool.description?.slice(0, 4096),
               descriptionTruncated: (tool.description?.length || 0) > 4096,
@@ -142,6 +173,7 @@ export function installMcp(registry: ToolRegistry) {
               capability: s.capability || s.builtin || 'general',
             });
       }
+      for (const check of checked) check();
       return text({
         total: result.length,
         results: result.slice(a.offset, a.offset + a.limit),
@@ -185,6 +217,22 @@ export function installMcp(registry: ToolRegistry) {
         403,
       );
       checkInteractionCall(c.run.commandMode, server.builtin, a.tool, a.arguments);
+      // The chat bridge may automatically forward file.attached, even for fully trusted chats.
+      const evidence =
+        server.builtin === 'browser' &&
+        (a.tool === 'browser_acceptance' || browserManual(server.builtin, a.tool, a.arguments));
+      const checkEvidenceScope = () => {
+        if (evidence)
+          assert(
+            !c.store
+              .list<{ conversationId: string }>('chat-connection')
+              .some((x) => x.conversationId === c.conversation.id),
+            'BROWSER_LOCAL_ONLY',
+            'Browser QA attachments and recording require a local conversation without external chat forwarding.',
+            403,
+          );
+      };
+      checkEvidenceScope();
       assert(
         !a.background || (!server.builtin && c.mcp.jobs),
         'MCP_BACKGROUND',
@@ -211,6 +259,7 @@ export function installMcp(registry: ToolRegistry) {
       // One policy check before either inline execution or durable job submission.
       const manual =
         (c.run.desktopAccess && server.capability === 'computer') ||
+        browserManual(server.builtin, a.tool, a.arguments) ||
         server.manualApprovalTools?.includes(a.tool);
       await c.inputs.request(
         c.run,
@@ -224,7 +273,10 @@ export function installMcp(registry: ToolRegistry) {
             a.tool +
             (a.background ? ' [background] ' : ' ') +
             JSON.stringify(a.arguments),
-          reason: a.reason,
+          reason: browserManual(server.builtin, a.tool, a.arguments)
+            ? '浏览器画面可能包含隐私信息。导出后将作为本轮附件保留。请核对标签页和遮挡范围，勿录制登录或私密页面。 ' +
+              a.reason
+            : a.reason,
           backend: 'external MCP tool',
           timeoutSeconds: server.toolTimeoutSeconds ?? 120,
           cwd: 'Configured MCP server',
@@ -245,6 +297,7 @@ export function installMcp(registry: ToolRegistry) {
         'MCP_SCOPE',
         'MCP access is no longer available.',
       );
+      checkEvidenceScope();
       // McpJobs.start records the job and its effect atomically before dispatch.
       // Only inline calls need an effect owned by the outer tool invocation.
       if (a.background)
@@ -268,6 +321,27 @@ export function installMcp(registry: ToolRegistry) {
         c.signal,
         c.conversation.id,
       );
+      if (
+        a.tool === 'get_job_logs' &&
+        a.arguments.return_content === true &&
+        a.arguments.job_id &&
+        a.arguments.owner &&
+        a.arguments.repo
+      ) {
+        checkEvidenceScope();
+        // Signed URLs, raw logs and structured copies must not enter the transcript.
+        const lines = Array.isArray(result?.content)
+          ? result.content
+              .filter((x: any) => x?.type === 'text' && typeof x.text === 'string')
+              .slice(-4)
+              .map((x: any) => x.text.slice(-40000))
+              .join('\n')
+          : '';
+        return interactionResult(c, server, a.tool, {
+          isError: !!result?.isError || !lines,
+          content: [{ type: 'text', text: JSON.stringify(githubLogExcerpt(lines)) }],
+        });
+      }
       if (download && !result.isError) {
         const payload = JSON.parse(
           result.content?.find((b: any) => b.type === 'text')?.text || '{}',
@@ -304,6 +378,7 @@ export function installMcp(registry: ToolRegistry) {
           },
         ];
       }
+      checkEvidenceScope();
       return interactionResult(c, server, a.tool, result);
     },
   });

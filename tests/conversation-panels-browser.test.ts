@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { chromium, expect } from '@playwright/test';
 import { createApp } from '../server/http/app.js';
+import { recordedWrite } from '../server/services/file-journal.js';
 import type { Run } from '../shared/types.js';
 
 test(
@@ -15,7 +16,7 @@ test(
   },
   async (t) => {
     const directory = await mkdtemp(join(tmpdir(), 'amadeus-panels-'));
-    const { app, store, config } = await createApp({
+    const { app, store, config, runtime } = await createApp({
       directory,
       dist: resolve(process.env.AMADEUS_TEST_UI_DIST || 'dist'),
     });
@@ -202,6 +203,21 @@ test(
     await resumedToggle.click();
     await expect(page.getByText('All done', { exact: true })).toBeVisible();
     await expect(page.getByText('More progress', { exact: true })).toHaveCount(0);
+    const ctx = await runtime.context(store.runHeader(resumed));
+    await ctx.files.write('report.txt', 'draft\nconstant\nold');
+    await recordedWrite(ctx, 'write_file', 'report.txt', 'final\nconstant\nnew');
+    await expect(page.locator('.diff-group > summary')).toHaveCount(2);
+    await page.locator('.diff-group > summary').last().click();
+    const checkpoint = page.locator('.file-checkpoint');
+    await checkpoint.getByRole('button', { name: /本轮检查点/ }).click();
+    await checkpoint.getByRole('button', { name: '选择片段' }).click();
+    await checkpoint.getByRole('checkbox', { name: /第 3 行/ }).check();
+    await checkpoint.getByRole('button', { name: /预览撤销/ }).click();
+    await expect(checkpoint.locator('.file-diff')).toHaveCount(1);
+    assert.equal(await ctx.files.read('report.txt'), 'final\nconstant\nnew');
+    await checkpoint.getByRole('button', { name: '确认撤销所选改动' }).click();
+    await expect(checkpoint).toContainText('已撤销 1 个文件');
+    assert.equal(await ctx.files.read('report.txt'), 'final\nconstant\nold');
     assert.deepEqual(errors, []);
   },
 );

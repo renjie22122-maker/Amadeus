@@ -59,6 +59,21 @@ export function approvalPresentation(payload: Record<string, any>, zh: boolean) 
   const a = review?.assessment;
   const pick = (cn: string, en: string) => (zh ? cn : en);
   if (
+    payload.action === 'python-intelligence' &&
+    payload.forceManual &&
+    payload.backend === 'approval-host'
+  ) {
+    return {
+      level: risk.level,
+      label: pick('Python 静态分析 · 仅限本次', 'Python static analysis · once'),
+      detail: pick(
+        '将在宿主机启动本地 Python 帮助程序，仅解析所选文件的快照。不会导入项目模块或修改源文件。请核对文件、解释器及其版本。',
+        'Starts the local Python helper on the host for one source snapshot. No project imports or edits. Check the file, interpreter and hashes.',
+      ),
+      gaps: [],
+    };
+  }
+  if (
     payload.action === 'debug-project' &&
     payload.forceManual &&
     payload.backend === 'approval-host'

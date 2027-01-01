@@ -8,7 +8,9 @@ import { NotStartedError } from '../foundation/errors.js';
 // still pass through the same command gate.
 const commandTools: Record<string, { container?: boolean; persists?: boolean }> = {
   run_command: {},
+  terminal_input: {},
   debug_project: {},
+  python_intelligence: {},
   bash: {},
   run_python: { container: true },
   prepare_skill_environment: { persists: true },

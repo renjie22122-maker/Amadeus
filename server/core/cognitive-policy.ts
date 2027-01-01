@@ -132,7 +132,13 @@ export function cognitivePolicy(previous: CognitiveState, observation: Observati
     !lostVerification &&
     !reopened &&
     calls.length &&
-    (observation.hostWaited || calls.every((c) => Array.isArray(c) && waitTools.has(c[0]))) &&
+    (observation.hostWaited ||
+      calls.every(
+        (c, i) =>
+          Array.isArray(c) &&
+          (waitTools.has(c[0]) ||
+            (c[0] === 'terminal_output' && observation.outcomes?.[i]?.code === 'TERMINAL_WAITED')),
+      )) &&
     (observation.outcomes
       ? observation.outcomes.every((o) => o.status === 'succeeded')
       : observation.outputs.every((o) => !o.startsWith('Tool error:') && !o.startsWith('DENIED')))

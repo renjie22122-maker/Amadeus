@@ -45,6 +45,7 @@ function recovery(ctx: ToolContext) {
 
 function receipts({ store, run, conversation }: ToolContext) {
   let unknown = 0,
+    interactive = 0,
     commands = 0,
     mcp = 0,
     stale = 0;
@@ -61,7 +62,12 @@ function receipts({ store, run, conversation }: ToolContext) {
     } else if (wait.tool === 'mcp_job') {
       mcp++;
     } else {
-      const updated = store.maybe<{ updatedAt: number }>('command-job', wait.jobId)?.updatedAt;
+      const job = store.maybe<{ updatedAt: number; terminal?: unknown; conversationId: string }>(
+        'command-job',
+        wait.jobId,
+      );
+      if (job?.terminal && job.conversationId === conversation.id) interactive++;
+      const updated = job?.updatedAt;
       // Match the command heartbeat tolerance without guessing the job outcome.
       if (!updated || !Number.isSafeInteger(updated) || updated > now || now - updated > 30_000)
         stale++;
@@ -80,6 +86,7 @@ function receipts({ store, run, conversation }: ToolContext) {
     unknown,
     commands,
     staleCommandReceipts: stale,
+    ...(interactive ? { interactive } : {}),
     mcp,
     pending,
     deferred: outstanding(store, run).length,
@@ -216,6 +223,10 @@ export function workflowDoctor(ctx: ToolContext) {
   if (held) next.push('Respect the host pause.');
   if (inspectOnly && !held)
     next.push('Use inspect_operations to reconcile existing results only. No retry or handoff.');
+  if (effects.interactive)
+    next.push(
+      'Check the existing interactive job using terminal_output and its next cursor. Input always requires fresh operator approval. Leave blocked sessions untouched and advance independent board work.',
+    );
   if (effects.commands || effects.mcp)
     next.push('Check linked job receipts before dependent work. Never launch a duplicate.');
   if (effects.pending || effects.deferred)

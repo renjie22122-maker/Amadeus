@@ -1,6 +1,7 @@
 import { installResearchLab } from './research-lab.js';
 import { isAsyncFunction } from 'node:util/types';
 import { editContent } from '../foundation/literal-edit.js';
+import { installTerminal, requireInteractive } from './terminal.js';
 import { approvalSnapshot } from './approval-snapshot.js';
 import { guardApprovedInstructions } from '../services/message-source.js';
 import { commandScopeSignals } from '../services/process-review.js';
@@ -40,7 +41,10 @@ import { Embeddings } from '../services/embedding.js';
 import { admissionGuidance, capabilityDecision } from '../services/capability-kernel.js';
 import { deferOutcomeReview, uncertainEffects } from '../services/outcome-review.js';
 import { memoryActivity } from '../services/memory-activity.js';
-import { rememberInvocation, selectModelTools } from './discovery.js';
+import { rememberInvocation, rememberTools, selectModelTools } from './discovery.js';
+import { installGithub } from './github-inspect.js';
+import { installPythonIntelligence } from './python-intelligence.js';
+import { installCodeIntelligence } from './code-intelligence.js';
 import { installGitState } from './git-state.js';
 import { enforceActionPolicy, matchingRules } from '../services/action-policy.js';
 import { installPatch } from './patch.js';
@@ -67,6 +71,7 @@ import { Teams } from '../services/team-space.js';
 import { installPlanning } from './planning.js';
 import { installRecovery } from './recovery-tools.js';
 import { snapshot, changes } from '../services/changes.js';
+import { recordedMerge, recordedWrite } from '../services/file-journal.js';
 import { z } from 'zod';
 import type { Conversation, Memory, Run, ToolResult, ToolSpec } from '../../shared/types.js';
 import { AppError, assert, NotStartedError, errorMessage } from '../foundation/errors.js';
@@ -347,6 +352,9 @@ export class ToolRegistry {
     if ((await matchingRules(currentContext, name, parsed)).some((r) => r.decision === 'deny'))
       throw new NotStartedError('POLICY_CHANGED', 'Action became denied before execution.');
     const observe =
+      !reviewableFileMutation(name) &&
+      name !== 'merge_agent_changes' &&
+      name !== 'python_intelligence' &&
       name !== 'research_lab' &&
       name !== 'computer_action' &&
       def.writeTarget !== 'schedule' &&
@@ -433,6 +441,9 @@ export function tools() {
   installComposition(registry);
   installPatch(registry);
   installGitState(registry);
+  installCodeIntelligence(registry);
+  installPythonIntelligence(registry);
+  installGithub(registry);
   registry.add({
     name: 'list_specialists',
     effect: 'read',
@@ -661,7 +672,7 @@ export function tools() {
     effect: 'write',
     schema: z.object({ path, content: z.string().max(1000000) }),
     run: async (a, c) => {
-      await c.files.write(a.path, a.content);
+      await recordedWrite(c, 'write_file', a.path, a.content);
       return text(
         'Saved ' + a.path + ' · SHA-256 ' + createHash('sha256').update(a.content).digest('hex'),
       );
@@ -699,20 +710,28 @@ export function tools() {
         path: a.path,
         sha256,
       });
-      await c.files.write(a.path, updated);
+      await recordedWrite(
+        c,
+        'edit_file',
+        a.path,
+        updated,
+        createHash('sha256').update(old).digest('hex'),
+      );
       return text('Updated ' + a.path + ' · SHA-256 ' + sha256);
     },
   });
+  installTerminal(registry);
   registry.add({
     name: 'run_command',
     description:
-      'Execute a command in a project folder. Host execution requires user approval unless trusted mode is explicitly selected. Host mode has no OS file isolation. By default, after 10 seconds the SAME process continues as a background job, without changing its execution timeout. Set yieldAfterSeconds=0 to wait for completion without timed yielding; new user input can still release the wait while the same job continues. A running job is not a successful command result.',
+      'Execute a command in a project folder. Host execution requires user approval unless trusted mode is explicitly selected. Host mode has no OS file isolation. By default, after 10 seconds the SAME process continues as a background job, without changing its execution timeout. Set yieldAfterSeconds=0 to wait for completion without timed yielding; new user input can still release the wait while the same job continues. A running job is not a successful command result. Only for an explicitly needed interactive CLI, interactive=true starts a persistent background stdin session (Docker or host, no full-screen TTY). Use terminal_output and terminal_input with its jobId. Launch and each input require fresh human approval. Prefer ordinary noninteractive commands when unattended.',
     effect: 'execute',
     schema: z.object({
       command: z.string().min(1).max(20000),
       folder: z.number().int().min(0).default(0),
       timeoutSeconds: z.number().int().min(1).max(1800).default(120),
       background: z.boolean().default(false),
+      interactive: z.boolean().optional(),
       yieldAfterSeconds: z.number().min(0).max(60).default(10),
       requiredBackend: z.literal('docker').optional(),
       readyText: z.string().min(1).max(200).optional(),
@@ -721,6 +740,11 @@ export function tools() {
     run: async (a, c) => {
       assert(c.files.roots[a.folder], 'FOLDER_UNKNOWN', 'Unknown project folder');
       const checkAccess = approvalSnapshot(c);
+      if (a.interactive) {
+        requireInteractive(c);
+        rememberTools(c, ['terminal_output', 'terminal_input']);
+        a.background = true;
+      }
       await c.files.resolve('@' + a.folder + '/.');
       checkAccess();
       const approvedSettings = effectiveSettings(c);
@@ -762,6 +786,7 @@ export function tools() {
         backend,
       };
       const requiresApproval =
+        a.interactive ||
         c.conversation.permission !== 'trusted' ||
         (backend === 'approval-host' &&
           (c.run.depth > 0 || prepared.policy.hostCommandPolicy === 'manual')) ||
@@ -781,7 +806,10 @@ export function tools() {
             {
               ...request,
               request: pythonSource(a.command),
-              reason: a.reason,
+              reason: a.interactive
+                ? '启动交互终端，标准输入保持开启，每次写入或关闭输入均需单独确认。 ' + a.reason
+                : a.reason,
+              ...(a.interactive && { forceManual: true, interactive: true }),
               timeoutSeconds: a.timeoutSeconds,
               background: a.background,
               ...(sources.binding && { commandSourceBinding: sources.binding }),
@@ -816,6 +844,7 @@ export function tools() {
               { id: approvalId, authorize: (signal) => authorize(signal, approvalId) },
               undefined,
               guard,
+              a.interactive ? { checkAccess } : undefined,
             ),
           );
         }
@@ -1553,7 +1582,11 @@ export function tools() {
         },
         c.signal,
       );
-      return text(await c.team.mergeChanges!(c.run, a.runId, a.version));
+      return text(
+        await recordedMerge(c, a.runId, review.changes, () =>
+          c.team.mergeChanges!(c.run, a.runId, a.version),
+        ),
+      );
     },
   });
   registry.add({

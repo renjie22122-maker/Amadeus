@@ -6,7 +6,19 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import type { Browser, Page } from '@playwright/test';
+import type { Browser, Page } from 'playwright';
+import {
+  acceptance,
+  CaptureBlocked,
+  diagnostics,
+  ensureHttp,
+  masks,
+  measure,
+  responsiveCheck,
+  trackDiagnostics,
+  viewport,
+} from './services/browser-qa.js';
+import { BrowserRecorder } from './services/browser-recording.js';
 const mode = process.argv[2];
 const browserState = process.env.AGENTDEMO_BROWSER_STATE;
 const allowedHosts: string[] = JSON.parse(process.env.AGENTDEMO_BROWSER_HOSTS || '[]');
@@ -25,11 +37,20 @@ let browser: Browser | undefined,
   tail = Promise.resolve(),
   lastUse = Date.now();
 const pages = new Map<string, Page>();
+const recorder = new BrowserRecorder();
+const recordingId = z
+  .string()
+  .uuid()
+  .optional()
+  .describe(
+    'Only with consent, tag this action to capture masked browser frames into browser_record_start. Requires explicit approval.',
+  );
 let nextPageId = 0;
 function trackPage(p: Page) {
   for (const [key, existing] of pages) if (existing === p) return key;
   const key = String(++nextPageId);
   pages.set(key, p);
+  trackDiagnostics(p);
   p.on('close', () => {
     pages.delete(key);
     if (page === p) page = undefined;
@@ -61,21 +82,70 @@ function register(
     async (a: any, extra?: { signal: AbortSignal }) => {
       const work = tail.then(async () => {
         lastUse = Date.now();
+        const recording =
+          mode === 'browser' && a.recordingId !== undefined && !name.startsWith('browser_record_');
+        let interactionAttempted = false;
+        const evidence =
+          mode === 'browser' &&
+          (recording ||
+            name.startsWith('browser_record_') ||
+            ['browser_viewport', 'browser_diagnostics', 'browser_acceptance'].includes(name));
         try {
           extra?.signal.throwIfAborted();
-          const result = await fn(a, extra?.signal);
+          if (recording && !page) throw Error('Missing tab.');
+          const result = recording
+            ? text(
+                await recorder.action(
+                  page!,
+                  a.recordingId,
+                  name,
+                  () => {
+                    interactionAttempted = true;
+                    return fn(a, extra?.signal);
+                  },
+                  extra?.signal,
+                ),
+              )
+            : await fn(a, extra?.signal);
           if (mode === 'browser') {
             await saveBrowserState();
-            result.content.push({
-              type: 'text',
-              text: JSON.stringify({
-                tabs: await tabs(),
-                note: 'New tabs are retained. Select the result tab explicitly; no OS focus change.',
-              }),
-            });
+            if (!evidence)
+              result.content.push({
+                type: 'text',
+                text: JSON.stringify({
+                  tabs: await tabs(),
+                  note: 'New tabs are retained. Select the result tab explicitly; no OS focus change.',
+                }),
+              });
           }
           return result;
         } catch (e) {
+          if (e instanceof CaptureBlocked && !interactionAttempted)
+            return {
+              ...text({
+                error:
+                  'Capture unavailable on authentication or payment pages. Do not bypass. No pixels returned.',
+              }),
+              isError: true,
+              structuredContent: { kind: 'capture_blocked' },
+            };
+          if (recording && !interactionAttempted)
+            return {
+              ...text({
+                error:
+                  'Recording unavailable. No interaction sent. Check tab, recording ID and remaining frames.',
+              }),
+              isError: true,
+              structuredContent: { kind: 'recording_preflight_failed' },
+            };
+          if (evidence)
+            return {
+              ...text({
+                error:
+                  'Browser evidence unavailable. Check the selected tab, HTTP(S) document, masks, limits and recording ID. Inspect existing state before proceeding. Never repeat an interaction to recover missing evidence.',
+              }),
+              isError: true,
+            };
           return { ...text({ error: e instanceof Error ? e.message : String(e) }), isError: true };
         } finally {
           lastUse = Date.now();
@@ -98,7 +168,7 @@ async function getPage() {
   }
   await browser?.close();
   pages.clear();
-  const { chromium } = await import('@playwright/test');
+  const { chromium } = await import('playwright');
   browser = await chromium.launch({
     headless: true,
     ...(process.platform === 'win32' ? { channel: 'msedge' } : {}),
@@ -150,6 +220,53 @@ async function getPage() {
   return page;
 }
 if (mode === 'browser') {
+  const tabId = z.string().regex(/^[1-9][0-9]{0,8}$/);
+  const owned = (id: string) => {
+    if (!page || pages.get(id) !== page) throw Error('Select the exact owned tab first.');
+    ensureHttp(page);
+    return page;
+  };
+  register(
+    'browser_viewport',
+    'Resize the selected owned tab in CSS pixels. May trigger page resize handlers. No navigation or new clicks. Keep the original viewport for restoration.',
+    { tabId, ...viewport.shape },
+    async (a) => {
+      const p = owned(a.tabId);
+      const before = p.viewportSize();
+      await p.setViewportSize({ width: a.width, height: a.height });
+      return text({ tabId: a.tabId, before, current: p.viewportSize(), ...(await measure(p)) });
+    },
+  );
+  register(
+    'browser_diagnostics',
+    'Read aggregate page exceptions, console warning/error counts and request failures since the last navigation. No message text, URLs, headers, bodies or cookies.',
+    { tabId },
+    async (a) => text({ tabId: a.tabId, diagnostics: diagnostics(owned(a.tabId)) }),
+  );
+  register(
+    'browser_acceptance',
+    'Run responsive layout QA on the selected owned HTTP(S) tab, restore viewport, attach offline HTML to this turn. Resize may trigger page scripts. Optional CSS checks visible/hidden/inViewport in order. No clicks, no reloads. Screenshots default OFF; true requires human approval, masks forms, iframes, data-private, and optional CSS masks. Other content may be sensitive. Never capture credentials. Review every failed case before claiming success.',
+    { tabId, ...acceptance.shape },
+    async (a, signal) => responsiveCheck(owned(a.tabId), a.tabId, acceptance.parse(a), signal),
+  );
+  register(
+    'browser_record_start',
+    'With explicit approval, arm a silent sampled WebM on the selected tab for 5 min, 32 frames max. Add recordingId to each click/press/scroll/select/wait to record that action with approval. No idle recording. No sensitive pages or login. Masks forms, iframes, data-private and extra CSS masks. Document changes stop capture. Finish or discard.',
+    { tabId, masks },
+    async (a) => text(await recorder.start(owned(a.tabId), a.tabId, a.masks)),
+  );
+  register(
+    'browser_record_finish',
+    'With approval encode existing sampled frames as a WebM attachment to this turn. No new observation or action replay. Check segment completeness.',
+    { recordingId: z.string().uuid() },
+    async (a, signal) => recorder.finish(a.recordingId, signal),
+  );
+  register(
+    'browser_record_discard',
+    'Discard this unexported recording without saving, taking new screenshots or replaying actions.',
+    { recordingId: z.string().uuid() },
+    async (a) => text(recorder.cancel(a.recordingId)),
+  );
   register(
     'browser_tabs',
     'List owned browser tabs, including popup search results. Does not start a browser or change desktop focus.',
@@ -226,7 +343,7 @@ if (mode === 'browser') {
   register(
     'browser_click',
     'Click a unique CSS selector. May submit or change external state.',
-    { selector: z.string().min(1).max(1000) },
+    { recordingId, selector: z.string().min(1).max(1000) },
     async (a) => {
       const p = await getPage();
       await p.locator(a.selector).click();
@@ -245,7 +362,7 @@ if (mode === 'browser') {
   register(
     'browser_press',
     'Press a key on an element; may submit forms.',
-    { selector: z.string().min(1).max(1000), key: z.string().min(1).max(50) },
+    { recordingId, selector: z.string().min(1).max(1000), key: z.string().min(1).max(50) },
     async (a) => {
       await (await getPage()).locator(a.selector).press(a.key);
       return text({ pressed: a.key });
@@ -255,6 +372,7 @@ if (mode === 'browser') {
     'browser_scroll',
     'Scroll current page by pixels.',
     {
+      recordingId,
       x: z.number().int().min(-10000).max(10000).default(0),
       y: z.number().int().min(-10000).max(10000),
     },
@@ -266,7 +384,11 @@ if (mode === 'browser') {
   register(
     'browser_select',
     'Select options in a native select element; may trigger page changes.',
-    { selector: z.string().min(1).max(1000), values: z.array(z.string().max(1000)).min(1).max(20) },
+    {
+      recordingId,
+      selector: z.string().min(1).max(1000),
+      values: z.array(z.string().max(1000)).min(1).max(20),
+    },
     async (a) =>
       text({ selected: await (await getPage()).locator(a.selector).selectOption(a.values) }),
   );
@@ -275,6 +397,7 @@ if (mode === 'browser') {
     'Wait for an element state, bounded to 15 seconds. Does not click or retry actions.',
     {
       selector: z.string().min(1).max(1000),
+      recordingId,
       state: z.enum(['visible', 'hidden', 'attached', 'detached']).default('visible'),
       timeoutMs: z.number().int().min(1).max(15000).default(5000),
     },
@@ -355,6 +478,7 @@ if (mode === 'browser') {
     'Close this browser and delete its saved cookies and local storage.',
     {},
     async () => {
+      recorder.discard();
       await browser?.close();
       browser = undefined;
       page = undefined;
@@ -363,6 +487,7 @@ if (mode === 'browser') {
     },
   );
   register('browser_close', 'Close session and discard in-memory cookies.', {}, async () => {
+    recorder.discard();
     await saveBrowserState();
     await browser?.close();
     browser = undefined;

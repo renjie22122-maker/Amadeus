@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { recordedWrite } from '../services/file-journal.js';
 import { replaceOnce } from '../foundation/literal-edit.js';
 import { z } from 'zod';
 import type { ToolRegistry } from './registry.js';
@@ -64,7 +65,7 @@ export function installPatch(registry: ToolRegistry) {
             throw new Error('File changed before write: ' + f.path);
           attempted = f.path;
           c.beforeExecution?.({ path: f.path, sha256: f.after });
-          await c.files.write(f.path, f.content);
+          await recordedWrite(c, 'apply_patch', f.path, f.content, f.before);
           applied.push({ path: f.path, before: f.before, after: f.after });
           attempted = undefined;
         }

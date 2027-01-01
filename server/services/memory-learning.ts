@@ -2,6 +2,7 @@ import { humanInput } from './message-source.js';
 import { deferMaintenance } from './local-inference.js';
 import { reorganizeMemories } from './memory-reorganization.js';
 import { terms } from './memory-retrieval.js';
+import { MaintenanceEvidence } from './maintenance-evidence.js';
 import { experienceOutcome } from './memory-experience.js';
 import {
   memoryContext,
@@ -106,6 +107,7 @@ export function sensitive(text: string) {
 }
 export const memoryTarget = (p: Profile) => p.id + '|' + p.baseUrl;
 export class MemoryLearning {
+  private index?: MaintenanceEvidence;
   private timer?: ReturnType<typeof setInterval>;
   private task: Promise<void> | null = null;
   private controller = new AbortController();
@@ -182,11 +184,7 @@ export class MemoryLearning {
         text: String(e.data.content || e.data.text || ''),
       }));
     // Only host-verified terminal results are eligible procedure evidence.
-    const verified = this.store.db
-      .prepare(
-        "SELECT id,data,created_at,run_id FROM events WHERE conversation_id=? AND type='tool.completed' AND (json_extract(data,'$.verification.passed') IS NOT NULL OR json_extract(data,'$.outcome.status')='failed') ORDER BY id",
-      )
-      .all(c.id) as any[];
+    const verified = (this.index ??= new MaintenanceEvidence(this.store)).current(c.id);
     return [
       ...human,
       ...verified
@@ -325,6 +323,15 @@ export class MemoryLearning {
       const scope = conversationMemoryScope(c),
         isolated = scope.startsWith('chat:');
       if (isolated) backfillChatMemorySources(this.store, c.id);
+      else {
+        await (this.index ??= new MaintenanceEvidence(this.store)).warm(
+          c.id,
+          this.controller.signal,
+        );
+        if (this.controller.signal.aborted) return;
+        const live = this.store.maybe<Conversation>('conversation', c.id);
+        if (!live || !this.ready(live, now) || JSON.stringify(live) !== JSON.stringify(c)) continue;
+      }
       const sources = this.sources(c);
       maintainHistory(this.store, c, sources);
       if (!isolated) {

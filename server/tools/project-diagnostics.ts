@@ -20,7 +20,7 @@ import type { ToolRegistry } from './registry.js';
 const helpers = { python: 'python-probe.py', node: 'node-probe.cjs', java: 'AmadeusProbe.java' };
 type Language = keyof typeof helpers;
 const hash = (data: Buffer) => createHash('sha256').update(data).digest('hex');
-async function executableHash(path: string, signal: AbortSignal) {
+export async function executableHash(path: string, signal: AbortSignal) {
   const h = createHash('sha256');
   for await (const chunk of createReadStream(path, { signal })) h.update(chunk);
   return h.digest('hex');
@@ -64,7 +64,7 @@ function candidates(k: Language) {
       : ['/usr/bin/java']),
   ];
 }
-function paths(k: Language) {
+export function diagnosticPaths(k: Language) {
   const helper = fileURLToPath(new URL('../../native/diagnostics/' + helpers[k], import.meta.url));
   const bin = candidates(k).find((f) => isAbsolute(f) && existsSync(f) && statSync(f).isFile());
   return bin && existsSync(helper) ? { executable: realpathSync(bin), helper } : undefined;
@@ -151,7 +151,7 @@ async function plan(a: Args, c: ToolContext) {
     denied(
       'Java supports sampling without line breakpoints. Use lines=[] for a standalone Java entry.',
     );
-  const p = paths(kind);
+  const p = diagnosticPaths(kind);
   if (!p) denied('Runtime or helper unavailable. Use inspect_debug_setup.');
   const fingerprint = hash(await c.files.readBytes(a.path, 4 * 1024 * 1024));
   const lines = [...new Set(a.lines)].sort((a, b) => a - b).join(',') || '0';
@@ -379,7 +379,7 @@ export function installProjectDiagnostics(registry: ToolRegistry) {
           canRequest: decision.allowed,
           reason: decision.reason,
           installed: Object.fromEntries(
-            (Object.keys(helpers) as Language[]).map((k) => [k, !!paths(k)]),
+            (Object.keys(helpers) as Language[]).map((k) => [k, !!diagnosticPaths(k)]),
           ),
           owner: 'local main project run',
           backend: 'approval-host',

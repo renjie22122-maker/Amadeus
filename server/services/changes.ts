@@ -6,7 +6,7 @@ export type Snapshot = {
   incomplete: boolean;
   omitted: Set<string>;
 };
-const excluded =
+export const excluded =
   /(^|[/\\])(?:\.[^/\\]*|node_modules|dist|build|vendor|__pycache__)([/\\]|$)|\.(?:pem|key|p12|pfx)$/i;
 /** Bounded text observations, not a filesystem transaction or an undo mechanism. */
 export async function snapshot(scope: FilePort, only?: string): Promise<Snapshot> {

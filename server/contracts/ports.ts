@@ -35,6 +35,33 @@ export interface CommandResult {
   };
 }
 
+export interface TerminalCursor {
+  stdout: number;
+  stderr: number;
+}
+export interface TerminalPosition extends TerminalCursor {
+  revision: number;
+}
+export interface TerminalPage {
+  id: string;
+  runId: string;
+  status: CommandJob['status'];
+  stdout: string;
+  stderr: string;
+  dropped: TerminalCursor;
+  next: TerminalCursor;
+  more: boolean;
+  inputPosition?: TerminalPosition;
+  inputOpen: boolean;
+  exitCode?: number | null;
+  timedOut?: boolean;
+  error?: string;
+}
+export interface TerminalLease {
+  signal: AbortSignal;
+  commit(data: string | null, before: () => void): Promise<void>;
+  release(): void;
+}
 export interface CommandJob {
   id: string;
   runId: string;
@@ -49,6 +76,13 @@ export interface CommandJob {
   effectId: string;
   approvalId?: string;
   explicitlyBackground?: boolean;
+  outputEnd?: TerminalCursor;
+  terminal?: {
+    backend: 'docker' | 'approval-host';
+    inputOpen: boolean;
+    revision: number;
+    mode: 'stdin';
+  };
   stdout: string;
   stderr: string;
   result?: CommandResult;
@@ -107,7 +141,17 @@ export interface BackgroundPort {
     approval?: { id: string; authorize: (signal: AbortSignal) => Promise<void> },
     delivery?: { detached: boolean },
     guard?: CommandGuard,
+    interactive?: { checkAccess: () => void },
   ): CommandJob;
+  output(
+    conversationId: string,
+    key: string,
+    cursor: TerminalCursor,
+    limit: number,
+    signal: AbortSignal,
+    seconds?: number,
+  ): Promise<TerminalPage>;
+  reserveInput(run: Run, key: string, position: TerminalPosition): TerminalLease;
   wait(
     conversationId: string,
     key: string,

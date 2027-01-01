@@ -5,11 +5,19 @@ import { Store, id } from '../storage/store.js';
 import { execute } from './process.js';
 import { trackHostProcess } from './process-identity.js';
 import { assert, abortError, errorMessage, NotStartedError } from '../foundation/errors.js';
-import type { CommandJob, CommandGuard } from '../contracts/ports.js';
+import type {
+  CommandJob,
+  CommandGuard,
+  TerminalCursor,
+  TerminalPosition,
+} from '../contracts/ports.js';
+import { TerminalChannel, appendOutput, outputPage } from './terminal.js';
 export type { CommandJob } from '../contracts/ports.js';
 
 /** Give the same host guidance on both the completion notification and later job inspection. */
 export function backgroundGuidance(job: CommandJob) {
+  if (job.status === 'running' && job.terminal)
+    return 'Use terminal_output with this job id and advance its next cursor. Reconnect to the same job after a UI disconnect. Inspect the current prompt. Only terminal_input with fresh human approval can send a line or EOF. Do not send secrets or auto-retry input. Close the session when done. An open stream does not prove the program needs input.';
   if (job.status === 'completed' && pendingReceipt(job.result?.stdout))
     return 'The local command ended with an outstanding external receipt. Check that same ID and verify output files before dependent steps. Never infer completion from the wrapper exit code or resubmit the job.';
   if (job.status === 'waiting_approval')
@@ -27,7 +35,10 @@ export function backgroundGuidance(job: CommandJob) {
 }
 
 export class BackgroundCommands {
-  private active = new Map<string, { controller: AbortController; task: Promise<void> }>();
+  private active = new Map<
+    string,
+    { controller: AbortController; task: Promise<void>; job: CommandJob; channel?: TerminalChannel }
+  >();
   private events = new EventEmitter();
   constructor(
     private store: Store,
@@ -37,6 +48,7 @@ export class BackgroundCommands {
     for (const job of store
       .list<CommandJob>('command-job')
       .filter((j) => ['running', 'waiting_approval'].includes(j.status))) {
+      if (job.terminal) job.terminal.inputOpen = false;
       const notStarted = job.status === 'waiting_approval';
       job.status = notStarted ? 'cancelled' : 'unknown';
       job.error = notStarted
@@ -75,14 +87,17 @@ export class BackgroundCommands {
     return job;
   }
   running(runId: string) {
-    return this.store
-      .list<CommandJob>('command-job')
-      .filter((j) => j.runId === runId && ['running', 'waiting_approval'].includes(j.status));
+    // Startup settles orphaned rows. Live jobs are owned here, so a wait
+    // need not deserialize every historical command log across all chats.
+    return [...this.active.values()]
+      .filter(
+        ({ job }) => job.runId === runId && ['running', 'waiting_approval'].includes(job.status),
+      )
+      .map(({ job }) => this.get(job.conversationId, job.id));
   }
   list(conversationId: string) {
     return this.store
-      .list<CommandJob>('command-job')
-      .filter((j) => j.conversationId === conversationId)
+      .forConversation<CommandJob>('command-job', conversationId)
       .map((j) => this.view(j));
   }
   start(
@@ -96,8 +111,18 @@ export class BackgroundCommands {
     approval?: { id: string; authorize: (signal: AbortSignal) => Promise<void> },
     delivery?: { detached: boolean },
     guard?: CommandGuard,
+    interactive?: { checkAccess: () => void },
   ) {
     signal.throwIfAborted();
+    const backend = settings.commandBackend;
+    if (
+      interactive &&
+      (!approval || !guard || delivery || !(backend === 'docker' || backend === 'approval-host'))
+    )
+      throw new NotStartedError(
+        'TERMINAL_BACKEND',
+        'Interactive commands require the guarded approval path and a supported backend.',
+      );
     const job = this.store.transaction(() => {
       const effectId = '';
       const job: CommandJob = {
@@ -109,6 +134,11 @@ export class BackgroundCommands {
         status: approval ? 'waiting_approval' : 'running',
         approvalId: approval?.id,
         explicitlyBackground: !delivery,
+        outputEnd: { stdout: 0, stderr: 0 },
+        ...(interactive &&
+          (backend === 'docker' || backend === 'approval-host') && {
+            terminal: { inputOpen: false, backend, revision: 0, mode: 'stdin' as const },
+          }),
         createdAt: Date.now(),
         updatedAt: Date.now(),
         timeoutSeconds: seconds,
@@ -131,6 +161,10 @@ export class BackgroundCommands {
       this.store.put('command-job', job);
       this.events.emit(job.id);
     };
+    const channel = interactive
+      ? new TerminalChannel(job, save, interactive.checkAccess)
+      : undefined;
+    let flush: ReturnType<typeof setTimeout> | undefined;
     const heartbeat = setInterval(() => {
       save();
       this.store.event(job.conversationId, job.runId, 'command.background', this.view(job));
@@ -144,6 +178,7 @@ export class BackgroundCommands {
             command,
             cwd,
             timeoutSeconds: seconds,
+            ...(interactive && { interactive: true }),
           });
           this.store.put('effect-reference', {
             id: job.effectId,
@@ -163,19 +198,32 @@ export class BackgroundCommands {
           settings,
           (stream, chunk) => {
             const field = stream === 'stdout' ? 'stdout' : 'stderr';
-            job[field] = (job[field] + chunk).slice(-64000);
+            appendOutput(job, field, chunk);
             if (readyText && job.stdout.includes(readyText)) job.readyObserved = true;
-            if (Date.now() - lastSaved > 500) {
-              lastSaved = Date.now();
-              save();
+            // Flush the last small prompt too, without persisting every chunk.
+            if (!flush) {
+              const delay = 500 - (Date.now() - lastSaved);
+              if (delay <= 0) {
+                lastSaved = Date.now();
+                save();
+              } else
+                flush = setTimeout(() => {
+                  flush = undefined;
+                  lastSaved = Date.now();
+                  save();
+                }, delay);
             }
           },
           (child, before, after) => trackHostProcess(this.store, job, child, before, after),
           guard,
+          undefined,
+          channel ? (stream) => channel.attach(stream) : undefined,
         );
         job.result = result;
-        job.stdout = result.stdout.slice(-64000);
-        job.stderr = result.stderr.slice(-64000);
+        // Backends without streaming expose their output only at exit. Never
+        // rewind live cursors to the truncated prefix in CommandResult.
+        if (!job.outputEnd?.stdout) appendOutput(job, 'stdout', result.stdout);
+        if (!job.outputEnd?.stderr) appendOutput(job, 'stderr', result.stderr);
         job.readyObserved ||= !!readyText && result.stdout.includes(readyText);
         job.status = controller.signal.aborted
           ? 'cancelled'
@@ -215,6 +263,8 @@ export class BackgroundCommands {
           this.store.endEffect(job.effectId, job.error, 'not_started');
       } finally {
         clearInterval(heartbeat);
+        clearTimeout(flush);
+        channel?.close();
         signal.removeEventListener('abort', cancel);
         save();
         this.active.delete(job.id);
@@ -222,9 +272,66 @@ export class BackgroundCommands {
         if (delivery?.detached !== false) this.notify(job);
       }
     })();
-    this.active.set(job.id, { controller, task });
+    this.active.set(job.id, { controller, task, job, channel });
     if (signal.aborted) cancel();
     return this.view(job);
+  }
+  async output(
+    conversationId: string,
+    key: string,
+    cursor: TerminalCursor,
+    limit: number,
+    signal: AbortSignal,
+    seconds = 0,
+  ) {
+    signal.throwIfAborted();
+    const snapshot = () => {
+      const saved = this.get(conversationId, key);
+      const live = this.active.get(key)?.job;
+      return live?.conversationId === conversationId && live.runId === saved.runId ? live : saved;
+    };
+    const job = snapshot(),
+      page = outputPage(job, cursor, limit);
+    if (
+      seconds <= 0 ||
+      page.stdout ||
+      page.stderr ||
+      !['running', 'waiting_approval'].includes(job.status)
+    )
+      return page;
+    const open = job.terminal?.inputOpen,
+      status = job.status;
+    await this.wait(
+      conversationId,
+      key,
+      signal,
+      seconds,
+      false,
+      (j) =>
+        j.status !== status ||
+        j.terminal?.inputOpen !== open ||
+        (j.outputEnd?.stdout ?? 0) > cursor.stdout ||
+        (j.outputEnd?.stderr ?? 0) > cursor.stderr,
+    );
+    return outputPage(snapshot(), cursor, limit);
+  }
+  reserveInput(run: Run, key: string, position: TerminalPosition) {
+    const job = this.get(run.conversationId, key),
+      active = this.active.get(key);
+    if (
+      job.runId !== run.id ||
+      active?.job.runId !== run.id ||
+      active.job.conversationId !== run.conversationId ||
+      active.job.effectId !== job.effectId ||
+      !active.channel ||
+      active.controller.signal.aborted ||
+      job.status !== 'running'
+    )
+      throw new NotStartedError(
+        'TERMINAL_CLOSED',
+        'No owned live terminal in this run. Inspect existing results. Never attach by PID or replay.',
+      );
+    return active.channel.reserve(position);
   }
   wake(conversationId: string) {
     this.events.emit('steering:' + conversationId);
@@ -235,10 +342,13 @@ export class BackgroundCommands {
     signal: AbortSignal,
     seconds = 0,
     untilReady = false,
+    changedOutput?: (job: CommandJob) => boolean,
   ) {
     const job = this.get(conversationId, key);
     const done = () =>
-      !['running', 'waiting_approval'].includes(job.status) || (untilReady && job.readyObserved);
+      !['running', 'waiting_approval'].includes(job.status) ||
+      (untilReady && job.readyObserved) ||
+      changedOutput?.(job);
     if (done()) return this.view(job);
     const pending = () =>
       !!this.store.db

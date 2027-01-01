@@ -234,13 +234,29 @@ export class FileScope {
   async writeChunks(name: string, chunks: AsyncIterable<Uint8Array>) {
     return this.publish(name, chunks, true);
   }
+  /** Last-moment content and policy guard for an explicitly confirmed undo. */
+  async restoreChecked(
+    name: string,
+    target: string | null,
+    create: boolean,
+    check: () => Promise<void>,
+  ) {
+    if (target === null) {
+      const p = await this.resolve(name);
+      await check();
+      await unlink(p);
+      return;
+    }
+    await this.publish(name, Buffer.from(target), create, check);
+  }
   private async publish(
     name: string,
     content: Buffer | AsyncIterable<Uint8Array>,
     noClobber: boolean,
+    check?: () => Promise<void>,
   ) {
     const p = await this.resolve(name, true);
-    await mkdir(path.dirname(p), { recursive: true });
+    if (!check) await mkdir(path.dirname(p), { recursive: true });
     await this.resolve(name, true);
     const parent = await lstat(path.dirname(p));
     const tmp = path.join(path.dirname(p), '.agentdemo-write-' + randomUUID());
@@ -270,6 +286,7 @@ export class FileScope {
       );
       // Node has no portable directory-relative renameat/openat API.
       // These checks narrow races; they do not confine hostile ancestor replacement.
+      if (check) await check();
       if (noClobber) await link(tmp, p);
       else await rename(tmp, p);
       return p;

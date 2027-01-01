@@ -132,6 +132,7 @@ export async function dockerArguments(
   control: string,
   command: string,
   signal?: AbortSignal,
+  interactive = false,
 ) {
   validateMountPath(source);
   const limits = policy.limits!;
@@ -154,6 +155,7 @@ export async function dockerArguments(
     '--config',
     control,
     'run',
+    ...(interactive ? ['--interactive'] : []),
     '--pull=never',
     '--rm',
     '--init',

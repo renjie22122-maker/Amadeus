@@ -149,7 +149,12 @@ export function backfillChatMemorySources(store: Store, conversationId: string) 
       .get()
   )
     return;
-  const sources = chatMemorySources(store, conversationId);
+  // Most installations have no legacy receipts. Do not re-read the current
+  // conversation just to discover an empty inbox.
+  if (!store.db.prepare('SELECT 1 FROM chat_received LIMIT 1').get()) return;
+  const sources = new Set(
+    chatMemorySources(store, conversationId).map((s) => JSON.stringify([s.sender, s.text])),
+  );
   for (const c of store
     .list<ChatConnection>('chat-connection')
     .filter((c) => c.conversationId === conversationId)) {
@@ -159,10 +164,7 @@ export function backfillChatMemorySources(store: Store, conversationId: string) 
     for (const row of rows) {
       try {
         const m: ChatIncoming = JSON.parse(row.payload);
-        if (
-          m.senderId !== row.sender_id ||
-          sources.some((s) => s.sender === m.senderId && s.text === m.text)
-        )
+        if (m.senderId !== row.sender_id || sources.has(JSON.stringify([m.senderId, m.text])))
           continue;
         recordChatMemorySource(store, c, m);
       } catch {

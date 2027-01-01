@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { diffLines } from 'diff';
+import { CheckpointPanel } from './CheckpointPanel';
 export function Diff({ data }: { data: any }) {
   const [split, setSplit] = useState(false);
   const rows = useMemo(() => {
@@ -107,6 +108,12 @@ export function DiffGroup({ events, zh }: { events: any[]; zh: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const changes = events.filter((e) => e.type === 'file.changed'),
     files = new Set(changes.map((e) => e.data.path));
+  const checkpoint = changes.find((e) => e.data.checkpoint && e.runId && e.conversationId);
+  const singleTurn =
+    checkpoint &&
+    changes.every(
+      (e) => e.runId === checkpoint.runId && e.conversationId === checkpoint.conversationId,
+    );
   const notes = [
     ...new Set(events.filter((e) => e.type === 'file.changes-limited').map((e) => e.data.note)),
   ];
@@ -134,6 +141,15 @@ export function DiffGroup({ events, zh }: { events: any[]; zh: boolean }) {
         <small>{zh ? '展开 / 收起' : 'Expand / collapse'}</small>
       </summary>
       <div className="diff-group-body">
+        {expanded && singleTurn && (
+          <CheckpointPanel
+            key={checkpoint.runId}
+            zh={zh}
+            runId={checkpoint.runId}
+            conversationId={checkpoint.conversationId}
+            renderDiff={(change) => <Diff data={change} />}
+          />
+        )}
         {expanded && changes.map((e) => <Diff key={e.id} data={e.data} />)}
         {notes.map((note, i) => (
           <p key={i} className="muted">

@@ -1,3 +1,4 @@
+import { browserDelivery } from './browser-delivery.js';
 import { observationMetadata } from '../services/interaction-observation.js';
 import { deliverFile } from '../services/file-delivery.js';
 import { normalizeImage } from '../services/images.js';
@@ -9,6 +10,50 @@ export async function interactionResult(
   tool: string,
   result: any,
 ) {
+  if (
+    server.builtin === 'browser' &&
+    result.isError &&
+    result.structuredContent?.kind === 'capture_blocked'
+  )
+    return {
+      content: JSON.stringify({
+        tool,
+        error:
+          'Sensitive document. Capture blocked. Do not retry or use another tool to collect these pixels.',
+      }),
+      outcome: { status: 'denied' as const, code: 'BROWSER_SENSITIVE_CAPTURE' },
+    };
+  if (
+    server.builtin === 'browser' &&
+    result.isError &&
+    result.structuredContent?.kind === 'recording_preflight_failed'
+  )
+    return {
+      content: JSON.stringify({
+        tool,
+        error:
+          'Recording unavailable. No interaction sent. Check selected tab, recording ID and remaining frames.',
+      }),
+      outcome: {
+        status: 'not_started' as const,
+        executionStarted: false,
+        code: 'BROWSER_RECORDING_PREFLIGHT',
+      },
+    };
+  if (
+    server.builtin === 'browser' &&
+    ['browser_acceptance', 'browser_record_finish'].includes(tool)
+  ) {
+    if (!result.isError) return browserDelivery(c, tool, result);
+    return {
+      content: JSON.stringify({
+        tool,
+        error:
+          'Unable to collect the requested browser evidence. Inspect the selected tab, recording status and available observations. Do not replay interactions.',
+      }),
+      outcome: { status: 'failed' as const, code: 'BROWSER_EVIDENCE_UNAVAILABLE' },
+    };
+  }
   // Capture only actual returned pixels. UI persistence cannot turn an executed tool into a retry.
   if (['browser', 'computer'].includes(server.builtin || server.capability || 'general')) {
     const observation =

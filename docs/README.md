@@ -35,6 +35,10 @@ This is the maintained English/Chinese documentation set, reviewed on 2026-10-05
 
 - [Security model](SECURITY.md)
 - [Defensive lab and offline workspaces](DEFENSIVE-LAB.md)
+- [Project tools for continuous work, code analysis, GitHub and diagnostics](PROJECT-TOOLS.md)
+- [File checkpoints and selective undo](FILE-CHECKPOINTS.md)
+- [Interactive terminal and reconnection](INTERACTIVE-TERMINAL.md)
+- [Browser layout checks and recordings](BROWSER-ACCEPTANCE.md)
 - [Automatic approval](AUTO-REVIEW.md)
 - [Installation, upgrades and execution backends](MIGRATION.md)
 - [Windows Sandbox design and prototype](WINDOWS-SANDBOX.md)

@@ -35,6 +35,10 @@
 
 - [安全模型](SECURITY.zh-CN.md)
 - [安全研究模式与离线工作区](DEFENSIVE-LAB.zh-CN.md)
+- [持续值守、代码分析、GitHub 与服务诊断](PROJECT-TOOLS.zh-CN.md)
+- [文件检查点与选择性撤销](FILE-CHECKPOINTS.zh-CN.md)
+- [交互终端与断线重连](INTERACTIVE-TERMINAL.zh-CN.md)
+- [浏览器布局验收与交互录像](BROWSER-ACCEPTANCE.zh-CN.md)
 - [自动审批](AUTO-REVIEW.zh-CN.md)
 - [安装、升级与执行后端](MIGRATION.zh-CN.md)
 - [Windows Sandbox 设计与原型](WINDOWS-SANDBOX.zh-CN.md)

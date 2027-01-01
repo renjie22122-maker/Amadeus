@@ -170,7 +170,17 @@ export function ModelRetryNotice({ event, zh }: { event?: AgentEvent; zh: boolea
   );
 }
 function backgroundLabel(data: AgentEvent['data'], zh: boolean) {
-  const parts = [zh ? '后台命令' : 'Background command'];
+  const parts = [
+    data.terminal
+      ? zh
+        ? '交互终端'
+        : 'Interactive terminal'
+      : zh
+        ? '后台命令'
+        : 'Background command',
+  ];
+  if (data.terminal?.inputOpen)
+    parts.push(zh ? '输入已开启，写入需确认' : 'Input open, approval required');
   if (data.notStarted && data.errorCode === 'REVIEW_NEEDS_EVIDENCE')
     parts.push(zh ? '未执行，需补充审核依据' : 'Not started, additional evidence needed');
   else if (data.notStarted && data.errorCode === 'REVIEW_SOURCE_CHANGED')
