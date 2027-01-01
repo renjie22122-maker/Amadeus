@@ -24,6 +24,11 @@ public class DesktopBridge {
   throw new Exception("DESKTOP_STALE: observed control is no longer available");
  }
  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+ [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+ static extern IntPtr ShellExecuteW(IntPtr owner,string verb,string file,string parameters,string directory,int show);
+ // One helper per call. Exit 11 with a matching marker is reserved for a
+ // pre-dispatch refusal. Crashes, timeouts and partial actions stay uncertain.
+ static bool attempted;
  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int command);
  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flag);
@@ -44,7 +49,7 @@ public class DesktopBridge {
  [StructLayout(LayoutKind.Explicit)] struct INPUTUNION {[FieldOffset(0)]public MOUSEINPUT mouse;[FieldOffset(0)]public KEYINPUT key;}
  [StructLayout(LayoutKind.Sequential)] struct INPUT {public uint type;public INPUTUNION data;}
  [DllImport("user32.dll",SetLastError=true)] static extern uint SendInput(uint count,INPUT[] inputs,int size);
- static void Emit(INPUT value){if(SendInput(1,new[]{value},Marshal.SizeOf(typeof(INPUT)))!=1)throw new Exception("Windows rejected input; possible privilege boundary");}
+ static void Emit(INPUT value){attempted=true;if(SendInput(1,new[]{value},Marshal.SizeOf(typeof(INPUT)))!=1)throw new Exception("Windows rejected input; possible privilege boundary");}
  static void mouse_event(uint f,uint x,uint y,uint d,UIntPtr e){Emit(new INPUT{type=0,data=new INPUTUNION{mouse=new MOUSEINPUT{flags=f,mouseData=d}}});}
  static void Key(ushort vk,ushort scan,uint flags){Emit(new INPUT{type=1,data=new INPUTUNION{key=new KEYINPUT{vk=vk,scan=scan,flags=flags}}});}
  static void MovePointer(Dictionary<string,object>a,int x,int y,bool dragging){
@@ -57,6 +62,7 @@ public class DesktopBridge {
    double t=Math.Min(1,(double)timer.ElapsedMilliseconds/duration);double eased=t*t*(3-2*t);
    var next=new Point((int)Math.Round(start.X+(x-start.X)*eased),(int)Math.Round(start.Y+(y-start.Y)*eased));
    if(dragging&&GetAncestor(WindowFromPoint(next),2)!=new IntPtr(Int64.Parse(Text(a,"windowId"))))throw new Exception("DESKTOP_POINTER_COVERED: drag path crosses another window");
+   attempted=true;
    if(!SetCursorPos(next.X,next.Y))throw new Exception("DESKTOP_POINTER_FAILED: cursor movement rejected");
    expectedPointer=next;steps++;if(t>=1)break;Thread.Sleep(16);
   }while(true);
@@ -228,7 +234,7 @@ public class DesktopBridge {
   using(var gate=new Mutex(false,"Local\\AgentDemoDesktopInput")){
    bool owned=false;
    try {try{owned=gate.WaitOne(5000);}catch(AbandonedMutexException){owned=true;}
-    if(!owned)throw new Exception("Desktop busy in another conversation");
+    if(!owned){Console.Error.WriteLine("DESKTOP_NOT_STARTED: Desktop busy in another conversation");return 11;}
     int result=Run(args);
     if(guide!=null)using(guide){
      // Keep the input lock only until the validation and display handshake.
@@ -266,7 +272,48 @@ public class DesktopBridge {
     }
     CheckPointer();
    }
-   if(action=="activate"){var h=new IntPtr(Int64.Parse(Text(a,"windowId")));if(!IsWindow(h))throw new Exception("Window unavailable");var pid=VerifyProcess(a,h);if(IsIconic(h))ShowWindow(h,9);CheckPointer();if(ProcessFor(h)!=pid)throw new Exception("DESKTOP_STALE: target process changed");SetForegroundWindow(h);Thread.Sleep(100);if(GetForegroundWindow()!=h||ProcessFor(h)!=pid)throw new Exception("ACTIVATION_DENIED: Windows did not grant foreground; no input sent");Console.WriteLine(json.Serialize(new {activated=true,windowId=Text(a,"windowId"),processId=pid,inputPointer=new {x=expectedPointer.X,y=expectedPointer.Y}}));return 0;}
+   if(action=="open_url"){
+    // The host has already validated the canonical URL and all DNS answers.
+    // Use the OS protocol handler without a shell, command line or browser flags.
+    string url=Text(a,"url");Uri target;
+    if(url.Length>2048||!url.StartsWith("https://",StringComparison.Ordinal)||
+       !Uri.TryCreate(url,UriKind.Absolute,out target)||target.Scheme!=Uri.UriSchemeHttps||
+       target.Port!=443||target.IsLoopback||target.HostNameType!=UriHostNameType.Dns||
+       !target.Host.Contains(".")||target.UserInfo.Length!=0||
+       url.IndexOfAny(new[]{'\\','"','\r','\n','\0'})>=0)
+      throw new Exception("DESKTOP_URL: invalid public HTTPS address");
+    CheckPointer();attempted=true;
+    long status=ShellExecuteW(IntPtr.Zero,"open",url,null,null,1).ToInt64();
+    if(status<=32){
+     Console.WriteLine(json.Serialize(new {action=action,failed=true,code="BROWSER_HANDOFF_DENIED",windowsCode=status,
+      inputDispatched=false,launchRequested=false,applicationEffectVerified=false,
+      guidance="Windows rejected the HTTPS handoff. Check the default browser association."}));
+    }else{
+     Console.WriteLine(json.Serialize(new {action=action,launchRequested=true,pageLoadVerified=false,
+      applicationEffectVerified=false,inputDispatched=false,
+      guidance="Windows accepted the request for the default browser. Page load is unverified. List windows again if verification is needed."}));
+    }
+    return 0;
+   }
+   if(action=="activate"){
+    var h=new IntPtr(Int64.Parse(Text(a,"windowId")));if(!IsWindow(h))throw new Exception("Window unavailable");
+    var pid=VerifyProcess(a,h);bool restoreRequested=IsIconic(h);
+    if(restoreRequested){attempted=true;ShowWindow(h,9);}
+    CheckPointer();if(ProcessFor(h)!=pid)throw new Exception("DESKTOP_STALE: target process changed");
+    // Request foreground once. Never synthesize input or attach threads to
+    // circumvent the Windows foreground policy.
+    attempted=true;SetForegroundWindow(h);var timer=Stopwatch.StartNew();
+    while(GetForegroundWindow()!=h&&timer.ElapsedMilliseconds<600)Thread.Sleep(50);
+    if(ProcessFor(h)!=pid)throw new Exception("DESKTOP_STALE: target process changed");
+    bool activated=GetForegroundWindow()==h&&!IsIconic(h);
+    if(!activated){
+     Console.WriteLine(json.Serialize(new {action=action,failed=true,code="ACTIVATION_DENIED",activated=false,
+      restoreRequested=restoreRequested,windowId=Text(a,"windowId"),processId=pid,inputDispatched=false,
+      guidance="Windows did not grant foreground. No keyboard or mouse input sent. For an explicitly requested public site use open_url. Otherwise ask the user to focus the target."}));
+     return 0;
+    }
+    Console.WriteLine(json.Serialize(new {activated=true,windowId=Text(a,"windowId"),processId=pid,inputPointer=new {x=expectedPointer.X,y=expectedPointer.Y}}));return 0;
+   }
    if(action=="inspect"){
     var handle=new IntPtr(Int64.Parse(Text(a,"windowId")));if(!IsWindow(handle))throw new Exception("Window unavailable");
     var pid=VerifyProcess(a,handle);
@@ -328,7 +375,7 @@ public class DesktopBridge {
     if(a.ContainsKey("expectedCapture"))CaptureBounds(h,r,(Dictionary<string,object>)a["expectedCapture"]);
     if(action=="point"){
      if(!a.ContainsKey("expectedCapture")||ProcessFor(h)!=inputPid)throw new Exception("DESKTOP_STALE: missing or changed screenshot");
-     if(showGuide){guide=new Guide(h,r,a);guide.Display();}
+     if(showGuide){guide=new Guide(h,r,a);attempted=true;guide.Display();}
      Console.WriteLine(json.Serialize(new {geometryMatched=true,inputDispatched=false,overlayShown=showGuide}));Console.Out.Flush();return 0;
     }
     inputBounds=r;
@@ -338,11 +385,11 @@ public class DesktopBridge {
     var element=FindControl(new IntPtr(Int64.Parse(Text(a,"windowId"))),a["runtimeId"]);var cur=element.Current;
     if(cur.IsPassword||!cur.IsEnabled||cur.Name!=Text(a,"expectedName")||cur.ControlType.ProgrammaticName!=Text(a,"expectedRole"))throw new Exception("DESKTOP_STALE: control changed or is protected");
     CheckTarget(a);object pattern;
-    if(action=="focus_element")element.SetFocus();
-    else if(action=="set_value"&&element.TryGetCurrentPattern(ValuePattern.Pattern,out pattern)){var v=(ValuePattern)pattern;if(v.Current.IsReadOnly)throw new Exception("DESKTOP_READ_ONLY: control cannot be edited");v.SetValue(Text(a,"text"));}
-    else if(action=="invoke_element"&&element.TryGetCurrentPattern(InvokePattern.Pattern,out pattern))((InvokePattern)pattern).Invoke();
-    else if(action=="select_element"&&element.TryGetCurrentPattern(SelectionItemPattern.Pattern,out pattern))((SelectionItemPattern)pattern).Select();
-    else if((action=="expand_element"||action=="collapse_element")&&element.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out pattern)){var p=(ExpandCollapsePattern)pattern;if(action=="expand_element")p.Expand();else p.Collapse();}
+    if(action=="focus_element"){attempted=true;element.SetFocus();}
+    else if(action=="set_value"&&element.TryGetCurrentPattern(ValuePattern.Pattern,out pattern)){var v=(ValuePattern)pattern;if(v.Current.IsReadOnly)throw new Exception("DESKTOP_READ_ONLY: control cannot be edited");attempted=true;v.SetValue(Text(a,"text"));}
+    else if(action=="invoke_element"&&element.TryGetCurrentPattern(InvokePattern.Pattern,out pattern)){attempted=true;((InvokePattern)pattern).Invoke();}
+    else if(action=="select_element"&&element.TryGetCurrentPattern(SelectionItemPattern.Pattern,out pattern)){attempted=true;((SelectionItemPattern)pattern).Select();}
+    else if((action=="expand_element"||action=="collapse_element")&&element.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out pattern)){var p=(ExpandCollapsePattern)pattern;attempted=true;if(action=="expand_element")p.Expand();else p.Collapse();}
     else throw new Exception("DESKTOP_PATTERN: control does not support the requested action");
    }else if(action=="move"||action=="click"||action=="double_click"||action=="drag"){
     int x=Number(a,"x"),y=Number(a,"y");if(!bounds.Contains(x,y))throw new Exception("Point outside target");if(GetAncestor(WindowFromPoint(new Point(x,y)),2)!=new IntPtr(Int64.Parse(Text(a,"windowId"))))throw new Exception("Point covered by another window; inspect again");
@@ -376,6 +423,9 @@ public class DesktopBridge {
    else if(action=="scroll"){int delta=Number(a,"delta");if(Math.Abs(delta)>1200)throw new Exception("Scroll too large");CheckTarget(a);var point=Cursor.Position;if(!bounds.Contains(point)||GetAncestor(WindowFromPoint(point),2)!=new IntPtr(Int64.Parse(Text(a,"windowId"))))throw new Exception("Scroll cursor is outside or covered; move inside target first");mouse_event(a.ContainsKey("horizontal")&&Convert.ToBoolean(a["horizontal"])?4096u:2048u,0,0,unchecked((uint)delta),UIntPtr.Zero);}
    else throw new Exception("Unsupported action");
    Console.WriteLine(json.Serialize(new {completed=true,inputDispatched=true,processId=inputPid,applicationEffectVerified=false,action=action,pointerSteps=pointerSteps,pointerElapsedMs=pointerElapsed,inputPointer=new {x=expectedPointer.X,y=expectedPointer.Y}}));return 0;
-  }catch(Exception e){Console.Error.WriteLine(e.Message);return 1;}
+  }catch(Exception e){
+   if(!attempted){Console.Error.WriteLine("DESKTOP_NOT_STARTED: "+e.Message);return 11;}
+   Console.Error.WriteLine(e.Message);return 1;
+  }
  }
 }

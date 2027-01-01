@@ -1,3 +1,4 @@
+import { reconcileReceipts } from '../server/services/recovery.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -78,4 +79,57 @@ test('recovery inspection is bounded, run-local, deduplicated and never passing 
     output: JSON.stringify(a),
   });
   assert.throws(() => board.update(run, 'task', 1, 'done', [event.id], ''), /evidence/i);
+});
+
+test('only a complete host-bound legacy activation refusal can clear a pending Windows effect', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-receipt-')),
+    store = new Store(join(dir, 'test.sqlite'));
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const tool = 'computer_action';
+  const refusal = 'Tool error: ACTIVATION_DENIED: Windows did not grant foreground; no input sent';
+  for (const id of [
+    'real',
+    'mismatch',
+    'partial',
+    'other',
+    'duplicate',
+    'user',
+    'missing',
+    'wrong-id',
+  ]) {
+    const run = 'run-' + id;
+    store.put('run', {
+      id: run,
+      conversationId: id,
+      status: 'interrupted',
+      parentRunId: null,
+      createdAt: 10,
+    } as any);
+    const args = { action: id === 'other' ? 'click' : 'activate', windowId: '943' };
+    store.db
+      .prepare("INSERT INTO effects(id,run_id,tool,args,state) VALUES(?,?,?,?,'started')")
+      .run(id, run, tool, JSON.stringify(args));
+    const reason = id === 'partial' ? refusal + ' ...' : refusal;
+    store.event(id, run, 'tool.started', {
+      name: tool,
+      callId: 'c',
+      arguments: id === 'mismatch' ? { ...args, windowId: '89' } : args,
+    });
+    if (id === 'user') store.event(id, run, 'user.message', { text: refusal });
+    else store.event(id, run, 'effect.unknown', { effectId: id, tool, reason });
+    if (id === 'duplicate') store.event(id, run, 'effect.unknown', { effectId: id, tool, reason });
+    if (id !== 'missing')
+      store.event(id, run, 'tool.completed', {
+        name: tool,
+        callId: id === 'wrong-id' ? 'd' : 'c',
+        output: reason,
+        outcome: { status: 'unknown', code: 'TOOL_FAILED', effectId: id },
+      });
+    assert.deepEqual(reconcileReceipts(store, id), id === 'real' ? [id] : []);
+    assert.deepEqual(reconcileReceipts(store, id), []);
+    assert.equal(store.unknownEffects(id).length, id === 'real' ? 0 : 1);
+  }
 });

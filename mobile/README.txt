@@ -1,4 +1,4 @@
-Amadeus Mobile 0.3.2-preview · Android 11+
+Amadeus Mobile 0.3.3-preview · Android 11+
 
 安装和保留旧版数据
 先安装文件名中含 update 的安装包。它沿用 io.amadeus.mobile，需要与手机上的旧版签名兼容。若手机提示无法安装，请保留原应用，不要清除数据。文件名中含 parallel 的共存包会安装「Amadeus 共存版」，使用独立的 io.amadeus.mobile.parallel。两者的聊天、密钥、配对和无障碍授权相互独立。以后更新请沿用同一分支、同一签名。
@@ -15,6 +15,7 @@ Windows 本地打包
 6. 直连执行有轮次、重复请求和超时限制。长文本遇到明确长度截断，最多再续写四次，续写禁用工具。系统终止进程后，不会自动重放操作。手机直连执行和电脑长期值守分别运行。
 
 连接电脑
+电脑端输入 /rc 打开「常驻助手」，在「配对手机」启动设备连接入口。仅将这个入口转发给可信的私网 HTTPS 服务。手机切换至「连接电脑」，进入「设备与连接」，先用「测试网关地址」检查 HTTPS 和服务响应。测试无需配对码，也不会使用已有凭证。确认域名正确后再在电脑端生成一次性配对码，5 分钟内使用。请勿转发 8810 管理页面。
 切换到「连接电脑」后，在「设备与连接」完成配对。在电脑会话里可查看任务、处理审批和发送附件。使用电脑上的项目、模型和长期任务时电脑须保持在线。手机直连的屏幕任务不能与电脑常驻控制会话同时开启。切换设备后，草稿和待发送项按电脑和配对凭据区分。旧版无法确认归属的记录不会自动转交或重发。
 
 The phone can connect directly to a model over HTTPS or act as a paired companion. The following desktop instructions apply to paired mode. Closing the desktop window keeps the backend running. Quit stops it.

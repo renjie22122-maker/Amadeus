@@ -61,6 +61,8 @@ test('command menu separates local navigation, draft editing and deliberate mode
   await input.press('Tab');
   await expect(input).toHaveValue('/swarm ');
   assert.deepEqual(await page.evaluate('window.sent'), []);
+  await input.fill('/lab 隔离自检');
+  await input.press('Enter');
   await input.fill('/swarm 交叉检查');
   await input.press('Enter');
   await input.fill('/computer');
@@ -85,11 +87,12 @@ test('command menu separates local navigation, draft editing and deliberate mode
   await input.fill('/etc/path');
   await input.press('Enter');
   assert.deepEqual(await page.evaluate('window.sent'), [
+    '/lab 隔离自检',
     '/swarm 交叉检查',
     '/skill illustrate 保留草稿',
     '/etc/path',
   ]);
-  assert.deepEqual(await page.evaluate('window.modes'), ['swarm', 'skill', null]);
+  assert.deepEqual(await page.evaluate('window.modes'), ['lab', 'swarm', 'skill', null]);
   for (const [text, expected] of [
     ['/side check the result', 'side'],
     ['/rename 新标题', 'rename'],
@@ -101,7 +104,7 @@ test('command menu separates local navigation, draft editing and deliberate mode
     await input.press('Enter');
     await expect.poll(() => page.evaluate('window.commands.at(-1)')).toBe(expected);
   }
-  assert.equal(await page.evaluate('window.sent.length'), 3);
+  assert.equal(await page.evaluate('window.sent.length'), 4);
   await page.evaluate('window.setup()');
   await page.getByRole('button', { name: '添加 Windows 桌面' }).click();
   await expect(page.getByRole('checkbox')).toBeFocused();

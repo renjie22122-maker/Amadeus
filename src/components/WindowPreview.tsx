@@ -1,3 +1,6 @@
+import type { DesktopControls } from './DesktopAssistant';
+import { LiveCompanion } from './LiveCompanion';
+import { sampleWindow } from './live-frame';
 import { useRef, useEffect, useState } from 'react';
 import { ScreenShare, ScreenShareOff, Camera, Pause, Play } from 'lucide-react';
 
@@ -16,11 +19,13 @@ type Session = {
 const bridge = () => (window as Window & { amadeusDesktop?: PreviewBridge }).amadeusDesktop;
 export function WindowPreview({
   zh,
+  controls,
   canAttach,
   onAttach,
   notify,
 }: {
   zh: boolean;
+  controls?: DesktopControls;
   canAttach: boolean;
   onAttach: (f: File) => Promise<void>;
   notify: (s: string) => void;
@@ -59,9 +64,11 @@ export function WindowPreview({
     };
     const leave = () => stop();
     document.addEventListener('visibilitychange', hide);
+    window.addEventListener('amadeus-stop-live', leave);
     window.addEventListener('pagehide', leave);
     return () => {
       document.removeEventListener('visibilitychange', hide);
+      window.removeEventListener('amadeus-stop-live', leave);
       window.removeEventListener('pagehide', leave);
       if (current.current) {
         release(current.current);
@@ -232,8 +239,8 @@ export function WindowPreview({
               'Add to draft to save as an attachment. The model sees it after sending.',
             )
           : tr(
-              '仅在本机预览所选窗口，最多 5 分钟，无音频。模型通过获批的操作单独观察。',
-              'Preview one window locally for up to 5 minutes without audio. Model observations require separate approved actions.',
+              '单窗口预览最多 5 分钟，无音频。默认只在本机显示，可另行开启实时解说。',
+              'One silent window for up to 5 minutes. Local preview until you enable sharing.',
             )}
       </p>
       <div className="operation-actions">
@@ -280,6 +287,28 @@ export function WindowPreview({
           </>
         )}
       </div>
+      {controls?.preferences?.enabled &&
+        controls.conversationId &&
+        controls.profileId &&
+        controls.version && (
+          <LiveCompanion
+            zh={zh}
+            controls={controls}
+            preview={phase === 'preview' && ready}
+            sample={() => {
+              const live = current.current;
+              if (
+                !live ||
+                live.stopped ||
+                phase !== 'preview' ||
+                !ready ||
+                live.stream?.getVideoTracks()[0]?.muted
+              )
+                return;
+              return sampleWindow(frame ? still.current : video.current);
+            }}
+          />
+        )}
     </section>
   );
 }

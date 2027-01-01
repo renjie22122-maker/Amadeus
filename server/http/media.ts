@@ -249,6 +249,13 @@ export function mediaRoutes(app: FastifyInstance, runtime: Runtime) {
       'Recording is empty or exceeds 25 MB.',
     );
     const service = runtime.config.get().media?.transcriptionId;
+    const expected = req.headers['x-transcription-service-id'];
+    assert(
+      expected === undefined || expected === service,
+      'STT_CHANGED',
+      'Transcription provider changed. Restart voice.',
+      409,
+    );
     assert(service, 'STT_NOT_CONFIGURED', 'Select a speech-to-text service in Settings.');
     assert(
       media.connection(service).kind === 'transcription',

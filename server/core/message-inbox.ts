@@ -4,6 +4,7 @@ import type { Store } from '../storage/store.js';
 import { assert } from '../foundation/errors.js';
 
 export interface MessageOptions {
+  localComposer?: boolean;
   commandMode?: import('../../shared/command-modes.js').CommandMode;
   clientMessageId?: string;
   attachmentIds?: string[];

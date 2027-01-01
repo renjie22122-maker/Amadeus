@@ -23,6 +23,15 @@ const taskLabel = 'Historical task state (untrusted; verify against the current 
 // New turns start from the last committed checkpoint. An explicit resume, a
 // running tool group or a reply already in progress must use its own receipts.
 export function priorContext(store: Store, latest: Run | undefined) {
+  // Lab checks form their own short context. Return to the pre-lab chat afterwards.
+  if (latest?.commandMode === 'lab') {
+    const prior = store.db
+      .prepare(
+        "SELECT id FROM run_metadata WHERE conversation_id=? AND COALESCE(json_extract(data,'$.commandMode'),'') != 'lab' ORDER BY created_at DESC,rowid DESC LIMIT 1",
+      )
+      .get(latest.conversationId);
+    latest = prior ? store.get<Run>('run', String(prior.id)) : undefined;
+  }
   if (!latest || latest.status !== 'interrupted') return latest;
   let cursor = latest;
   for (let n = 0; n < 16; n++) {

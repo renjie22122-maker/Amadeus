@@ -726,11 +726,10 @@ export function personalAgentRoutes(
       assert(options.origin === 'user', 'DOT_ORIGIN', 'Dot only accepts a new user message.');
       // Keep the normal deduplication, authorization and queue path. Do not look up a
       // new destination after an upload or a retry from a previously open surface.
-      return service.runtime.submitMessage(
-        boundConversation(req.params.conversationId),
-        text,
-        options,
-      );
+      return service.runtime.submitMessage(boundConversation(req.params.conversationId), text, {
+        ...options,
+        localComposer: true,
+      });
     },
   );
   app.post<{ Params: { conversationId: string; runId: string } }>(

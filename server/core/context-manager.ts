@@ -38,6 +38,7 @@ export class ContextManager {
     signal: AbortSignal,
     tools: import('../../shared/types.js').ToolSpec[],
     additionalInput = 0,
+    retryChunk?: (error: unknown) => Promise<boolean>,
   ) {
     // Superseded host projections are not conversation history. Prune before
     // the threshold check, including ordinary turns that need no summarization.
@@ -267,28 +268,38 @@ export class ContextManager {
     let summaryRequests = 0;
     try {
       for (const chunk of chunks) {
+        const summarize = () =>
+          this.modelPool.run(
+            signal,
+            () =>
+              this.complete(run, {
+                profile: p,
+                managedRetries: !!retryChunk,
+                messages: [
+                  { role: 'system', content: COMPACT },
+                  {
+                    role: 'user',
+                    content:
+                      (handoff ? 'Prior handoff to consolidate:\n' + handoff + '\n' : '') +
+                      'Historical context segment:\n' +
+                      chunk,
+                  },
+                ],
+                tools: [],
+                signal,
+                onText: () => {},
+              }),
+            this.scope(run),
+          );
         summaryRequests++;
-        const result = await this.modelPool.run(
-          signal,
-          () =>
-            this.complete(run, {
-              profile: p,
-              messages: [
-                { role: 'system', content: COMPACT },
-                {
-                  role: 'user',
-                  content:
-                    (handoff ? 'Prior handoff to consolidate:\n' + handoff + '\n' : '') +
-                    'Historical context segment:\n' +
-                    chunk,
-                },
-              ],
-              tools: [],
-              signal,
-              onText: () => {},
-            }),
-          this.scope(run),
-        );
+        const result = await summarize().catch(async (error: unknown) => {
+          // Retry only this chunk, outside the model pool. Keep prior chunks and spill fallback.
+          signal.throwIfAborted();
+          if (!retryChunk || !(await retryChunk(error))) throw error;
+          signal.throwIfAborted();
+          summaryRequests++;
+          return summarize();
+        });
         assert(
           !result.message.calls?.length && result.message.content.trim(),
           'COMPACTION_FAILED',

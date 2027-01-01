@@ -116,6 +116,7 @@ export interface ActionRule {
 }
 export interface Settings {
   desktopAssistant?: {
+    onDemand?: boolean;
     enabled: boolean;
     speed: 'careful' | 'balanced' | 'quick';
     instructions: string;
@@ -163,6 +164,15 @@ export interface Settings {
   hostCommandPolicy?: 'configured' | 'manual' | 'deny';
   collaborativeInterpretation?: boolean;
   modelRecovery?: 'standard' | 'long' | 'always';
+  projectDiagnostics?: boolean;
+  /** Native, model-boundary recovery plugin. Missing on older installations. */
+  recoveryPlugin?: {
+    mode: 'off' | 'unattended' | 'all';
+    retryMax: number;
+    continueMax: number;
+    windowMinutes: number;
+    resumeOnRestart: boolean;
+  };
   approveFileWrites?: boolean;
   commandBackend: 'approval-host' | 'docker' | 'native-windows' | 'mxc';
   nativePython?: string;
@@ -187,6 +197,7 @@ export interface Settings {
     headersFromHost?: Record<string, string>;
     envFromHost?: Record<string, string>;
     allowedTools?: string[];
+    manualApprovalTools?: string[];
     cwd?: string;
     startupTimeoutSeconds?: number;
     toolTimeoutSeconds?: number;
@@ -252,6 +263,7 @@ export interface ContextSample {
   toolsDigest: string;
 }
 export interface Run {
+  desktopAccess?: boolean;
   commandMode?: import('./command-modes.js').CommandMode;
   scheduledTaskId?: string;
   termination?: {

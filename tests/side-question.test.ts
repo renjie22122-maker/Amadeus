@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
@@ -17,6 +18,7 @@ test('temporary questions reuse the scoped model without task, tool, or history 
   const profile = {
     id: 'active',
     baseUrl: 'https://unit.invalid',
+    vision: true,
     model: 'stub',
     efforts: ['none'],
     maxOutputTokens: 5000,
@@ -32,7 +34,11 @@ test('temporary questions reuse the scoped model without task, tool, or history 
   });
   // There is no provider, active run, tool runner, or write-capable store in this fixture.
   sideQuestionRoutes(app, {
-    config: { profile: () => ({ ...profile }) },
+    config: {
+      editVersion: 'rev',
+      get: () => ({ desktopAssistant: { enabled: true } }),
+      profile: () => ({ ...profile }),
+    },
     store: {
       get: (kind: string, id: string) => {
         assert.equal(kind, 'conversation');
@@ -110,6 +116,30 @@ test('temporary questions reuse the scoped model without task, tool, or history 
   tool = true;
   assert.equal((await ask()).statusCode, 502);
   tool = false;
+  const jpeg = await sharp({ create: { width: 20, height: 12, channels: 3, background: 'blue' } })
+    .jpeg()
+    .toBuffer();
+  const frame = 'data:image/jpeg;base64,' + jpeg.toString('base64');
+  const live = { frame, version: 'rev', auto: true };
+  const before = calls.length;
+  assert.equal((await ask({ live: { ...live, version: 'old' } })).statusCode, 409);
+  assert.equal((await ask({ live, includeContext: true })).statusCode, 409);
+  assert.equal(
+    (await ask({ live: { ...live, frame: 'data:image/jpeg;base64,AAAA' } })).statusCode,
+    400,
+  );
+  assert.equal((await ask({ live: { ...live, frame: undefined } })).statusCode, 400);
+  profile.vision = false;
+  assert.equal((await ask({ live })).statusCode, 409);
+  profile.vision = true;
+  assert.equal(calls.length, before);
+  assert.equal((await ask({ live })).statusCode, 200);
+  const req = calls.at(-1)!;
+  assert.deepEqual(req.tools, []);
+  assert.equal(reads, 1);
+  assert.equal(req.profile.maxOutputTokens, 512);
+  assert.match(req.messages.at(-1)?.images?.[0] || '', /^data:image\/jpeg;base64,/);
+  assert.equal(req.messages.length, 2);
   let release!: () => void;
   hold = new Promise<void>((resolve) => {
     release = resolve;

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AppWindow, AudioLines, Settings2 } from 'lucide-react';
 import type { Settings } from '../../shared/types';
 import { AssistantVoice } from './AssistantVoice';
@@ -12,6 +12,8 @@ export type DesktopControls = {
   pinned?: (open: boolean) => Promise<void>;
   conversationId?: string;
   transcriptionId?: string;
+  profileId?: string;
+  modelLabel?: string;
   canDraft: boolean;
   vision: boolean;
   append: (text: string) => void;
@@ -32,6 +34,15 @@ export function DesktopAssistant({
   const enabled = !!c.preferences?.enabled;
   const [edit, setEdit] = useState<{ value: DesktopPreferences; version: string } | null>(null);
   const [voice, setVoice] = useState(false);
+  useEffect(() => {
+    const stop = () => setVoice(false);
+    window.addEventListener('amadeus-stop-live', stop);
+    document.addEventListener('visibilitychange', stop);
+    return () => {
+      window.removeEventListener('amadeus-stop-live', stop);
+      document.removeEventListener('visibilitychange', stop);
+    };
+  }, []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const toggle = () => {
@@ -94,10 +105,24 @@ export function DesktopAssistant({
             />
             {tr('启用 Windows 原生操作', 'Enable native Windows control')}
           </label>
+          <label className="assistant-check">
+            <input
+              type="checkbox"
+              disabled={!edit.value.enabled}
+              checked={!!edit.value.onDemand}
+              onChange={(e) =>
+                setEdit({ ...edit, value: { ...edit.value, onDemand: e.target.checked } })
+              }
+            />
+            {tr(
+              '普通对话可申请电脑操作 · 每步由本人确认',
+              'Allow desktop requests in regular chats · confirm each step',
+            )}
+          </label>
           <p>
             {tr(
-              '仅通过本机 /guide 或 /computer 启动。获批后的窗口标题、控件和画面会按模型能力进入对话，可能发送至外部模型。',
-              'Only local /guide and /computer commands start a session. Approved window titles, controls and images can reach the selected model, including remote providers.',
+              '适用于本机新一轮输入，关闭后仍可用 /guide 和 /computer。获批后的窗口标题、控件和画面会按模型能力进入对话，可能发送至外部模型。',
+              'Applies to new local turns. Explicit /guide and /computer modes remain available. Approved window titles, controls and images can reach the selected model, including remote providers.',
             )}
           </p>
           <label>

@@ -1076,11 +1076,21 @@ export function App() {
   const desktopCommand = useRef<(id: string) => void>(() => {});
   useEffect(() => {
     desktopCommand.current = (id) => {
-      if (id.startsWith('open-conversation:')) {
-        const target = id.slice('open-conversation:'.length);
+      if (id.startsWith('open-conversation:') || id.startsWith('open-live:')) {
+        const target = id.slice(id.indexOf(':') + 1);
+        const openTarget = () => {
+          navigate('chat', target);
+          if (id.startsWith('open-live:'))
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => {
+                if (selectedRef.current === target && pageRef.current === 'chat')
+                  document.dispatchEvent(new Event('amadeus:operations'));
+              }),
+            );
+        };
         const open = () => {
           if (state?.conversations.some((c) => c.id === target && !c.archived)) {
-            navigate('chat', target);
+            openTarget();
             return true;
           }
           return false;
@@ -1093,12 +1103,16 @@ export function App() {
               selectedRef.current === selected &&
               pageRef.current === page
             ) {
-              navigate('chat', target);
+              openTarget();
               await refresh();
             } else notify(language === 'zh' ? '未找到可打开的对话。' : 'Conversation unavailable.');
           });
         return;
       }
+      if (
+        ['computer-stop', 'computer-stopped', 'stop-live', 'computer-assistant-close'].includes(id)
+      )
+        window.dispatchEvent(new Event('amadeus-stop-live'));
       if (id === 'computer-stopped') {
         notify(
           language === 'zh'
@@ -1499,6 +1513,19 @@ export function App() {
               desktop: state.settings.desktopAvailable
                 ? {
                     preferences: state.settings.desktopAssistant,
+                    profileId:
+                      conversation &&
+                      !conversation.remoteSharedKnowledge &&
+                      !conversation.parentId &&
+                      !conversation.archived &&
+                      !conversation.remoteChatOnly &&
+                      !conversation.remoteMemoryOnly &&
+                      !conversation.isolationId
+                        ? conversation.profileId
+                        : undefined,
+                    modelLabel: state.settings.profiles.find(
+                      (p) => p.id === conversation?.profileId,
+                    )?.model,
                     version: state.settings.editVersion,
                     compact: assistantOpen,
                     pinned: desktopBridge?.setAssistantOpen ? changeAssistant : undefined,

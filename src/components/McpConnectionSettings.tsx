@@ -220,6 +220,35 @@ export function McpConnectionSettings({
           />
         </label>
       )}
+      <label className="wide">
+        {zh ? '每次都要人工确认的工具' : 'Tools requiring manual approval on every call'}
+        <textarea
+          rows={3}
+          spellCheck={false}
+          value={server.manualApprovalTools?.join('\n') ?? ''}
+          onChange={(e) =>
+            update({ manualApprovalTools: e.target.value ? e.target.value.split('\n') : [] })
+          }
+          onBlur={(e) =>
+            server.manualApprovalTools !== undefined &&
+            update({
+              manualApprovalTools: [
+                ...new Set(
+                  e.target.value
+                    .split('\n')
+                    .map((v) => v.trim())
+                    .filter(Boolean),
+                ),
+              ],
+            })
+          }
+        />
+        <small>
+          {zh
+            ? '每行填写一个完整工具名，区分大小写。前台和后台调用都需要单次确认，持续值守时会暂缓。此列表不会开放被禁用的工具，清空后沿用常规审批。'
+            : 'Enter one exact, case-sensitive name per line. Inline and background calls need a fresh decision and are deferred when unattended. The allowlist still applies. Clear for normal approval rules.'}
+        </small>
+      </label>
     </div>
   );
 }

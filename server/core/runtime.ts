@@ -21,6 +21,7 @@ import { recoverOutputReport, type ScheduledWork } from '../services/scheduled-w
 import { rootRun } from '../services/task-board.js';
 import { allocatePreviews } from './attachment-preview.js';
 import { ModelRecovery, longRecoveryEnabled, smallerResponse } from './model-recovery.js';
+import { RecoveryPlugin } from './recovery-plugin.js';
 import { MemoryChecks } from '../services/memory-checks.js';
 import { modelStepBudget } from '../services/model-step-budget.js';
 import { ConversationTitles, shortTitle } from '../services/conversation-titles.js';
@@ -296,6 +297,19 @@ export class Runtime implements TeamPort {
       'Choose a supported reasoning level.',
     );
     const latest = this.store.latestRun(conversationId);
+    if (latest?.commandMode === 'lab' && options.origin === 'resume')
+      assert(false, 'LAB_RESUME', 'Start a new /lab check explicitly.', 409);
+    const lab = options.commandMode === 'lab';
+    if (lab) {
+      assert(
+        !options.attachmentIds?.length && !this.store.pendingUserInbox(conversationId).length,
+        'LAB_INPUT',
+        'Start a lab check with only a plain text request and no queued messages.',
+        409,
+      );
+      options = { ...options, fresh: true };
+      maxSteps = Math.min(maxSteps || 6, 6);
+    }
     if (options.commandMode) {
       assert(
         !options.parentRunId &&
@@ -333,6 +347,28 @@ export class Runtime implements TeamPort {
         id: options.runId || id(),
         commandMode:
           options.commandMode ?? (options.origin === 'resume' ? latest?.commandMode : undefined),
+        ...(process.platform === 'win32' &&
+        options.localComposer &&
+        options.origin === 'user' &&
+        !options.commandMode &&
+        !recoveryOnly &&
+        !options.recoveredFrom &&
+        !options.controlTicket &&
+        !options.depth &&
+        !options.parentRunId &&
+        !options.scheduledTrigger &&
+        options.chatContext === undefined &&
+        !c.parentId &&
+        !c.remoteChatOnly &&
+        !c.remoteMemoryOnly &&
+        !c.remoteSharedKnowledge &&
+        !c.isolationId &&
+        !c.archived &&
+        c.permission !== 'read-only' &&
+        this.config.get().desktopAssistant?.enabled &&
+        this.config.get().desktopAssistant?.onDemand
+          ? { desktopAccess: true }
+          : {}),
         scheduledTaskId: options.scheduledTrigger?.id,
         recoveredFrom: options.recoveredFrom,
         controlTicket: options.controlTicket,
@@ -403,7 +439,7 @@ export class Runtime implements TeamPort {
       updatedAt: now,
     });
     this.store.put('run', run);
-    inheritBoard(this.store, c, run, latest, message, options);
+    if (run.commandMode !== 'lab') inheritBoard(this.store, c, run, latest, message, options);
     this.budget.initialize(run);
     const eventId = options.parentRunId
       ? recordNotification(
@@ -433,6 +469,12 @@ export class Runtime implements TeamPort {
       !this.shuttingDown && !this.execution.signal(run.id)?.aborted,
       'RUN_STOPPING',
       'This task is stopping. Retry after it stops.',
+      409,
+    );
+    assert(
+      run.commandMode !== 'lab',
+      'LAB_ACTIVE',
+      'Wait for the isolated check to finish before sending another message.',
       409,
     );
     const eventId = recordInput(this.store, run, message, true, options);
@@ -528,6 +570,16 @@ export class Runtime implements TeamPort {
   private pump() {
     this.execution.pump();
   }
+  private restoredWaits = new Set<string>();
+  restoreModelWaits(keys: string[]) {
+    for (const key of keys) {
+      if (this.store.runHeader(key).status !== 'running' || this.execution.keys().includes(key))
+        continue;
+      this.restoredWaits.add(key);
+      this.execution.enqueue(key);
+    }
+    if (keys.length) this.pump();
+  }
   private history(conversationId: string): ModelMessage[] {
     return projectHistory(
       this.store.selectedEvents(conversationId, ['user.message', 'assistant.message']),
@@ -607,6 +659,7 @@ export class Runtime implements TeamPort {
   }
   private async execute(key: string, signal: AbortSignal) {
     let run = this.store.get<Run>('run', key);
+    let plugin: RecoveryPlugin | undefined;
     const draft = new OutputContinuation(this.store, key, run.conversationId);
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -618,6 +671,23 @@ export class Runtime implements TeamPort {
         if (remaining <= 0) throw timeLimitError();
         deadlineTimer = setTimeout(() => this.execution.cancel(key, timeLimitError()), remaining);
         deadlineTimer.unref();
+      }
+      const recovery = new ModelRecovery();
+      let steps = 0;
+      const canAdvance = () => (!run.maxSteps || steps < run.maxSteps) && this.budget.canRetry(run);
+      const controller = (plugin = new RecoveryPlugin(
+        this.store,
+        this.config,
+        this.bus,
+        run,
+        signal,
+        deadline,
+        canAdvance,
+        () => this.shuttingDown,
+      ));
+      if (this.restoredWaits.delete(key)) {
+        steps = await controller.restore();
+        recovery.handoff(controller.policy.state.until);
       }
       const ctx = await this.context(run);
       await prepareResume(this.store, run, ctx.files);
@@ -649,8 +719,7 @@ export class Runtime implements TeamPort {
         if (run.historyBoundary) run.historyBoundary.count++;
       }
       run.checkpoints.push(...facts);
-      let steps = 0,
-        protocolRepairs = 0,
+      let protocolRepairs = 0,
         lengthRepairs = 0,
         emptyStops = 0,
         sizeRepairs = 0,
@@ -658,7 +727,6 @@ export class Runtime implements TeamPort {
         deliveryRepairs = 0,
         formatRepairs = 0;
       const reportedCommandReceipts = new Set<string>();
-      const recovery = new ModelRecovery();
       let reportReminders = 0;
       const planDelivery = new PlanDelivery(this.store);
       const cognitive = new CognitiveController(this.store);
@@ -670,7 +738,6 @@ export class Runtime implements TeamPort {
       );
       const progress = new UnattendedProgress(this.store, this.config);
       const executionProgress = new ExecutionProgress(this.store);
-      const canAdvance = () => (!run.maxSteps || steps < run.maxSteps) && this.budget.canRetry(run);
       const discardDraft = () => {
         if (!draft.count) return;
         this.store.event(run.conversationId, key, 'assistant.message', {
@@ -687,7 +754,11 @@ export class Runtime implements TeamPort {
       while (!signal.aborted) {
         const next = changedSettings();
         if (next) {
-          if (next.profileId !== profile.id) discardDraft();
+          if (next.profileId !== profile.id) {
+            discardDraft();
+            recovery.nextSegment();
+            controller.policy.progress();
+          }
           const selected = this.config.profile(next.profileId);
           assert(
             selected.efforts.includes(next.reasoning),
@@ -744,7 +815,7 @@ export class Runtime implements TeamPort {
           ))
         )
           continue;
-        if (pending.some((m) => !m.origin || m.origin === 'user')) {
+        if (run.commandMode !== 'lab' && pending.some((m) => !m.origin || m.origin === 'user')) {
           this.store.remove('response-contract', run.id);
           formatRepairs = 0;
           reportReminders = 0;
@@ -802,7 +873,10 @@ export class Runtime implements TeamPort {
             }
           }
         }
-        if (pending.some((m) => m.steering && (!m.origin || m.origin === 'user'))) {
+        if (
+          run.commandMode !== 'lab' &&
+          pending.some((m) => m.steering && (!m.origin || m.origin === 'user'))
+        ) {
           const relevantSkills = await discoverTaskSkills(
             this.store,
             run.id,
@@ -905,10 +979,22 @@ export class Runtime implements TeamPort {
           signal,
           requestTools,
           overhead,
+          controller.scope()
+            ? async (error) => {
+                if (changedSettings() || this.hasPending(key)) return false;
+                const plan = controller.reserve(error, 'compaction', 'transport');
+                if (!plan) return false;
+                return (
+                  (await controller.pause(plan, error, steps, false)) === 'due' &&
+                  !changedSettings() &&
+                  !this.hasPending(key)
+                );
+              }
+            : undefined,
         );
         cognitive.context(run, contextBudget);
         this.store.put('run', run);
-        if (changedSettings()) continue;
+        if (changedSettings() || this.hasPending(key)) continue;
         const messageId = draft.messageId ?? id();
         let segment = '';
         const commitSuffix = (text: string) => {
@@ -959,8 +1045,7 @@ export class Runtime implements TeamPort {
                     clearQueue();
                     // Queue time is not a model step. Never spend a request on a
                     // connection that was superseded while waiting for the slot.
-                    if (changedSettings() || (draft.count && this.hasPending(key)))
-                      return Promise.resolve(null);
+                    if (changedSettings() || this.hasPending(key)) return Promise.resolve(null);
                     steps++;
                     this.streams.set(key, {
                       conversationId: run.conversationId,
@@ -1036,9 +1121,11 @@ export class Runtime implements TeamPort {
             !this.budget.canRetry(run)
           )
             throw error;
+          const extension = controller.scope();
           const retry = recovery.retry(
             error,
-            !run.recoveryOnly &&
+            !extension &&
+              !run.recoveryOnly &&
               longRecoveryEnabled(
                 this.config.get().modelRecovery,
                 !!run.scheduledTaskId,
@@ -1048,7 +1135,8 @@ export class Runtime implements TeamPort {
               !uncertainEffects(this.store, run.conversationId).length,
             deadline,
           );
-          if (retry) {
+          const delayed = retry ? undefined : controller.reserve(error, 'model', 'transport');
+          if (retry || delayed) {
             const partial = this.streams.get(key);
             if (!draft.count && partial?.text)
               this.store.event(run.conversationId, key, 'assistant.message', {
@@ -1058,13 +1146,33 @@ export class Runtime implements TeamPort {
                 incomplete: true,
               });
             if (!draft.count) this.streams.delete(key);
+            if (delayed) {
+              await controller.pause(
+                delayed,
+                error,
+                steps,
+                !draft.count &&
+                  !reportOnly &&
+                  !protocolRepairs &&
+                  !lengthRepairs &&
+                  !memoryRepairs &&
+                  !deliveryRepairs &&
+                  !formatRepairs &&
+                  !reportReminders &&
+                  !run.executionBlock,
+              );
+              recovery.handoff(controller.policy.state.until);
+              continue;
+            }
+            if (!retry) throw error;
             this.store.event(run.conversationId, key, 'model.reconnecting', {
               failure: providerFailureDiagnostic(error),
               ...retry,
               retryAt: Date.now() + retry.delayMs,
               toolsExecuted: false,
             });
-            await recoveryDelay(retry.delayMs, undefined, { signal });
+            if (extension) await controller.quick(retry.delayMs, error);
+            else await recoveryDelay(retry.delayMs, undefined, { signal });
             continue;
           }
           const stop = outputStop(error);
@@ -1193,8 +1301,20 @@ export class Runtime implements TeamPort {
             });
             continue;
           }
+          // Empty terminal frames can be transient gateway faults. Never resurrect a draft,
+          // reconstruct partial tool arguments, or re-enter an already executed tool batch.
+          if (!reportOnly && !segment && !this.streams.get(key)?.text && !this.hasPending(key)) {
+            const repair = controller.reserve(error, 'model', 'empty');
+            if (repair) {
+              this.streams.delete(key);
+              await controller.pause(repair, error, steps, false);
+              recovery.handoff(controller.policy.state.until);
+              continue;
+            }
+          }
           throw error;
         }
+        controller.policy.progress();
         protocolRepairs = 0;
         lengthRepairs = 0;
         emptyStops = 0;
@@ -1526,6 +1646,8 @@ export class Runtime implements TeamPort {
       }
       throw abortError();
     } catch (error) {
+      if (this.shuttingDown && plugin?.canPark()) return;
+      plugin?.clear();
       const partial = this.streams.get(key);
       if (partial?.text)
         this.store.event(run.conversationId, key, 'assistant.message', {

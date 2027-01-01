@@ -27,8 +27,9 @@ try {
   async function assets(directory) {
     for (const e of await readdir(join(root, directory), { withFileTypes: true })) {
       const relative = join(directory, e.name);
+      if (e.name.endsWith('.test.mjs')) continue;
       if (e.isDirectory()) await assets(relative);
-      else if (['.mjs', '.cjs', '.cs', '.csproj', '.ps1', '.py'].includes(extname(e.name))) {
+      else if (['.mjs', '.cjs', '.cs', '.csproj', '.ps1', '.py', '.java'].includes(extname(e.name))) {
         await mkdir(resolve(output, relative, '..'), { recursive: true });
         await copyFile(join(root, relative), join(output, relative));
       }

@@ -43,7 +43,7 @@ export function messageRoutes(app: FastifyInstance, runtime: Runtime) {
   app.post<{ Params: { id: string } }>('/api/conversations/:id/message', async (req) => {
     const { text, ...options } = submission.parse(req.body);
     if (options.origin === 'resume') options.attachmentIds = [];
-    return runtime.submitMessage(req.params.id, text, options);
+    return runtime.submitMessage(req.params.id, text, { ...options, localComposer: true });
   });
   app.post<{ Params: { id: string } }>('/api/conversations/:id/fork', async (req) => {
     const c = store.get<Conversation>('conversation', req.params.id);

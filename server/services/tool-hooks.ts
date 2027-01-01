@@ -12,6 +12,7 @@ export async function toolHooks(
   for (const h of c.config.get().hooks || []) {
     if (
       !h.enabled ||
+      (c.run.commandMode === 'lab' && h.action === 'command') ||
       c.disabledHookIds?.includes(h.id) ||
       h.stage !== stage ||
       (h.tool !== '*' && h.tool !== name) ||

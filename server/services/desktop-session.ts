@@ -96,11 +96,19 @@ export const computerActionSchema = {
   observationId: z.string().uuid().optional(),
   elementIndex: z.number().int().min(0).optional(),
 };
+// This extension belongs to the approved, native tool only. Keep it off the
+// standalone MCP schema and out of sessions that lack the URL policy gate.
+export const nativeComputerActionSchema = {
+  ...computerActionSchema,
+  action: z.enum([...computerActionSchema.action.options, 'open_url']),
+  url: z.string().min(1).max(2048).optional(),
+};
 // Each MCP connection owns its observations. IDs cannot be used in another session.
 export function createDesktopSession(
   native: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<any>,
   now = Date.now,
   sleep = (ms: number, signal?: AbortSignal): Promise<void> => delay(ms, undefined, { signal }),
+  allowOpenUrl = false,
 ) {
   const images = new Map<
     string,
@@ -180,8 +188,10 @@ export function createDesktopSession(
   }
   return async (raw: unknown, signal?: AbortSignal) => {
     signal?.throwIfAborted();
-    const a = z.object(computerActionSchema).strict().parse(raw);
-    if (!['windows', 'cursor', 'screenshot'].includes(a.action) && !a.windowId)
+    const a = allowOpenUrl
+      ? z.object(nativeComputerActionSchema).strict().parse(raw)
+      : z.object(computerActionSchema).strict().parse(raw);
+    if (!['windows', 'cursor', 'screenshot', 'open_url'].includes(a.action) && !a.windowId)
       throw Error('DESKTOP_TARGET: select a window from windows first.');
     if (
       a.action !== 'point' &&
@@ -288,6 +298,9 @@ export function createDesktopSession(
       }
     }
     async function finish(result: any) {
+      // A known refusal is final. Do not inspect pixels or controls of an
+      // inactive window, or let a second observation obscure that receipt.
+      if (result?.failed === true) return result;
       const started = now();
       const state = await verifyControls(result);
       if (!a.visualAfter && a.action !== 'watch') return state;
@@ -513,6 +526,7 @@ export function createDesktopSession(
       observations.clear();
       images.clear();
     }
+    if (a.action === 'open_url') return act({ action: a.action, url: a.url });
     const result = await act(a);
     if (a.action === 'inspect') {
       const observation = remember(result, a.windowId!);

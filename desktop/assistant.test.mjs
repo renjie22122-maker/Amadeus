@@ -155,7 +155,10 @@ test('stop reaches the service even while the app renderer is hidden or unavaila
   assert.equal(state.stops, 2);
   assert.equal(state.takeovers, 2);
   assert.equal(state.warnings, 0);
-  assert.deepEqual(messages, [['amadeus:command', 'computer-stopped']]);
+  assert.deepEqual(messages, [
+    ['amadeus:command', 'stop-live'],
+    ['amadeus:command', 'computer-stopped'],
+  ]);
   assert.ok(!state.visible && !state.focused);
 });
 
@@ -166,7 +169,10 @@ test('a failed stop requests a renderer fallback and a warning, and suppresses d
   await Promise.all([keys.get(stop)(), keys.get(stop)()]);
   assert.equal(state.stops, 1);
   assert.equal(state.warnings, 1);
-  assert.deepEqual(messages, [['amadeus:command', 'computer-stop']]);
+  assert.deepEqual(messages, [
+    ['amadeus:command', 'stop-live'],
+    ['amadeus:command', 'computer-stop'],
+  ]);
 });
 
 async function serve(t, handler) {

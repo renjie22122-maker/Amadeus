@@ -317,6 +317,60 @@ test('oversized legacy remote requests compact into a scoped verified archive wi
   });
 });
 
+test(
+  'compaction releases its single model slot and only repeats the interrupted segment',
+  { timeout: 5000 },
+  async (t) => {
+    const { store, run } = fixture(t);
+    run.checkpoints = [
+      { role: 'system', content: 'instructions' },
+      ...Array.from({ length: 8 }, (_, i) => ({
+        role: 'user',
+        content: 'historical-' + i + ' retain source '.repeat(3000),
+      })),
+      ...Array.from({ length: 7 }, () => ({ role: 'assistant', content: 'old response' })),
+      { role: 'user', content: 'latest requirement' },
+    ];
+    const pool = new ModelPool(() => 1);
+    const signal = new AbortController().signal;
+    const sent: string[] = [];
+    let retries = 0;
+    const manager = new ContextManager(
+      store,
+      () => 0.75,
+      pool,
+      async (_run, request) => {
+        assert.equal(request.managedRetries, true);
+        sent.push(JSON.stringify(request.messages));
+        if (sent.length === 2) throw Error('temporary');
+        return {
+          message: { role: 'assistant', content: 'handoff-' + sent.length },
+          usage: { input: 1, output: 1, cached: 0, measured: false },
+        };
+      },
+    );
+    await manager.compact(
+      run,
+      { contextWindow: 16000, maxOutputTokens: 1000, efforts: ['none'] } as any,
+      signal,
+      [],
+      0,
+      async () => {
+        retries++;
+        await pool.run(signal, async () => true, run.conversationId);
+        return true;
+      },
+    );
+    assert.equal(retries, 1);
+    assert.ok(sent.length >= 3);
+    assert.match(sent[1], /handoff-1/);
+    assert.equal(sent[1], sent[2]);
+    assert.notEqual(sent[0], sent[2]);
+    assert.ok(run.checkpoints.some((m: any) => m.content === 'latest requirement'));
+    assert.ok(!run.checkpoints.some((m: any) => m.content.includes('Summary unavailable')));
+  },
+);
+
 test('summary failure archives old user sources while preserving current request and a readable recovery path', async (t) => {
   const { store, run } = fixture(t);
   run.checkpoints = [

@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { Runtime } from '../server/core/runtime.js';
 import { Store } from '../server/storage/store.js';
 import { Configuration } from '../server/services/settings.js';
-import { checkCommand } from '../server/services/command-mode.js';
-import { commandBody } from '../shared/command-modes.js';
+import { checkCommand, modeAllows, checkInteractionCall } from '../server/services/command-mode.js';
+import { commandBody, onDemandDesktop } from '../shared/command-modes.js';
 import type { Conversation, Run } from '../shared/types.js';
 import type { ToolContext } from '../server/contracts/tool-context.js';
 
@@ -308,4 +308,65 @@ test('guide discovers only its own adapter, observes under approval, and recheck
   });
   await assert.rejects(call({ action: 'watch', windowId: '5' }), { code: 'MCP_SCOPE' });
   assert.deepEqual(attempts, []);
+});
+
+test('interactive commands can inspect receipts, guide remains observation-only, lab is dedicated', () => {
+  for (const mode of ['computer', 'guide', 'browser'] as const) {
+    assert.ok(modeAllows(mode, 'inspect_operations', 'read'));
+    assert.ok(modeAllows(mode, 'resolve_effect', 'coordinate'));
+    assert.equal(modeAllows(mode, 'run_command', 'execute'), false);
+    assert.equal(modeAllows(mode, 'research_lab', 'execute'), false);
+  }
+  checkInteractionCall('computer', 'computer', 'computer_action', { action: 'open_url' });
+  assert.throws(
+    () => checkInteractionCall('guide', 'computer', 'computer_action', { action: 'open_url' }),
+    { code: 'GUIDE_ONLY' },
+  );
+  assert.throws(
+    () => checkInteractionCall('computer', 'computer', 'computer_action', { action: 'click' }),
+    { code: 'COMMAND_WINDOW' },
+  );
+  assert.throws(() => checkCommand('lab', '/lab sample', chat, [], 0), { code: 'LAB_SCOPE' });
+  checkCommand('lab', '/lab sample', { ...chat, projectId: 'demo' }, [], 0);
+  assert.equal(modeAllows(undefined, 'research_lab', 'execute'), false);
+  assert.equal(modeAllows('lab', 'research_lab', 'execute'), true);
+  for (const name of [
+    'read_file',
+    'run_command',
+    'computer_action',
+    'mcp_call',
+    'spawn_agent',
+    'resolve_effect',
+  ])
+    assert.equal(modeAllows('lab', name, 'read'), false);
+});
+test('on demand desktop permission is admitted per local turn only and can be revoked', async (t) => {
+  const { runtime, store, config } = await fixture(t);
+  const prefs = { enabled: true, speed: 'balanced' as const, instructions: '', onDemand: true };
+  config.save({ ...config.get(), desktopAssistant: prefs });
+  const user = { origin: 'user' as const, localComposer: true };
+  const allowed = runtime.submitMessage(chat.id, 'help with my desktop', user);
+  const run = store.runHeader(allowed.runId);
+  assert.equal(!!run.desktopAccess, process.platform === 'win32');
+  assert.equal(onDemandDesktop(run, prefs), process.platform === 'win32');
+  assert.equal(
+    onDemandDesktop({ ...run, desktopAccess: true }, { ...prefs, onDemand: false }),
+    false,
+  );
+  assert.equal(
+    onDemandDesktop({ ...run, desktopAccess: true }, { ...prefs, enabled: false }),
+    false,
+  );
+  for (const [id, extra] of Object.entries({
+    other: { localComposer: false },
+    remote: { chatContext: 'snapshot' },
+    timer: { scheduledTrigger: { id: 'wake', name: 'wake' } },
+    recovery: { recoveredFrom: 'run' },
+    control: { controlTicket: 'remote' },
+    restricted: { commandMode: 'plan' as const },
+  })) {
+    store.put('conversation', { ...chat, id });
+    const result = runtime.start(id, '/plan help', 0, { ...user, ...extra });
+    assert.equal(result.desktopAccess, undefined);
+  }
 });

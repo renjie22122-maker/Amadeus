@@ -66,14 +66,16 @@ contextBridge.exposeInMainWorld(
     captureContext() {
       return ipcRenderer.invoke('amadeus:capture-context');
     },
-    openAgent(conversationId) {
+    openAgent(conversationId, live) {
       if (window !== window.top || document.hidden) return;
       if (
         conversationId !== undefined &&
         (typeof conversationId !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(conversationId))
       )
         return;
-      ipcRenderer.send('amadeus:open-agent', conversationId);
+      if (live === true && conversationId)
+        ipcRenderer.send('amadeus:open-agent', conversationId, true);
+      else ipcRenderer.send('amadeus:open-agent', conversationId);
     },
     openMenu(label) {
       if (['File', 'Edit', 'View', 'Go', 'Help'].includes(label))

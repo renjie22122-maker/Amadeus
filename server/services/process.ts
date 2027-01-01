@@ -40,6 +40,7 @@ export async function execute(
   onOutput?: (stream: string, text: string) => void,
   onHostSpawn?: (child: ChildProcess, before: number, after: number) => () => void,
   guard?: CommandGuard,
+  direct?: { executable: string; args: string[] },
 ): Promise<CommandResult> {
   // Host launch and listener registration must remain synchronous. Only
   // Docker needs asynchronous target discovery before spawning a child.
@@ -50,6 +51,17 @@ export async function execute(
   } = settings.commandBackend === 'docker'
     ? await prepareCommand(settings, cwd, signal)
     : { policy: validatePolicy(settings), target: undefined, policyDigest: policyDigest(settings) };
+  if (
+    direct &&
+    (!guard ||
+      policy.backend !== 'approval-host' ||
+      target ||
+      command !== JSON.stringify([direct.executable, ...direct.args]))
+  )
+    throw new NotStartedError(
+      'BACKEND_MISMATCH',
+      'A direct host launch requires an approved host command.',
+    );
   if (guard && guard.policyDigest !== digest)
     throw new NotStartedError(
       'EXECUTION_CHANGED',
@@ -71,6 +83,20 @@ export async function execute(
   };
   if (!target) {
     launch();
+    if (direct)
+      return receipt(
+        runChild(
+          direct.executable,
+          direct.args,
+          cwd,
+          signal,
+          timeoutMs,
+          onOutput,
+          onHostSpawn,
+          undefined,
+          true,
+        ),
+      );
     if (policy.backend === 'mxc')
       return receipt(executeMxc(command, cwd, signal, timeoutMs, settings));
     if (policy.backend === 'native-windows')
@@ -146,6 +172,7 @@ function runChild(
   onOutput?: (stream: string, text: string) => void,
   onHostSpawn?: (child: ChildProcess, before: number, after: number) => () => void,
   docker?: { target: DockerTarget; control: string },
+  direct = false,
 ): Promise<CommandResult> {
   // Deliberately omit API keys and service secrets. This is environment hygiene, not host isolation.
   const env: NodeJS.ProcessEnv = {};
@@ -171,7 +198,7 @@ function runChild(
       cwd: docker ? dockerOptions(executable).cwd : cwd,
       env: docker ? dockerOptions(executable).env : env,
       windowsHide: true,
-      windowsVerbatimArguments: process.platform === 'win32' && !docker,
+      windowsVerbatimArguments: process.platform === 'win32' && !docker && !direct,
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -323,7 +350,13 @@ function runChild(
         truncated,
         execution: {
           backend: docker ? 'docker' : 'approval-host',
-          shell: docker ? 'sh' : process.platform === 'win32' ? 'cmd.exe' : 'sh',
+          shell: direct
+            ? basename(executable)
+            : docker
+              ? 'sh'
+              : process.platform === 'win32'
+                ? 'cmd.exe'
+                : 'sh',
           cwd: docker ? '/workspace' : cwd,
         },
       });

@@ -45,6 +45,13 @@ const catalogue = [
     'Read-only inspection of code and artifacts',
   ],
   [
+    'lab',
+    '安全研究',
+    'Defensive lab',
+    '断网容器自检、内置样例，或检查指定 package.json / tsconfig.json',
+    'Offline container checks, synthetic sample or a named package.json / tsconfig.json',
+  ],
+  [
     'browser',
     '浏览器任务',
     'Browser',

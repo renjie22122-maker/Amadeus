@@ -78,6 +78,9 @@ function postponesWork(reply: string) {
 
 const inspections = new Set([
   'inspect_plan',
+  'workflow_doctor',
+  'inspect_debug_setup',
+  'inspect_debug_history',
   'inspect_planning_policy',
   'preview_plan',
   'inspect_operations',

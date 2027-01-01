@@ -603,10 +603,11 @@ export class Store {
     this.runRevisions.set(runId, this.runRevision(runId) + 1);
     this.event(run.conversationId, runId, 'run.status', { status, error });
   }
-  recover() {
+  recover(retainModelWait?: (run: Run) => boolean) {
     // Status and approval cancellation commit together. Unknown effects remain untouched.
     this.transaction(() => {
       for (const run of this.runMetadata().filter((r) => !terminal(r.status))) {
+        if (run.status === 'running' && retainModelWait?.(run)) continue;
         const draft = this.maybe<{ messageId: string; conversationId: string; text: string }>(
           'output-draft',
           run.id,

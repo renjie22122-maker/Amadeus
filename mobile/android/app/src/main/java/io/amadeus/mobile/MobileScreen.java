@@ -291,6 +291,7 @@ abstract class MobileScreen extends Activity {
       if ("PAIRING".equals(failure.code)) return "配对码已失效，请在电脑上生成新配对码";
       if (failure.status == 401) return "设备凭证已失效，请重新配对";
       if (failure.status == 403) return "权限不足或请求已过期，请在电脑上核对授权";
+      if ("MOBILE_REVIEW_SIZE".equals(failure.code)) return "审批详情过大，请在电脑核对完整操作。手机没有提交决定。";
       if (failure.status == 413) return "文件过大，请选择较小的文件";
       return "电脑返回 HTTP " + failure.status + "，请核对网关和设备权限";
     }

@@ -78,7 +78,9 @@ export function OperationConsole({
       tools.run?.commandMode === 'browser' ||
       actions.some(
         (a) =>
-          a.event.runId === tools.run?.id && a.event.data.arguments?.tool === 'computer_action',
+          a.event.runId === tools.run?.id &&
+          (a.event.data.name === 'computer_action' ||
+            a.event.data.arguments?.tool === 'computer_action'),
       ));
   const modes = [
     {
@@ -116,6 +118,7 @@ export function OperationConsole({
               className="takeover"
               disabled={stopping}
               onClick={async () => {
+                window.dispatchEvent(new Event('amadeus-stop-live'));
                 setStopping(true);
                 try {
                   await tools.onTakeover();
@@ -144,6 +147,18 @@ export function OperationConsole({
               close={close}
             />
           )}
+          <WindowPreview
+            key={JSON.stringify([
+              tools.desktop?.conversationId,
+              tools.desktop?.version,
+              tools.desktop?.profileId,
+            ])}
+            controls={tools.desktop}
+            zh={zh}
+            canAttach={tools.canAttach}
+            onAttach={tools.onAttach}
+            notify={tools.notify}
+          />
           <div className="operation-modes">
             {modes.map(({ id, icon: Icon, title, info }) => {
               const available =
@@ -273,14 +288,7 @@ export function OperationConsole({
           </p>
         )}
       </section>
-      {tools && (
-        <WindowPreview
-          zh={zh}
-          canAttach={tools.canAttach}
-          onAttach={tools.onAttach}
-          notify={tools.notify}
-        />
-      )}
+
       {!!actions.length && (
         <details className="operation-history">
           <summary>

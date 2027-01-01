@@ -65,7 +65,8 @@ function shell(...choices: number[]) {
         assert.equal(parent, owner);
         assert.equal(options.defaultId, 0);
         assert.equal(options.cancelId, 0);
-        assert.match(options.detail, /仅手动添加的帧会进入会话/);
+        assert.match(options.detail, /仅预览所选窗口，最长 5 分钟.*不录音/);
+        assert.match(options.detail, /手动添加可保存为附件，另行开启实时解说时会向模型发送画面/);
         pages.push(options.detail);
         return { response: choices.shift() };
       },

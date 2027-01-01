@@ -3,6 +3,30 @@ export type FailurePhase = 'connect' | 'stream' | 'request';
 export function retryableModelHttp(code: string): boolean {
   return /^MODEL_HTTP_(408|429|500|502|503|504)$/.test(code);
 }
+// HTTP 429 can mean either a refillable rate limit or a billing block.
+// Never interpret prose, arbitrary metadata or an ambiguous quota_exceeded as a billing decision.
+const billingBlocks = new Set([
+  'insufficient_quota',
+  'insufficient_balance',
+  'insufficient_credits',
+  'credit_balance_too_low',
+  'billing_hard_limit_reached',
+  'billing_not_active',
+  'billing_disabled',
+  'billing_account_disabled',
+  'payment_required',
+]);
+export function modelQuotaBlocked(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  const outer = payload as Record<string, unknown>;
+  return [outer, outer.error].some((source) => {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return false;
+    return ['code', 'type', 'status'].some((field) => {
+      const value = (source as Record<string, unknown>)[field];
+      return typeof value === 'string' && billingBlocks.has(value.trim().toLowerCase());
+    });
+  });
+}
 const networkCodes = new Set([
   'ECONNRESET',
   'ECONNREFUSED',
@@ -101,7 +125,7 @@ export function providerFailureDiagnostic(error: unknown, phase: FailurePhase = 
         ? 'tls'
         : code === 'MODEL_TIMEOUT' || code === 'MODEL_STREAM_IDLE'
           ? 'timeout'
-          : code.startsWith('MODEL_HTTP_')
+          : code === 'MODEL_QUOTA' || code.startsWith('MODEL_HTTP_')
             ? 'http'
             : code === 'CANCELLED'
               ? 'cancelled'

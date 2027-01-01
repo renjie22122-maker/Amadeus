@@ -72,12 +72,13 @@ import { Skills } from '../services/skills.js';
 import { Store, id } from '../storage/store.js';
 import { PersonalAgent } from '../services/personal-agent.js';
 import { personalAgentRoutes } from './personal-agent.js';
+import { recoverModelWaits } from '../core/recovery-plugin.js';
 export async function createApp(options: { directory: string; dist?: string; runtime?: Runtime }) {
   const directory = resolve(options.directory);
   await mkdir(directory, { recursive: true });
   const config = options.runtime?.config || new Configuration(join(directory, 'settings.json'));
   const store = options.runtime?.store || new Store(join(directory, 'agent.sqlite'));
-  if (!options.runtime) store.recover();
+  const retryWaits = options.runtime ? [] : recoverModelWaits(store, config);
   retryConversationCleanup(store, directory);
   const runtime = options.runtime || new Runtime(store, config, directory),
     skills = new Skills(store);
@@ -88,6 +89,10 @@ export async function createApp(options: { directory: string; dist?: string; run
   const { notebookMaintenance, memoryLearning, knowledgeEmbedding, maintenance, scheduledWork } =
     startMaintenanceServices(store, config, runtime, directory);
   const app = Fastify({ logger: false, bodyLimit: 8 * 1024 * 1024 });
+  if (retryWaits.length)
+    app.addHook('onListen', async () => {
+      runtime.restoreModelWaits(retryWaits);
+    });
   const cookie = randomBytes(32).toString('hex'),
     csrf = randomBytes(32).toString('hex');
   app.setErrorHandler((error, _request, reply) => {
@@ -594,7 +599,12 @@ export async function createApp(options: { directory: string; dist?: string; run
           !terminal(r.status) &&
           r.depth === 0 &&
           !r.parentRunId &&
-          (r.commandMode === 'computer' || r.commandMode === 'guide'),
+          (r.commandMode === 'computer' ||
+            r.commandMode === 'guide' ||
+            (r.desktopAccess &&
+              store
+                .eventsForRun(r.id, ['tool.started'])
+                .some((e) => e.data.name === 'computer_action'))),
       );
     for (const r of active) runtime.stop(r.id, false);
     return { stopped: active.length };

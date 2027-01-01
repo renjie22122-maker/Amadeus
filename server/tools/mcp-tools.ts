@@ -1,5 +1,5 @@
 import { interactionResult } from './interaction-result.js';
-import { interactionTarget } from '../../shared/command-modes.js';
+import { interactionTarget, onDemandDesktop } from '../../shared/command-modes.js';
 import { checkInteractionCall } from '../services/command-mode.js';
 import { z } from 'zod';
 import { basename } from 'node:path';
@@ -21,6 +21,8 @@ export function installMcp(registry: ToolRegistry) {
       text({
         nativeDesktop: {
           enabled: process.platform === 'win32' && !!c.config.get().desktopAssistant?.enabled,
+          onDemand:
+            process.platform === 'win32' && onDemandDesktop(c.run, c.config.get().desktopAssistant),
           next: 'Use computer_action directly if present. Otherwise the user can submit /guide or /computer locally. Never bypass missing permissions.',
         },
         adapters: c.config.get().mcp.map((s) => ({
@@ -73,6 +75,7 @@ export function installMcp(registry: ToolRegistry) {
         .mcp.filter(
           (s) =>
             s.enabled &&
+            !(c.run.desktopAccess && s.builtin === 'computer') &&
             (!a.serverId || s.id === a.serverId) &&
             (!interactionTarget(c.run.commandMode) ||
               interactionTarget(c.run.commandMode) === s.builtin),
@@ -124,6 +127,9 @@ export function installMcp(registry: ToolRegistry) {
           )
             result.push({
               ...tool,
+              manualApprovalRequired:
+                !!(c.run.desktopAccess && s.capability === 'computer') ||
+                !!s.manualApprovalTools?.includes(tool.name),
               description: tool.description?.slice(0, 4096),
               descriptionTruncated: (tool.description?.length || 0) > 4096,
               serverId: s.id,
@@ -161,6 +167,12 @@ export function installMcp(registry: ToolRegistry) {
       );
       const server = c.config.get().mcp.find((s) => s.id === a.serverId && s.enabled);
       assert(server, 'MCP_DISABLED', 'Server not enabled.');
+      assert(
+        !(c.run.desktopAccess && server.builtin === 'computer'),
+        'DESKTOP_NATIVE_ONLY',
+        'Use computer_action with per-step confirmation for this local turn.',
+        403,
+      );
       checkInteractionCall(c.run.commandMode, server.builtin, a.tool, a.arguments);
       assert(
         !a.background || (!server.builtin && c.mcp.jobs),
@@ -185,10 +197,15 @@ export function installMcp(registry: ToolRegistry) {
         };
       }
       if (download) await c.files.resolve(String(a.arguments.path || ''), true);
+      // One policy check before either inline execution or durable job submission.
+      const manual =
+        (c.run.desktopAccess && server.capability === 'computer') ||
+        server.manualApprovalTools?.includes(a.tool);
       await c.inputs.request(
         c.run,
         'approval',
         {
+          ...(manual && { forceManual: true, mcpManualApproval: true }),
           command:
             'MCP ' +
             server.name +

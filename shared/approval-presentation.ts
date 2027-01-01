@@ -49,12 +49,30 @@ export function approvalPresentation(payload: Record<string, any>, zh: boolean) 
   // A fresh manual decision is an approval requirement, not a risk assessment.
   // Leave the enforcement payload intact and keep independent danger signals.
   const manualHost = payload.backend === 'approval-host' && payload.hostCommandPolicy === 'manual';
+  const manualMcp = payload.backend === 'external MCP tool' && payload.mcpManualApproval === true;
   const risk = approvalRisk(
-    payload.followupReview || manualHost ? { ...payload, forceManual: false } : payload,
+    payload.followupReview || manualHost || manualMcp
+      ? { ...payload, forceManual: false }
+      : payload,
   );
   const review = payload.autoReview;
   const a = review?.assessment;
   const pick = (cn: string, en: string) => (zh ? cn : en);
+  if (
+    payload.action === 'debug-project' &&
+    payload.forceManual &&
+    payload.backend === 'approval-host'
+  ) {
+    return {
+      level: risk.level,
+      label: pick('调试项目 · 仅限本次', 'Debug project · one launch'),
+      detail: pick(
+        '在宿主机启动入口及其依赖，可读写本机文件和访问网络。只跟踪新程序，不接受已有进程编号。核对入口、版本、目录和运行时后决定。',
+        'Runs the entry and dependencies with host file and network access. Only the new process is profiled. Check the entry, revision, directory and runtime before approving.',
+      ),
+      gaps: [],
+    };
+  }
   if (payload.action === 'resolve-effect') {
     return {
       level: risk.level,
@@ -228,6 +246,12 @@ export function approvalPresentation(payload: Record<string, any>, zh: boolean) 
     detail = pick(
       '这次申请需要你重新确认。请核对当前操作和影响范围，之前的暂缓记录没有授权执行。',
       'Review the current action and its scope. The deferred request did not grant permission.',
+    );
+  } else if (manualMcp) {
+    label = pick('MCP 工具需逐次确认', 'Individual MCP approval required');
+    detail = pick(
+      '该连接要求你逐次确认此工具的调用。请核对工具名、参数和影响范围。此次确认仅对本次调用生效。',
+      'This connection requires a fresh decision for this tool. Check the tool name, arguments and effects. Approval applies to this call only.',
     );
   } else if (manualHost) {
     label = pick('宿主命令需逐条确认', 'Host command needs individual approval');

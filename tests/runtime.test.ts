@@ -10,6 +10,7 @@ import type { ModelProvider } from '../server/providers/protocol.js';
 import { Configuration } from '../server/services/settings.js';
 import { Store } from '../server/storage/store.js';
 import { MemoryChecks } from '../server/services/memory-checks.js';
+import { recoverModelWaits, restartTicket } from '../server/core/recovery-plugin.js';
 async function setup(provider: ModelProvider) {
   const dir = await mkdtemp(join(tmpdir(), 'agentdemo-runtime-'));
   const store = new Store(join(dir, 'db.sqlite')),
@@ -4626,5 +4627,153 @@ test('explicit historical plan selection checks both revisions and starts one sc
     assert.equal(f.store.runMetadata('chat').length, 3);
   } finally {
     await app.close();
+  }
+});
+
+function recoverySetup(f: Awaited<ReturnType<typeof setup>>, continuous = true) {
+  f.config.save({
+    ...f.config.get(),
+    recoveryPlugin: {
+      mode: 'all',
+      retryMax: 3,
+      continueMax: 1,
+      windowMinutes: 15,
+      resumeOnRestart: true,
+    },
+  });
+  if (continuous)
+    f.store.put('conversation', {
+      ...f.store.get<any>('conversation', 'chat'),
+      permission: 'auto',
+      continuousReview: true,
+    });
+}
+const pluginDelay = () =>
+  Object.assign(new AppError('MODEL_HTTP_429', 'rate limit'), { retryAfterMs: 180000 });
+
+test('plugin handles empty replies after protocol repair, wakes on steering and never replays tools', async () => {
+  let calls = 0;
+  const f = await setup({
+    complete: async (r) => {
+      if (++calls === 1)
+        return result('', [{ id: 'inspect', name: 'list_files', arguments: { path: '.' } }]);
+      if (calls <= 4) throw new AppError('EMPTY_RESPONSE', 'empty');
+      assert.ok(r.messages.some((x) => x.content.includes('fresh requirement')));
+      return result('done');
+    },
+  });
+  try {
+    recoverySetup(f, false);
+    const run = f.runtime.start('chat', 'Inspect');
+    await until(
+      () =>
+        f.store.eventsForRun(run.id, ['model.reconnecting']).length > 0 ||
+        !f.runtime.active('chat'),
+    );
+    const event = f.store.eventsForRun(run.id, ['model.reconnecting'])[0];
+    assert.equal(event?.data.recoveryKind, 'empty');
+    assert.equal(event.data.plugin, true);
+    f.runtime.steer('chat', 'fresh requirement');
+    await until(() => !f.runtime.active('chat'));
+    assert.equal(f.store.runHeader(run.id).status, 'completed');
+    assert.equal(f.store.eventsForRun(run.id, ['tool.started']).length, 1);
+    assert.equal(calls, 5);
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
+test('plugin waits are cancellable and reject changed policy, expired time, unknown outcomes and pending decisions', async () => {
+  const f = await setup({
+    complete: async () => {
+      throw pluginDelay();
+    },
+  });
+  try {
+    recoverySetup(f);
+    const r = f.runtime.start('chat', 'Inspect');
+    const ticket = () => restartTicket(f.store, f.config, f.store.runHeader(r.id));
+    await until(() => !!f.store.maybe('model-retry-wait', r.id) || !f.runtime.active('chat'));
+    assert.ok(ticket());
+    assert.equal(
+      restartTicket(f.store, f.config, f.store.runHeader(r.id), Date.now() + 1000000),
+      undefined,
+    );
+    const c = f.store.get<any>('conversation', 'chat');
+    f.store.put('conversation', { ...c, permission: 'ask' });
+    assert.equal(ticket(), undefined);
+    f.store.put('conversation', c);
+    const action = f.store.beginEffect(r.id, 'test', {});
+    assert.equal(ticket(), undefined);
+    f.store.endEffect(action, 'checked');
+    f.store.put('input', {
+      id: 'approval',
+      conversationId: 'chat',
+      runId: r.id,
+      status: 'pending',
+      kind: 'approval',
+    });
+    assert.equal(ticket(), undefined);
+    f.store.remove('input', 'approval');
+    assert.ok(ticket());
+    f.runtime.stop(r.id);
+    await until(() => !f.runtime.active('chat'));
+    assert.equal(f.store.runHeader(r.id).termination?.code, 'CANCELLED');
+    assert.equal(f.store.maybe('model-retry-wait', r.id), undefined);
+    assert.deepEqual(recoverModelWaits(f.store, f.config), []);
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
+test('only the saved local continuous model wait survives restart with the same id and budget', async () => {
+  let calls = 0;
+  const provider = {
+    complete: async () => {
+      calls++;
+      if (calls === 1)
+        return result('', [{ id: 'first', name: 'list_files', arguments: { path: '.' } }]);
+      if (calls === 2) throw pluginDelay();
+      return result('done');
+    },
+  };
+  const f = await setup(provider);
+  recoverySetup(f);
+  f.config.save({ ...f.config.get(), taskBudget: { maxRequests: 4 } });
+  const r = f.runtime.start('chat', 'Inspect', 3);
+  await until(() => !!f.store.maybe('model-retry-wait', r.id) || !f.runtime.active('chat'));
+  await f.runtime.shutdown();
+  f.store.close();
+  const store = new Store(join(f.dir, 'db.sqlite'));
+  const runtime = new Runtime(store, f.config, f.dir, () => provider);
+  try {
+    assert.equal(store.runHeader(r.id).status, 'running');
+    // Advance just the fixture's cooldown. The task budget remains the original one.
+    const ticket = store.get<any>('model-retry-wait', r.id);
+    assert.equal(ticket.steps, 2);
+    store.put('model-retry-wait', {
+      ...ticket,
+      plan: { ...ticket.plan, notBefore: Date.now() - 2, retryAt: Date.now() - 1 },
+    });
+    const keys = recoverModelWaits(store, f.config);
+    assert.deepEqual(keys, [r.id]);
+    runtime.restoreModelWaits(keys);
+    runtime.restoreModelWaits(keys);
+    await until(() => !runtime.active('chat'));
+    assert.equal(store.runHeader(r.id).status, 'completed');
+    assert.equal(calls, 3);
+    assert.equal(store.runMetadata('chat').length, 1);
+    assert.equal(store.eventsForRun(r.id, ['tool.started']).length, 1);
+    assert.equal(
+      store.eventsForRun(r.id, ['model.reconnecting']).filter((x) => x.data.resumed).length,
+      1,
+    );
+    assert.equal(store.get<any>('task-budget', r.id).requests, 3);
+    assert.equal(store.maybe('model-retry-wait', r.id), undefined);
+  } finally {
+    await runtime.shutdown();
+    store.close();
   }
 });

@@ -60,6 +60,7 @@ const budgetFields = z
 const schema = z.object({
   desktopAssistant: z
     .object({
+      onDemand: z.boolean().optional(),
       enabled: z.boolean(),
       speed: z.enum(['careful', 'balanced', 'quick']).default('balanced'),
       instructions: z.string().trim().max(1000).default(''),
@@ -261,6 +262,16 @@ const schema = z.object({
     .default('1000:1000'),
   collaborativeInterpretation: z.boolean().default(false),
   modelRecovery: z.enum(['standard', 'long', 'always']).default('long'),
+  projectDiagnostics: z.boolean().default(false),
+  recoveryPlugin: z
+    .object({
+      mode: z.enum(['off', 'unattended', 'all']).default('off'),
+      retryMax: z.number().int().min(0).max(20).default(8),
+      continueMax: z.number().int().min(0).max(5).default(2),
+      windowMinutes: z.number().int().min(1).max(720).default(90),
+      resumeOnRestart: z.boolean().default(false),
+    })
+    .optional(),
   approveFileWrites: z.boolean().default(false),
   nativePython: z.string().default(''),
   nativeNetwork: z.enum(['deny', 'host']).default('deny'),
@@ -350,6 +361,17 @@ const schema = z.object({
             )
             .optional(),
           allowedTools: z.array(z.string().min(1)).max(1000).optional(),
+          manualApprovalTools: z
+            .array(
+              z
+                .string()
+                .trim()
+                .min(1)
+                .max(1024)
+                .regex(/^[^\r\n\0]+$/),
+            )
+            .max(1000)
+            .optional(),
           capability: z.enum(['general', 'browser', 'computer']).optional(),
           builtin: z.enum(['browser', 'computer']).optional(),
           browser: z
@@ -381,6 +403,12 @@ const schema = z.object({
           },
         ),
     )
+    .refine((servers) => {
+      const protectedIds = new Set(
+        servers.filter((s) => s.manualApprovalTools?.length).map((s) => s.id),
+      );
+      return servers.filter((s) => protectedIds.has(s.id)).length === protectedIds.size;
+    }, 'An MCP connection with manual approvals needs a unique server ID.')
     .default([]),
 });
 export class Configuration {
@@ -474,6 +502,7 @@ export class Configuration {
     // silently relax a host restriction or re-enable a writable project mount.
     for (const key of [
       'memberWorkspace',
+      'projectDiagnostics',
       'hostCommandPolicy',
       'dockerWorkspace',
       'dockerLimits',
@@ -486,6 +515,15 @@ export class Configuration {
       if (c && c.apiKey === undefined)
         c.apiKey = old?.baseUrl === c.baseUrl ? old.apiKey || '' : '';
     }
+    // Older settings editors omit new per-server restrictions. Clearing the list is explicit.
+    if (Array.isArray(raw.mcp))
+      for (const server of raw.mcp) {
+        if (!server || typeof server !== 'object' || server.manualApprovalTools !== undefined)
+          continue;
+        const old = this.value.mcp.find((s) => s.id === server.id);
+        if (old?.manualApprovalTools?.length)
+          server.manualApprovalTools = [...old.manualApprovalTools];
+      }
     for (const p of raw.profiles || [])
       if (p.apiKey === undefined) {
         const old = this.value.profiles.find((x) => x.id === p.id);

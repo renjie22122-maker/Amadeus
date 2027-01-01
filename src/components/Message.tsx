@@ -123,16 +123,29 @@ export function Message({
     </article>
   );
 }
+function retryLabel(data: AgentEvent['data'], zh: boolean, live = false) {
+  if (!data.plugin) {
+    if (!data.extended) return zh ? '自动重连' : 'Reconnecting';
+    if (live) return zh ? '延长重试' : 'Extended retry';
+    return zh ? '等待模型服务恢复' : 'Waiting for the model service';
+  }
+  const parts = [zh ? '自动恢复插件' : 'Automatic recovery plugin'];
+  if (data.resumed) parts.push(zh ? '重启后接续' : 'Resumed after restart');
+  if (data.phase === 'compaction') parts.push(zh ? '上下文压缩' : 'Context compaction');
+  else parts.push(zh ? '模型请求' : 'Model request');
+  if (data.recoveryKind === 'empty') parts.push(zh ? '空响应恢复' : 'Empty response');
+  else parts.push(zh ? '连接重试' : 'Connection retry');
+  return parts.join(' · ');
+}
 export function ModelRetryNotice({ event, zh }: { event?: AgentEvent; zh: boolean }) {
   if (event?.type !== 'model.reconnecting' || !Number.isFinite(event.data.retryAt)) return null;
-  const { failure, retryAt, attempt, maxAttempts, extended } = event.data;
+  const { failure, retryAt, attempt, maxAttempts } = event.data;
   const time = new Date(retryAt).toLocaleTimeString([], { hour12: false });
   return (
     <div className="run-result" role="status">
       <span className="working-dot" />
       <strong>
-        {extended ? (zh ? '延长重试' : 'Extended retry') : zh ? '自动重连' : 'Reconnecting'}{' '}
-        {attempt}/{maxAttempts}
+        {retryLabel(event.data, zh, true)} {attempt}/{maxAttempts}
       </strong>
       <span>
         {failure?.code} · {zh ? '预计重试时间' : 'Next attempt'} {time}
@@ -255,13 +268,7 @@ export function Activity({
                         's · ' +
                         (e.data.outputTail || (!zh ? 'Waiting for output' : '等待输出'))
                       : e.type === 'model.reconnecting'
-                        ? (e.data.extended
-                            ? zh
-                              ? '等待模型服务恢复'
-                              : 'Waiting for the model service'
-                            : zh
-                              ? '自动重连'
-                              : 'Reconnecting') +
+                        ? retryLabel(e.data, zh) +
                           ' · ' +
                           (e.data.failure?.code || '') +
                           ' ' +

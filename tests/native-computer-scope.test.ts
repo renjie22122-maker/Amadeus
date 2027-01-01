@@ -6,7 +6,10 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { ToolContext } from '../server/contracts/tool-context.js';
 import { Runtime } from '../server/core/runtime.js';
+import { ToolExecutor } from '../server/core/tool-executor.js';
+import { NotStartedError } from '../server/foundation/errors.js';
 import { createApp } from '../server/http/app.js';
+import { Inputs } from '../server/services/approvals.js';
 import { Configuration } from '../server/services/settings.js';
 import { Store } from '../server/storage/store.js';
 import { installNativeComputer } from '../server/tools/native-computer.js';
@@ -100,7 +103,7 @@ async function fixture(t: TestContext) {
       inputs: { request: async () => assert.fail('unexpected approval') },
       beforeExecution: () => assert.fail('unexpected desktop dispatch'),
     }) as unknown as ToolContext;
-  return { app, runtime, store, config, context, registry: runtime.registry };
+  return { app, runtime, store, config, context, registry: runtime.registry, directory };
 }
 
 test('saving local desktop preferences leaves unrelated durable transports connected', async (t) => {
@@ -280,6 +283,243 @@ test(
     } finally {
       clock.mock.restore();
     }
+  },
+);
+
+test(
+  'known desktop refusals settle the effect and allow the next step while ambiguous receipts stay pending',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const { config, context, store, directory } = await fixture(t);
+    config.save({ ...config.get(), desktopAssistant: { ...desktopAssistant, speed: 'quick' } });
+    const registry = new ToolRegistry();
+    const calls: string[] = [];
+    let disposition = 'denied';
+    installNativeComputer(
+      registry,
+      async (args) => {
+        calls.push(String(args.action));
+        if (args.action === 'windows') return { windows: [{ windowId: '42', processId: 81 }] };
+        if (args.action === 'open_url')
+          return {
+            action: 'open_url',
+            launchRequested: true,
+            pageLoadVerified: false,
+            inputDispatched: false,
+          };
+        if (disposition === 'stale')
+          throw new NotStartedError('DESKTOP_NO_INPUT', 'Window moved before dispatch');
+        if (disposition === 'uncertain') throw Error('Timed out during dispatch');
+        return {
+          action: 'activate',
+          failed: true,
+          code: 'ACTIVATION_DENIED',
+          windowId: '42',
+          processId: 81,
+          restoreRequested: true,
+          activated: false,
+          inputDispatched: false,
+        };
+      },
+      async () => [{ address: '93.184.216.34' }],
+    );
+    const current = run('activation-receipts', 'computer');
+    store.put('run', current);
+    const ctx = context(current);
+    ctx.inputs.request = async (_run, _kind, payload) => {
+      assert.equal(payload.forceManual, undefined);
+      return 'approved';
+    };
+    const executor = new ToolExecutor(store, registry, directory);
+    async function invoke(args: Record<string, unknown>) {
+      const [output] = await executor.batch(
+        current,
+        [{ id: randomUUID(), name: tool, arguments: args }],
+        ctx,
+      );
+      return { output, outcome: executor.takeOutcomes(current.id)![0] };
+    }
+    const activation = { ...inspect, action: 'activate', observeAfter: true };
+    await invoke(windows);
+    const denied = await invoke(activation);
+    assert.equal(denied.outcome.status, 'failed');
+    assert.equal(denied.outcome.code, 'ACTIVATION_DENIED');
+    assert.ok(denied.outcome.effectId);
+    assert.match(denied.output, /restoreRequested/);
+    assert.equal(store.unknownEffects(chat.id).length, 0);
+    const launched = await invoke({
+      action: 'open_url',
+      url: 'https://www.bing.com/',
+      reason: 'Open requested public site',
+    });
+    assert.equal(launched.outcome.status, 'succeeded');
+    assert.match(launched.output, /pageLoadVerified/);
+    assert.deepEqual(calls, ['windows', 'activate', 'open_url']);
+    assert.equal((await invoke(inspect)).outcome.code, 'DESKTOP_TARGET');
+    await invoke(windows);
+    disposition = 'stale';
+    assert.equal((await invoke(activation)).outcome.status, 'not_started');
+    assert.equal(store.unknownEffects(chat.id).length, 0);
+    disposition = 'uncertain';
+    assert.equal((await invoke(activation)).outcome.status, 'unknown');
+    assert.equal(store.unknownEffects(chat.id).length, 1);
+  },
+);
+
+test(
+  'ordinary local turns require manual approval and DNS before a scoped default-browser handoff',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const { config, context, store } = await fixture(t);
+    config.save({
+      ...config.get(),
+      desktopAssistant: { ...desktopAssistant, speed: 'quick', onDemand: true },
+    });
+    const registry = new ToolRegistry();
+    const pending = run('ordinary', undefined, { desktopAccess: true });
+    store.put('run', pending);
+    const ctx = context(pending);
+    const calls: string[] = [];
+    ctx.inputs.request = async (_run, _kind, payload) => {
+      assert.equal(payload.forceManual, true);
+      calls.push('manual');
+      if (String(payload.command).includes('open_url'))
+        assert.match(String(payload.command), /https:\/\/www\.bing\.com\//);
+      return 'approved';
+    };
+    ctx.beforeExecution = () => calls.push('effect');
+    let answer = '127.0.0.1';
+    installNativeComputer(
+      registry,
+      async (args) => {
+        if (args.action === 'windows') {
+          calls.push('windows');
+          return { windows: [] };
+        }
+        assert.deepEqual(args, { action: 'open_url', url: 'https://www.bing.com/' });
+        calls.push('handoff');
+        return {
+          action: 'open_url',
+          failed: true,
+          code: 'BROWSER_HANDOFF_DENIED',
+          launchRequested: false,
+          inputDispatched: false,
+        };
+      },
+      async (host) => {
+        calls.push(host);
+        return [{ address: answer }];
+      },
+    );
+    const open = {
+      action: 'open_url',
+      url: 'https://WWW.BING.COM',
+      reason: 'Open requested public site',
+    };
+    const invoke = (args: Record<string, unknown>) => registry.invoke(tool, args, ctx);
+    await assert.rejects(registry.invoke(tool, open, context(run('guide', 'guide'))), {
+      code: 'GUIDE_ONLY',
+    });
+    await assert.rejects(registry.invoke(tool, open, context(run('no-grant'))), {
+      code: 'TOOL_DENIED',
+    });
+    await assert.rejects(invoke({ ...open, url: 'file:///C:/example.txt' }), {
+      code: 'DESKTOP_URL',
+    });
+    await assert.rejects(invoke({ ...open, observeAfter: true }), { code: 'DESKTOP_URL' });
+    await assert.rejects(invoke({ ...windows, url: open.url }), { code: 'DESKTOP_URL' });
+    assert.deepEqual(calls, []);
+    await invoke(windows);
+    assert.deepEqual(calls.splice(0), ['manual', 'windows']);
+    await assert.rejects(invoke(open), { code: 'DESKTOP_URL' });
+    assert.deepEqual(calls.splice(0), ['manual', 'www.bing.com']);
+    answer = '93.184.216.34';
+    const result = await invoke(open);
+    assert.equal(result.outcome?.status, 'failed');
+    assert.equal(result.outcome?.code, 'BROWSER_HANDOFF_DENIED');
+    assert.deepEqual(calls, ['manual', 'www.bing.com', 'effect', 'handoff']);
+  },
+);
+
+test(
+  'ordinary desktop actions cannot be auto-approved or remembered, even for trusted and continuous chats',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const { config, context, store } = await fixture(t);
+    config.save({
+      ...config.get(),
+      desktopAssistant: { ...desktopAssistant, speed: 'quick', onDemand: true },
+    });
+    const registry = new ToolRegistry();
+    const inputs = new Inputs(store, async () =>
+      assert.fail('manual approval must bypass the model reviewer'),
+    );
+    const consume = t.mock.method(inputs.grants, 'consume');
+    const calls: string[] = [];
+    installNativeComputer(
+      registry,
+      async (args) => {
+        calls.push(String(args.action));
+        return {
+          action: 'open_url',
+          launchRequested: true,
+          pageLoadVerified: false,
+          inputDispatched: false,
+        };
+      },
+      async (host) => {
+        calls.push(host);
+        return [{ address: '93.184.216.34' }];
+      },
+    );
+    const current = run('approval-mode', undefined, { desktopAccess: true });
+    store.put('run', current);
+    const request = {
+      action: 'open_url',
+      url: 'https://example.org/',
+      reason: 'Visit the requested public page',
+    };
+    const invoke = (permission: Conversation['permission'], continuousReview = false) => {
+      const conversation = { ...chat, permission, continuousReview };
+      store.put('conversation', conversation);
+      const ctx = context(current, conversation);
+      ctx.inputs = inputs;
+      ctx.beforeExecution = () => calls.push('effect');
+      const schema = registry.specs(ctx).find((spec) => spec.name === tool)!.parameters;
+      assert.ok(schema.properties.action.enum.includes('open_url'));
+      assert.ok(schema.properties.url);
+      assert.ok(!schema.required.includes('windowId'));
+      assert.ok(!schema.required.includes('url'));
+      const defaults = Object.fromEntries(
+        Object.entries(schema.properties)
+          .filter(([, field]) => Object.hasOwn(field as object, 'default'))
+          .map(([key, field]) => [key, (field as { default: unknown }).default]),
+      );
+      return registry.invoke(tool, { ...defaults, ...request }, ctx);
+    };
+    for (const permission of ['trusted', 'auto'] as const) {
+      const task = invoke(permission);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const [item] = store.pendingInputs();
+      assert.equal(item.payload.forceManual, true);
+      assert.equal(item.payload.repeatableBinding, undefined);
+      assert.deepEqual(JSON.parse(item.payload.command.split(' · ')[1]), {
+        action: request.action,
+        url: request.url,
+      });
+      assert.deepEqual(calls, []);
+      assert.throws(() => inputs.answer(item.id, 'approved', true, true), {
+        code: 'APPROVAL_SCOPE',
+      });
+      inputs.answer(item.id, 'approved', true);
+      assert.equal((await task).outcome?.status, 'succeeded');
+      assert.deepEqual(calls.splice(0), ['example.org', 'effect', 'open_url']);
+    }
+    await assert.rejects(invoke('auto', true), { code: 'REVIEW_DEFERRED' });
+    assert.deepEqual(calls, []);
+    assert.equal(store.pendingInputs().length, 0);
+    assert.equal(store.eventsForRun(current.id, ['input.deferred']).length, 1);
+    assert.equal(consume.mock.callCount(), 0);
   },
 );
 

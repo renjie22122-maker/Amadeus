@@ -1,4 +1,5 @@
 import { captureWindow } from './desktop-capture.js';
+import { NotStartedError } from '../foundation/errors.js';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -127,8 +128,14 @@ function showGuide(executable: string, action: Record<string, unknown>, signal?:
     child.stdin.write(Buffer.from(JSON.stringify(action)).toString('base64') + '\n');
   });
 }
-export async function desktopAction(action: Record<string, unknown>, signal?: AbortSignal) {
+export async function desktopAction(
+  action: Record<string, unknown>,
+  signal?: AbortSignal,
+  beforeDispatch?: () => void,
+) {
   signal?.throwIfAborted();
+  if (action.action === 'open_url' && !beforeDispatch)
+    throw new NotStartedError('DESKTOP_URL', 'An approved native browser handoff is required.');
   if (action.action === 'screenshot' && action.windowId && action.captureBackend !== 'print-window')
     return captureWindow(
       String(action.windowId),
@@ -137,12 +144,15 @@ export async function desktopAction(action: Record<string, unknown>, signal?: Ab
     );
   building ||= compile().catch((e) => {
     building = undefined;
-    throw e;
+    throw new NotStartedError('DESKTOP_HELPER', e.message);
   });
   const executable = await building;
   signal?.throwIfAborted();
   if (action.action === 'point' && action.overlay === true)
     return showGuide(executable, action, signal);
+  // Compilation may take seconds. Recheck authority at the dispatch boundary
+  // and only now begin the effect, before the first possible input.
+  beforeDispatch?.();
   try {
     const { stdout } = await exec(
       executable,
@@ -166,6 +176,18 @@ export async function desktopAction(action: Record<string, unknown>, signal?: Ab
     );
     return JSON.parse(stdout);
   } catch (e: any) {
+    const marker = 'DESKTOP_NOT_STARTED: ';
+    if (
+      e.code === 11 &&
+      !e.killed &&
+      !e.signal &&
+      typeof e.stderr === 'string' &&
+      e.stderr.startsWith(marker)
+    )
+      throw new NotStartedError(
+        'DESKTOP_NO_INPUT',
+        e.stderr.slice(marker.length).trim().slice(0, 1000),
+      );
     throw Error(
       typeof e.stderr === 'string' && e.stderr.trim()
         ? e.stderr.trim().slice(0, 1000)

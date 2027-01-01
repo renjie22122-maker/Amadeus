@@ -1,3 +1,4 @@
+import { onDemandDesktop } from '../../shared/command-modes.js';
 import { modeAllows } from './command-mode.js';
 import { socialChatTools } from './chat-access.js';
 import { deferOutcomeReview } from './outcome-review.js';
@@ -8,17 +9,54 @@ import { policyDigest, commandRequirement } from './sandbox-policy.js';
 /** Shared admission policy for registered capabilities; never substitutes for backend enforcement. */
 export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolSpec['effect']) {
   const settings = executionSettings(ctx.config.get(), ctx.conversation);
-  const nativeDesktop =
+  const explicitDesktop =
     process.platform === 'win32' &&
     !!ctx.config.get().desktopAssistant?.enabled &&
     (ctx.run.commandMode === 'guide' || ctx.run.commandMode === 'computer');
+  const nativeDesktop =
+    explicitDesktop ||
+    (process.platform === 'win32' && onDemandDesktop(ctx.run, ctx.config.get().desktopAssistant));
   const requirement = commandRequirement(name);
   const signature = ctx.run.executionBlock && policyDigest(settings);
   const tests: [boolean, string][] = [
     [!modeAllows(ctx.run.commandMode, name, effect), 'command-mode'],
     [
+      [
+        'research_lab',
+        'inspect_debug_setup',
+        'inspect_debug_history',
+        'debug_project',
+        'workflow_doctor',
+      ].includes(name) &&
+        (!!ctx.run.controlTicket ||
+          !!ctx.conversation.remoteSharedKnowledge ||
+          !!ctx.conversation.remoteChatOnly ||
+          !!ctx.conversation.remoteMemoryOnly ||
+          ctx.run.depth !== 0 ||
+          !!ctx.run.parentRunId ||
+          !!ctx.conversation.isolationId),
+      'local-coordinator-only',
+    ],
+    [
+      name === 'debug_project' &&
+        (!settings.projectDiagnostics ||
+          settings.commandBackend !== 'approval-host' ||
+          ctx.run.depth !== 0 ||
+          !!ctx.run.parentRunId ||
+          !!ctx.conversation.archived ||
+          !!ctx.conversation.remoteChatOnly ||
+          !!ctx.conversation.remoteMemoryOnly ||
+          !!ctx.conversation.isolationId ||
+          (!!ctx.conversation.allowedTools &&
+            !ctx.conversation.allowedTools.includes('run_command'))),
+      'project-diagnostics-disabled',
+    ],
+    [
       name === 'computer_action' &&
         (!nativeDesktop ||
+          !!ctx.run.controlTicket ||
+          !!ctx.run.scheduledTaskId ||
+          !!ctx.conversation.remoteSharedKnowledge ||
           ctx.run.depth !== 0 ||
           !!ctx.run.parentRunId ||
           !!ctx.run.recoveryOnly ||
@@ -29,7 +67,7 @@ export function capabilityDecision(ctx: ToolContext, name: string, effect: ToolS
           ctx.conversation.permission === 'read-only'),
       'desktop-scope',
     ],
-    [nativeDesktop && name.startsWith('mcp_'), 'native-desktop-only'],
+    [explicitDesktop && name.startsWith('mcp_'), 'native-desktop-only'],
     [
       !!ctx.store?.maybe('chat-proactive-run', ctx.run.id) &&
         ![

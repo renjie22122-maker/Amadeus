@@ -137,6 +137,51 @@ public class SettingsActivity extends MobileScreen {
     return text(message, 14, muted);
   }
 
+  void showDecision(View v, AgentClient client, JSONArray details) {
+    if (!client.matchesCurrent() || details == null || details.length() == 0) {
+      status.setText("请求已更新，请重新查看");
+      return;
+    }
+    status.setText("");
+    ApprovalSheet.show(
+        this,
+        details,
+        (q, allow, answer) ->
+            work(
+                v,
+                "正在提交决定…",
+                () -> {
+                  if (!client.matchesCurrent()) throw new FeedbackError("已切换电脑，请重新检查待审批请求");
+                  client.call(
+                      "/v1/input",
+                      new JSONObject()
+                          .put("id", q.getString("id"))
+                          .put("allow", allow)
+                          .put("answer", answer));
+                  pairedUi(client, () -> status.setText("决定已提交，可重新查看待确认事项"));
+                }));
+  }
+
+  void loadDecision(View v, AgentClient client, String selected, JSONObject item) {
+    if (!client.matchesCurrent() || item == null) return;
+    work(
+        v,
+        "正在读取完整请求…",
+        () -> {
+          String id = item.getString("id");
+          JSONObject response =
+              client.call(
+                  "/v1/pending?conversationId=" + Uri.encode(selected) + "&id=" + Uri.encode(id),
+                  null);
+          JSONArray details = response.getJSONArray("inputs");
+          if (details.length() != 1
+              || !id.equals(details.getJSONObject(0).getString("id"))
+              || !selected.equals(details.getJSONObject(0).getString("conversationId")))
+            throw new FeedbackError("请求已变更，请重新查看");
+          pairedUi(client, () -> showDecision(v, client, details));
+        });
+  }
+
   void connectPage() {
     section("设备与连接", "电脑配对、连接测试与断开");
     if (paired()) {
@@ -155,12 +200,39 @@ public class SettingsActivity extends MobileScreen {
                   }));
     }
     text(paired() ? "配对新设备" : "连接电脑", 18, fg);
-    note("1. 在电脑端打开个人助手，启用设备网关，配置可信的 HTTPS 访问地址。\n" + "2. 在电脑生成配对码，确认手机可访问该网关，在 5 分钟内完成配对。");
+    note(
+        "1. 电脑输入 /rc 打开「常驻助手」，在「配对手机」启动设备连接入口。\n"
+            + "2. 若使用 Tailscale，请让两端连到同一私网，用电脑转发后的 HTTPS 地址测试。不要填写 8810 管理地址。");
     note("HTTPS 网关地址");
     EditText url =
         oneLine(
             field("https://your-computer.example:8443", origin), InputType.TYPE_TEXT_VARIATION_URI);
-    note("一次性配对码");
+    TextView probe = button("测试网关地址", () -> {});
+    TextView resultHint = note("测试不会提交配对码或已保存的设备凭证。");
+    resultHint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    watch(url, value -> resultHint.setText("地址已变更，请重新测试并核对域名。"));
+    probe.setOnClickListener(
+        v -> {
+          if (pairing) return;
+          hideKeyboard();
+          String address = url.getText().toString().trim();
+          resultHint.setText("正在检查 HTTPS 和设备网关…");
+          work(
+              v,
+              null,
+              () -> {
+                String diagnosis =
+                    GatewayProbe.check(
+                        address, (base, path) -> AgentClient.request(base, path, null, null));
+                ui(
+                    () -> {
+                      if (!pairing
+                          && address.equals(url.getText().toString().trim())
+                          && sameDevice()) resultHint.setText(diagnosis);
+                    });
+              });
+        });
+    note("3. 在电脑点击「生成配对码」，5 分钟内粘贴到这里。");
     EditText code = secret(field("输入电脑生成的配对码", ""));
     TextView connect = primary("配对电脑", () -> {});
     connect.setOnClickListener(
@@ -217,7 +289,9 @@ public class SettingsActivity extends MobileScreen {
                             ui(
                                 () -> {
                                   code.setText("");
-                                  Toast.makeText(this, "配对成功", Toast.LENGTH_SHORT).show();
+                                  Toast.makeText(
+                                          this, "配对成功。输入框下方选择「连接电脑」可查看电脑会话。", Toast.LENGTH_LONG)
+                                      .show();
                                   finish();
                                 });
                           } finally {
@@ -604,10 +678,13 @@ public class SettingsActivity extends MobileScreen {
                 () -> {
                   AgentClient client = device();
                   String path =
-                      target == null || target.isEmpty()
-                          ? "/v1/state"
-                          : "/v1/state?conversationId=" + Uri.encode(target);
-                  JSONArray inputs = client.call(path, null).optJSONArray("inputs");
+                      "/v1/state?compact=1"
+                          + (target == null || target.isEmpty()
+                              ? ""
+                              : "&conversationId=" + Uri.encode(target));
+                  JSONObject snapshot = client.call(path, null);
+                  JSONArray inputs = snapshot.optJSONArray("inputs");
+                  String selected = snapshot.getJSONObject("conversation").getString("id");
                   pairedUi(
                       client,
                       () -> {
@@ -616,24 +693,28 @@ public class SettingsActivity extends MobileScreen {
                           return;
                         }
                         status.setText("");
-                        ApprovalSheet.show(
-                            this,
-                            inputs,
-                            (q, allow, answer) ->
-                                work(
-                                    v,
-                                    "正在提交决定…",
-                                    () -> {
-                                      if (!client.matchesCurrent())
-                                        throw new FeedbackError("已切换电脑，请重新检查待审批请求");
-                                      client.call(
-                                          "/v1/input",
-                                          new JSONObject()
-                                              .put("id", q.getString("id"))
-                                              .put("allow", allow)
-                                              .put("answer", answer));
-                                      pairedUi(client, () -> status.setText("决定已提交，可重新查看待确认事项"));
-                                    }));
+                        if (!snapshot.optBoolean("compact")) {
+                          showDecision(v, client, inputs);
+                          return;
+                        }
+                        String[] labels = new String[inputs.length()];
+                        for (int i = 0; i < labels.length; i++) {
+                          JSONObject item = inputs.optJSONObject(i);
+                          labels[i] =
+                              (i + 1)
+                                  + " · "
+                                  + ("question".equals(item.optString("kind")) ? "补充信息" : "操作审批")
+                                  + " · "
+                                  + MobileForms.limit(item.optString("id"), 8);
+                        }
+                        new AlertDialog.Builder(this)
+                            .setTitle("选择事项以核对完整请求")
+                            .setItems(
+                                labels,
+                                (dialog, index) ->
+                                    loadDecision(v, client, selected, inputs.optJSONObject(index)))
+                            .setNegativeButton("取消", null)
+                            .show();
                       });
                 }));
     for (var page : pages.entrySet()) {
@@ -898,7 +979,8 @@ public class SettingsActivity extends MobileScreen {
     if (input == null) throw new FeedbackError("无法读取文件");
     String conversation = target;
     if (conversation == null || conversation.isEmpty()) {
-      conversation = client.call("/v1/state", null).getJSONObject("conversation").getString("id");
+      conversation =
+          client.call("/v1/state?compact=1", null).getJSONObject("conversation").getString("id");
     }
     String key = PairedOutbox.key(client.frozenBase, client.frozenPair, conversation);
     SharedPreferences files = getSharedPreferences("chat-attachments", 0);
@@ -993,7 +1075,7 @@ public class SettingsActivity extends MobileScreen {
                       "正在核对请求…",
                       () -> {
                         AgentClient client = device();
-                        client.call("/v1/state", null);
+                        client.call("/v1/state?compact=1", null);
                         pairedUi(
                             client,
                             () -> {

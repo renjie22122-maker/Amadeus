@@ -107,19 +107,38 @@ sealed class Launcher : Form
             };
             using(var file=new StreamWriter(logPath,true,Encoding.UTF8)){
                 file.AutoFlush=true;
-                DataReceivedEventHandler record=(s,e)=>{
-                    if(e.Data==null)return;
-                    lock(file)file.WriteLine(e.Data);
-                    if(e.Data.StartsWith("STAGE ")||e.Data.StartsWith("[2/3]"))
-                        BeginInvoke(new Action<string>(Stage),e.Data);
-                };
-                child.OutputDataReceived+=record;
-                child.ErrorDataReceived+=record;
-                child.Start();
-                child.BeginOutputReadLine(); child.BeginErrorReadLine();
-                child.WaitForExit();
-                return child.ExitCode;
+                return RunLogged(child,file,line=>BeginInvoke(new Action<string>(Stage),line));
             }
+        }
+    }
+    // A background service can outlive the launch script and inherit its pipes.
+    // Wait for the script itself and bound only the final stdout/stderr drain.
+    internal static int RunLogged(Process child,TextWriter file,Action<string> stage)
+    {
+        object gate=new object();
+        int ended=0;
+        bool accepting=true;
+        DataReceivedEventHandler record=(s,e)=>{
+            if(e.Data==null){Interlocked.Increment(ref ended);return;}
+            lock(gate){
+                if(!accepting)return;
+                file.WriteLine(e.Data);
+                if(e.Data.StartsWith("STAGE ")||e.Data.StartsWith("[2/3]"))
+                    stage(e.Data);
+            }
+        };
+        child.OutputDataReceived+=record;
+        child.ErrorDataReceived+=record;
+        try {
+            child.Start();
+            child.BeginOutputReadLine(); child.BeginErrorReadLine();
+            while(!child.WaitForExit(1000)){}
+            SpinWait.SpinUntil(()=>Interlocked.CompareExchange(ref ended,0,0)==2,1500);
+            return child.ExitCode;
+        } finally {
+            lock(gate){accepting=false;}
+            child.OutputDataReceived-=record;
+            child.ErrorDataReceived-=record;
         }
     }
     [STAThread]

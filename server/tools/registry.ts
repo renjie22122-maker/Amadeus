@@ -1,3 +1,4 @@
+import { installResearchLab } from './research-lab.js';
 import { isAsyncFunction } from 'node:util/types';
 import { editContent } from '../foundation/literal-edit.js';
 import { approvalSnapshot } from './approval-snapshot.js';
@@ -30,6 +31,8 @@ import { installDocumentTools } from './document-tools.js';
 import { installWorkChains, pythonSource } from './work-chains.js';
 import { installKnowledgeTools } from './knowledge-tools.js';
 import { installMcp } from './mcp-tools.js';
+import { installWorkflowDoctor } from './workflow-doctor.js';
+import { installProjectDiagnostics } from './project-diagnostics.js';
 import { installNativeComputer } from './native-computer.js';
 import { installAcceptance } from './acceptance.js';
 import { memoryStatus } from '../services/retrieval-status.js';
@@ -343,7 +346,11 @@ export class ToolRegistry {
       );
     if ((await matchingRules(currentContext, name, parsed)).some((r) => r.decision === 'deny'))
       throw new NotStartedError('POLICY_CHANGED', 'Action became denied before execution.');
-    const observe = def.writeTarget !== 'schedule' && ['write', 'execute'].includes(def.effect);
+    const observe =
+      name !== 'research_lab' &&
+      name !== 'computer_action' &&
+      def.writeTarget !== 'schedule' &&
+      ['write', 'execute'].includes(def.effect);
     const before = observe
       ? await snapshot(
           ctx.files,
@@ -1592,6 +1599,9 @@ export function tools() {
     },
   });
   installMcp(registry);
+  installWorkflowDoctor(registry);
+  installProjectDiagnostics(registry);
+  installResearchLab(registry);
   installNativeComputer(registry);
   installMedia(registry);
   installVideoTools(registry);

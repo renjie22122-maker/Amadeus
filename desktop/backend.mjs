@@ -712,7 +712,7 @@ export function installPersonalDot({
       schedulePeek(action === 'enter');
     }
   });
-  ipcMain.on('amadeus:open-agent', (event, id) => {
+  ipcMain.on('amadeus:open-agent', (event, id, live) => {
     if (
       !trusted(event) ||
       hidden ||
@@ -721,7 +721,7 @@ export function installPersonalDot({
     )
       return;
     if (id !== undefined && (typeof id !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(id))) return;
-    openAgent(id ? 'open-conversation:' + id : 'personal');
+    openAgent(id ? (live === true ? 'open-live:' : 'open-conversation:') + id : 'personal');
   });
   function displayChanged() {
     resetTab();
@@ -842,6 +842,9 @@ export function installDesktopAssistant({
     if (stopping) return;
     stopping = true;
     let success = false;
+    try {
+      if (trusted()) contents.send('amadeus:command', 'stop-live');
+    } catch {}
     try {
       stopPreview?.();
     } catch {
@@ -985,7 +988,7 @@ export function installWindowPreview({
             group
               .map((item, i) => i + 1 + '  ' + item.name + '  (PID ' + item.processId + ')')
               .join('\n') +
-            '\n\n仅预览所选窗口，最长 5 分钟，每秒最多一帧，不录音。仅手动添加的帧会进入会话。部分应用可能返回黑屏或旧画面。',
+            '\n\n仅预览所选窗口，最长 5 分钟，每秒最多一帧，不录音。手动添加可保存为附件，另行开启实时解说时会向模型发送画面。部分应用可能返回黑屏或旧画面。',
           buttons,
           defaultId: 0,
           cancelId: 0,

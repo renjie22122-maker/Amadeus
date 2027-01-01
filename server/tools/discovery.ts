@@ -82,6 +82,13 @@ export const coreTools = new Set([
 export function findTools(specs: ToolSpec[], query: string, offset: number, limit: number) {
   const aliases: Record<string, string> = {
     定时: 'schedule followup',
+    调试: 'debug_project inspect_debug_setup inspect_debug_history',
+    调用栈: 'debug_project diagnose mcp',
+    断点: 'debug_project workflow_doctor',
+    性能: 'debug_project profile mcp',
+    值守: 'workflow_doctor',
+    接续: 'workflow_doctor inspect_plan',
+    卡住: 'workflow_doctor inspect_operations',
     唤醒: 'schedule followup',
     提醒: 'schedule followup',
     手机: 'paired_devices device_action device_action_status',
@@ -275,6 +282,7 @@ const common = [
 ];
 const plans = [
   'inspect_plan',
+  'workflow_doctor',
   'update_task',
   'record_verification',
   'record_task_acceptance',
@@ -319,6 +327,13 @@ export function selectModelTools(
   take(['search_tools']);
   if (ctx.run.scheduledTaskId) take(['report_scheduled_result']);
   if (ctx.run.recoveryOnly) take(['inspect_operations', 'resolve_effect']);
+  if (
+    !planned &&
+    (ctx.run.recoveryOnly || ctx.run.scheduledTaskId || ctx.conversation.continuousReview)
+  )
+    take(['workflow_doctor']);
+  if (ctx.run.commandMode === 'lab') take(['research_lab']);
+  if (ctx.run.desktopAccess) take(['computer_action']);
   if (ctx.run.commandMode) take(['computer_action', 'mcp_call', 'mcp_tools']);
   if (ctx.conversation.remoteChatOnly)
     take(['inspect_chat', 'prepare_chat_reply', 'read_chat_message']);

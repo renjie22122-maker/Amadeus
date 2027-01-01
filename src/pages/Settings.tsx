@@ -20,6 +20,23 @@ import { reasoningName } from '../reasoning';
 import { PlugZap, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useEffect, useState, useRef } from 'react';
 import { api } from '../api';
+import type { Settings } from '../../shared/types';
+
+const recoveryDefaults: NonNullable<Settings['recoveryPlugin']> = {
+  mode: 'off',
+  retryMax: 8,
+  continueMax: 2,
+  windowMinutes: 90,
+  resumeOnRestart: false,
+};
+const recoveryLimits = [
+  ['retryMax', 0, 20, '每轮额外重试次数', 'Extra retries per run'],
+  ['continueMax', 0, 5, '每轮空响应恢复次数', 'Empty-response retries per run'],
+  ['windowMinutes', 1, 720, '单次故障时间窗（分钟）', 'Minutes per outage'],
+] as const;
+const invalidLimit = (value: number, min: number, max: number) =>
+  !Number.isInteger(value) || value < min || value > max;
+
 export function SettingsPage({
   build,
   settings,
@@ -42,6 +59,15 @@ export function SettingsPage({
   const [mxcReport, setMxcReport] = useState<any>(null);
   const profile = value.profiles.find((p: any) => p.id === selected);
   const changes = changedSettings(base, value);
+  const recovery = { ...recoveryDefaults, ...value.recoveryPlugin };
+  const changeRecovery = (patch: Partial<typeof recoveryDefaults>) => {
+    const next = { ...recovery, ...patch };
+    if (patch.mode === 'off') {
+      for (const [key, min, max] of recoveryLimits)
+        if (invalidLimit(next[key], min, max)) next[key] = recoveryDefaults[key];
+    }
+    setValue({ ...value, recoveryPlugin: next });
+  };
   const executionChanged = [
     'commandBackend',
     'nativePython',
@@ -705,6 +731,90 @@ export function SettingsPage({
                   : 'For temporary outages, rate limits or timeouts, allow up to 4 extra attempts over 30 minutes per step and 8 per run. Extra requests may cost more. Stop, budgets and approvals still apply.'}
               </small>
             </label>
+            <fieldset className="execution-budget">
+              <legend>{zh ? '项目开发调试' : 'Project diagnostics'}</legend>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={!!value.projectDiagnostics}
+                  onChange={(event) =>
+                    setValue({ ...value, projectDiagnostics: event.target.checked })
+                  }
+                />
+                {zh
+                  ? '允许主任务申请调试项目入口'
+                  : 'Let the main task request a diagnostic launch'}
+              </label>
+              <p className="muted">
+                {zh
+                  ? '限已选择宿主执行的本地项目。每次需本人确认。只跟踪本次新启动的 Python、Node.js 或 Java 程序。程序可访问本机文件和网络。持续值守时未确认的调试会暂缓。'
+                  : 'Local projects using host execution only. Each launch needs your approval. Only the new Python, Node.js or Java program is monitored. It can access host files and networks. Unattended launches without approval are deferred.'}
+              </p>
+            </fieldset>
+            <fieldset className="execution-budget">
+              <legend>{zh ? '自动恢复插件' : 'Automatic recovery plugin'}</legend>
+              <label>
+                {zh ? '适用范围' : 'Apply recovery to'}
+                <select
+                  value={recovery.mode}
+                  onChange={(e) =>
+                    changeRecovery({ mode: e.target.value as typeof recoveryDefaults.mode })
+                  }
+                >
+                  <option value="off">{zh ? '关闭（默认）' : 'Off (default)'}</option>
+                  <option value="unattended">{zh ? '仅值守任务' : 'Unattended tasks only'}</option>
+                  <option value="all">{zh ? '所有任务' : 'All tasks'}</option>
+                </select>
+              </label>
+              <p className="muted">
+                {zh
+                  ? '选中的任务保留快速重连，由插件接管后续延长重试和压缩失败的分段重试，可能产生费用。其他任务沿用上方设置。'
+                  : 'Selected tasks keep quick reconnects. The plugin manages extended retries and retries of failed summary segments, which may incur charges. Other tasks follow the setting above.'}
+              </p>
+              {recovery.mode !== 'off' && (
+                <>
+                  <div className="output-fields">
+                    {recoveryLimits.map(([key, min, max, cn, en]) => (
+                      <label key={key}>
+                        {zh ? cn : en}
+                        <input
+                          id={'recovery-' + key}
+                          type="number"
+                          min={min}
+                          max={max}
+                          step={1}
+                          value={Number.isFinite(recovery[key]) ? recovery[key] : ''}
+                          aria-invalid={invalidLimit(recovery[key], min, max)}
+                          onChange={(e) => changeRecovery({ [key]: e.target.valueAsNumber })}
+                        />
+                        <small>
+                          {min}–{max}
+                        </small>
+                      </label>
+                    ))}
+                  </div>
+                  <p className="muted">
+                    {zh
+                      ? '次数设为 0 可关闭对应恢复。空响应恢复仅适用于没有工具调用片段的临时异常。手动停止、审批和任务预算始终有效。'
+                      : 'Set either count to 0 to disable that retry. Empty-response recovery requires a temporary error with no tool fragments. Stop, approvals and task budgets still apply.'}
+                    {recovery.mode === 'all' &&
+                      (zh
+                        ? ' 普通任务最多追加 2 次连接重试、1 次空响应恢复，单次故障最多延长 5 分钟。'
+                        : 'Other tasks allow up to 2 additional connection retries, 1 empty response retry and 5 extra minutes per outage.')}
+                  </p>
+                  <label className="checkbox">
+                    <input
+                      type="checkbox"
+                      checked={recovery.resumeOnRestart}
+                      onChange={(e) => changeRecovery({ resumeOnRestart: e.target.checked })}
+                    />
+                    {zh
+                      ? '后台重启后，仅恢复符合条件的本地持续值守任务的模型等待，不重放工具操作'
+                      : 'After a restart, resume eligible model waits in local unattended tasks only. Never replay tools.'}
+                  </label>
+                </>
+              )}
+            </fieldset>
             <ApprovalSettings value={value} setValue={setValue} zh={language === 'zh'} />
             <p className="execution-boundary" role="note">
               <label className="checkbox">
@@ -1142,6 +1252,20 @@ export function SettingsPage({
                       .querySelector<HTMLInputElement>('.docker-limits [aria-invalid="true"]')
                       ?.focus(),
                   );
+                  return;
+                }
+                const limit = recoveryLimits.find(([key, min, max]) =>
+                  invalidLimit(recovery[key], min, max),
+                );
+                if (limit) {
+                  setSection('execution');
+                  const [key, min, max, cn, en] = limit;
+                  notify(
+                    zh
+                      ? `「${cn}」需填写 ${min}–${max} 之间的整数。`
+                      : `Enter a whole number from ${min} to ${max} for ${en}.`,
+                  );
+                  requestAnimationFrame(() => document.getElementById('recovery-' + key)?.focus());
                   return;
                 }
                 const invalid = value.profiles.find(invalidOutputField);

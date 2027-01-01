@@ -1,4 +1,9 @@
-import { normalizeProviderFailure, retryableModelHttp, transportFailure } from './failure.js';
+import {
+  modelQuotaBlocked,
+  normalizeProviderFailure,
+  retryableModelHttp,
+  transportFailure,
+} from './failure.js';
 import { SseEvents } from './sse-event.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ModelMessage, Profile, ToolCall, ToolSpec, Usage } from '../../shared/types.js';
@@ -168,6 +173,36 @@ function retryAfterMs(header: string | null) {
   const at = Date.parse(value);
   if (Number.isFinite(at)) return Math.max(0, at - Date.now());
 }
+// Read only a small error envelope. A fragmented or stalled body must not
+// turn a known HTTP status into a new transport error or occupy a model slot indefinitely.
+async function errorEnvelope(response: Response, deadline: AbortSignal) {
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const bytes = new Uint8Array(4096);
+  let length = 0;
+  const cancel = () => void reader.cancel().catch(() => {});
+  const signal = AbortSignal.any([deadline, AbortSignal.timeout(2000)]);
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    while (!signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done) {
+        if (!signal.aborted && length)
+          return JSON.parse(new TextDecoder().decode(bytes.subarray(0, length))) as unknown;
+        return;
+      }
+      if (value.length > bytes.length - length) return;
+      bytes.set(value, length);
+      length += value.length;
+    }
+  } catch {
+    // Non-JSON error pages and interrupted bodies still have an HTTP status.
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    cancel();
+  }
+}
+
 export async function request(
   profile: Profile,
   url: string,
@@ -243,28 +278,23 @@ export async function request(
     }
     const code = 'MODEL_HTTP_' + response.status;
     const transient = retryableModelHttp(code);
+    const envelope = await errorEnvelope(response, deadline);
+    signal.throwIfAborted();
+    if ((transient || response.status === 402) && modelQuotaBlocked(envelope))
+      throw new AppError(
+        'MODEL_QUOTA',
+        'The provider reported a billing or credit limit. Check the account balance and billing settings before retrying.',
+        502,
+      );
     const waitMs = transient ? retryAfterMs(response.headers.get('retry-after')) : undefined;
     // A long Retry-After belongs to the caller. Do not truncate it to the short retry window.
     if (!managedRetries && transient && attempt < 2 && (waitMs ?? 0) <= 5000) {
-      await response.body?.cancel();
       await delay(waitMs || 250 * 2 ** attempt, undefined, { signal: deadline });
       continue;
     }
-    let detail = '';
-    const reader = response.body?.getReader();
-    if (reader)
-      try {
-        const value = await reader.read();
-        detail = new TextDecoder().decode(value.value?.subarray(0, 4096));
-      } finally {
-        void reader.cancel().catch(() => {});
-      }
-    try {
-      const parsed = JSON.parse(detail);
-      detail = String(parsed.error?.message || parsed.message || '');
-    } catch {
-      detail = '';
-    }
+    const parsed = envelope as { error?: { message?: unknown }; message?: unknown } | undefined;
+    const message = parsed?.error?.message || parsed?.message;
+    let detail = typeof message === 'string' ? message : '';
     if (profile.apiKey) detail = detail.split(profile.apiKey).join('[redacted]');
     detail = detail.replace(/Bearer\s+\S+|sk-[A-Za-z0-9_-]+/gi, '[redacted]').slice(0, 500);
     const error = new AppError(

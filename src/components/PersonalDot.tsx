@@ -23,7 +23,7 @@ const BrowserVoiceChat = lazy(() =>
 type Desktop = {
   platform?: string;
   onCommand?: (fn: (command: string) => void) => () => void;
-  openAgent?: (conversationId?: string) => void;
+  openAgent?: (conversationId?: string, live?: boolean) => void;
   setDotCollapsed?: (value: boolean) => Promise<boolean>;
   dotTab?: (action: 'enter' | 'leave' | 'drag' | 'drop' | 'cancel') => void;
   openWritingApps?: () => Promise<void>;
@@ -479,6 +479,16 @@ export function PersonalDot() {
           >
             <MessagesSquare size={16} />
           </button>
+          {chat && snapshot.computerEnabled && (
+            <button
+              type="button"
+              disabled={binding || voice}
+              title="实时看屏和语音 · 只打开面板"
+              onClick={() => bridge?.openAgent?.(chat, true)}
+            >
+              实时
+            </button>
+          )}
           <button
             onClick={() => bridge?.openAgent?.()}
             aria-label="打开助手与后台任务"

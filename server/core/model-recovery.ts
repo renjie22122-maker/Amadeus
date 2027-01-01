@@ -71,6 +71,13 @@ export class ModelRecovery {
     this.nextSegment();
   }
 
+  // A delayed plugin request gets a fresh transport deadline, never five more fast retries.
+  handoff(until: number) {
+    this.quick = 5;
+    this.deadline = 0;
+    this.until = until;
+  }
+
   nextSegment() {
     this.deadline = this.quick = this.extended = this.until = 0;
   }

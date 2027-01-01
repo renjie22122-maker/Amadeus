@@ -156,7 +156,7 @@ function resumeIntent(message: string, options: StartOptions) {
 
 // A status-only turn may name the desired plan without authorizing work.
 // Only a subsequent standalone resume can select it. Never bridge another
-// request, an attachment, user steering or any operation besides inspect_plan.
+// request, an attachment, user steering or any operation besides board inspection.
 function sourceOfResume(store: Store, c: Conversation, run: Run, latest?: Run) {
   if (
     !latest ||
@@ -215,7 +215,11 @@ function sourceOfResume(store: Store, c: Conversation, run: Run, latest?: Run) {
       if (
         operations.length <= 8 &&
         operations.some((e) => e.type === 'tool.completed') &&
-        operations.every((e) => e.name === 'inspect_plan' && String(e.type).startsWith('tool.'))
+        operations.every(
+          (e) =>
+            ['inspect_plan', 'workflow_doctor'].includes(String(e.name)) &&
+            String(e.type).startsWith('tool.'),
+        )
       )
         return resolveBoardRequest(store, c, run, target.turn);
     }

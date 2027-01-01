@@ -116,10 +116,10 @@ test(
       const clear = { action: 'point', windowId, clear: true };
       if ((await status()) !== 'foreground') {
         await assert.rejects(run(mark), /DESKTOP_STALE/);
-        try {
-          await native({ action: 'activate', windowId });
-        } catch (e) {
-          assert.match(String(e), /ACTIVATION_DENIED/);
+        const activation = await native({ action: 'activate', windowId });
+        if (activation.failed) {
+          assert.equal(activation.code, 'ACTIVATION_DENIED');
+          assert.equal(activation.inputDispatched, false);
           t.diagnostic(
             'Verified process, takeover and background rejection. OS denied fixture focus.',
           );
@@ -128,6 +128,7 @@ test(
           );
           return;
         }
+        assert.equal(activation.activated, true);
       }
       const receipt = await run({ ...mark, toX: 190, toY: 180, label: 'Demo' });
       assert.equal(receipt.overlayShown, true);
