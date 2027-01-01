@@ -411,7 +411,25 @@ export class MemoryLearning {
         .slice(0, batchLimit);
       if (!pending.length) {
         if (c.automaticMemory) {
+          // Async maintenance stages can resolve synchronously. Let HTTP/timers run
+          // between them and never carry a stale scope or model across the yield.
+          const snapshot = JSON.stringify(c);
+          const before = JSON.stringify(extractionProfile);
+          const resume = async () => {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            if (this.controller.signal.aborted) return false;
+            const live = this.store.maybe<Conversation>('conversation', c.id);
+            return (
+              !!live &&
+              this.ready(live, this.clock()) &&
+              JSON.stringify(live) === snapshot &&
+              JSON.stringify(this.config.profile(c.profileId)) === before &&
+              !deferMaintenance(this.store, extractionProfile, this.clock())
+            );
+          };
+          if (!(await resume())) continue;
           await this.indexLocally(c);
+          if (!(await resume())) continue;
           const profile = this.config.profile(c.profileId),
             target = memoryTarget(profile);
 
@@ -436,6 +454,7 @@ export class MemoryLearning {
             },
           );
           if (graphProcessed) return; // One relation batch per sweep, not an unbounded catch-up burst.
+          if (!(await resume())) continue;
           const relationsReviewed = await reviewMemoryConflicts(
             this.store,
             c,
@@ -452,6 +471,7 @@ export class MemoryLearning {
             ),
           );
           if (relationsReviewed) return;
+          if (!(await resume())) continue;
           const reviewed = await reviewMemoryCandidates(
             this.store,
             c,
@@ -474,6 +494,7 @@ export class MemoryLearning {
             ),
           );
           if (reviewed) return;
+          if (!(await resume())) continue;
           if (
             await reorganizeMemories(
               this.store,

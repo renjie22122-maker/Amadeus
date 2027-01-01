@@ -64,6 +64,35 @@ const response = (items: any[]) => ({
   message: { role: 'assistant' as const, content: JSON.stringify({ items }) },
   usage: { input: 10, output: 10, cached: 0, measured: true },
 });
+test('maintenance yields before secondary reviews and rechecks consent after the yield', async () => {
+  const f = await fixture();
+  let requests = 0;
+  const learning = new MemoryLearning(f.store, f.config, () => {
+    requests++;
+    return { complete: async () => response([]) };
+  });
+  try {
+    f.store.put('conversation', { ...f.c, automaticMemory: true });
+    f.store.db.prepare('DELETE FROM events WHERE conversation_id=?').run(f.c.id);
+    let toggled = false;
+    const original = f.store.events.bind(f.store);
+    f.store.events = (...args) => {
+      if (!toggled && args[2] === 'user.message')
+        setImmediate(() => {
+          toggled = true;
+          f.store.put('conversation', { ...f.c, automaticMemory: false });
+        });
+      return original(...args);
+    };
+    await learning.tick();
+    assert.equal(toggled, true);
+    assert.equal(requests, 0);
+    assert.equal(f.store.list('memory-maintenance-status').length, 0);
+  } finally {
+    await learning.close();
+    f.store.close();
+  }
+});
 test('idle opted-in chats extract with provenance, consolidate duplicates and do not send tool output', async () => {
   const f = await fixture();
   let calls = 0;

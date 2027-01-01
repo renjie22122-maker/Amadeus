@@ -48,6 +48,10 @@ test('old candidates enable with exact human support, excluded states never ente
   f.life.update('disabled', { active: false }, 1);
   f.add('expired', { expiresAt: 1 });
   f.add('other', { sourceConversationId: 'elsewhere' });
+  // Read the original event again before committing, without scanning the room.
+  f.store.events = () => {
+    throw Error('Full-history scan forbidden');
+  };
   let calls = 0;
   const provider = {
     complete: async (req: any) => {

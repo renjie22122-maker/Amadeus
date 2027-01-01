@@ -65,6 +65,14 @@ test('planning policy leaves short answers alone and recommends coordination fro
   const run: any = { id: 'r', conversationId: 'c', parentRunId: null };
   store.put('run', run);
   store.put('conversation', { id: 'c' });
+  store.events = () => {
+    throw Error('Planning must not read an entire conversation');
+  };
+  for (const [chat, worker] of [
+    ['other', 'r'],
+    ['c', 'sibling'],
+  ])
+    store.event(chat, worker, 'tool.started', { name: 'spawn_agent' });
   assert.equal(planningPolicy(store, run).mode, 'direct');
   for (const path of ['a.ts', 'b.ts', 'c.ts'])
     store.event('c', 'r', 'tool.started', { name: 'edit_file', arguments: { path } });
@@ -122,7 +130,13 @@ test('task timing and estimated cost are host-observed; concurrent attribution r
   store.put('conversation', { id: 'c', projectId: 'p' });
   const task: any = { id: 'a', skills: ['code'] },
     board: any = { id: 'b', tasks: [task] };
+  store.events = () => {
+    throw Error('Measurements must not read an entire conversation');
+  };
+  const prior = store.event('c', 'r', 'tool.completed', { name: 'old', output: 'ok' });
   startTaskMeasurement(store, board, task, run, 1000);
+  store.event('other', 'r', 'tool.completed', { name: 'unrelated', output: 'ok' });
+  store.event('c', 'sibling', 'tool.completed', { name: 'parallel', output: 'ok' });
   store.put('run', { ...run, estimatedUsd: 0.3 });
   store.event('c', 'r', 'tool.completed', { name: 'run_command', output: '{"code":0}' });
   finishTaskMeasurement(store, task, 'done', 2000);
@@ -130,6 +144,8 @@ test('task timing and estimated cost are host-observed; concurrent attribution r
   assert.equal(value.durationMs, 1000);
   assert.ok(Math.abs(value.estimatedUsd - 0.1) < 1e-9);
   assert.equal(value.status, 'awaiting_check');
+  assert.equal(value.baselineEvent, prior.id);
+  assert.deepEqual(Object.keys(value.toolResults), ['run_command']);
   const a: any = { id: 'x' },
     b: any = { id: 'y' };
   startTaskMeasurement(store, board, a, run);

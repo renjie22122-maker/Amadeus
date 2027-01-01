@@ -10,7 +10,7 @@ import {
 import type { ModelProvider } from '../providers/protocol.js';
 import { Store } from '../storage/store.js';
 import { MemoryLifecycle, sourceKey, memoryValid } from './memory-lifecycle.js';
-import { chatMemorySources } from './chat-memory-source.js';
+import { chatMemorySource } from './chat-memory-source.js';
 import { memoryRelationGuidance } from './memory-assessment.js';
 
 const responseSchema = z.object({
@@ -59,10 +59,12 @@ export async function reviewMemoryConflicts(
       store.maybe('memory-source-forgotten', sourceKey(scope, c.id, eventId))
     )
       return '';
-    const e = store.events(c.id, 0, 'user.message').find((e) => e.id === eventId && humanInput(e));
-    const text = scope.startsWith('chat:')
-      ? chatMemorySources(store, c.id).find((s) => s.id === eventId)?.text || ''
-      : String(e?.data.content || e?.data.text || '');
+    let text = '';
+    if (scope.startsWith('chat:')) text = chatMemorySource(store, c.id, eventId)?.text || '';
+    else {
+      const e = store.eventById(c.id, eventId);
+      if (e && humanInput(e)) text = String(e.data.content || e.data.text || '');
+    }
     return text.length <= 12000 && !sensitive(text) && !sensitive(m.content) ? text : '';
   };
   for (const m of store.list<Memory>('memory')) {

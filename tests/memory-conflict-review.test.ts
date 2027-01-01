@@ -85,6 +85,9 @@ test('unknown cardinality is not exclusive; sourced complementary records automa
   try {
     const life = new MemoryLifecycle(f.store);
     assert.deepEqual(life.conflicts(f.store.get('memory', 'new')), []);
+    f.store.events = () => {
+      throw Error('Full-history scan forbidden');
+    };
     await reviewMemoryConflicts(
       f.store,
       f.c,

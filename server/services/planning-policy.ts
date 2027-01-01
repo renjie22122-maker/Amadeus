@@ -4,8 +4,8 @@ import { TaskBoard } from './task-board.js';
 export function planningPolicy(store: Store, run: Run) {
   const board = new TaskBoard(store).get(run);
   const events = store
-    .events(run.conversationId)
-    .filter((e) => e.runId === run.id && e.type === 'tool.started');
+    .eventsForRun(run.id, ['tool.started'])
+    .filter((e) => e.conversationId === run.conversationId);
   const paths = new Set(
     events
       .filter((e) => ['write_file', 'edit_file'].includes(e.data.name))

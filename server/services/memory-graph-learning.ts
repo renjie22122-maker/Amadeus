@@ -1,5 +1,5 @@
 import { humanInput } from './message-source.js';
-import { chatMemorySources } from './chat-memory-source.js';
+import { chatMemorySource } from './chat-memory-source.js';
 import { conversationMemoryScope } from '../../shared/memory-scope.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -77,7 +77,7 @@ export async function learnMemoryGraph(
     .slice(0, 4)
     .flatMap((m) => {
       if (scope.startsWith('chat:')) {
-        const source = chatMemorySources(store, c.id).find((s) => s.id === m.sourceEventId);
+        const source = m.sourceEventId ? chatMemorySource(store, c.id, m.sourceEventId) : undefined;
         return source ? [{ m, original: source.text }] : [];
       }
       const candidate = m.sourceEventId ? store.eventById(c.id, m.sourceEventId) : undefined;

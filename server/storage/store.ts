@@ -499,13 +499,17 @@ export class Store {
     return event;
   }
   events(conversationId: string, after = 0, type?: string): AgentEvent[] {
-    return (
-      this.db
-        .prepare(
-          'SELECT * FROM events WHERE conversation_id=? AND id>? AND (? IS NULL OR type=?) ORDER BY id',
-        )
-        .all(conversationId, after, type ?? null, type ?? null) as any[]
-    ).map((r) => ({
+    // An optional OR predicate prevents SQLite from seeking events_conversation_type.
+    // Keep the unfiltered cursor on events_conversation and bind all user values.
+    const rows =
+      type == null
+        ? this.db
+            .prepare('SELECT * FROM events WHERE conversation_id=? AND id>? ORDER BY id')
+            .all(conversationId, after)
+        : this.db
+            .prepare('SELECT * FROM events WHERE conversation_id=? AND type=? AND id>? ORDER BY id')
+            .all(conversationId, type, after);
+    return (rows as any[]).map((r) => ({
       id: r.id,
       conversationId: r.conversation_id,
       runId: r.run_id,
@@ -514,12 +518,19 @@ export class Store {
       createdAt: r.created_at,
     }));
   }
-  eventsForRun(runId: string, types?: string[]): AgentEvent[] {
+  latestEventId(conversationId: string) {
+    return Number(
+      this.db
+        .prepare('SELECT MAX(id) AS id FROM events WHERE conversation_id=?')
+        .get(conversationId)?.id ?? 0,
+    );
+  }
+  eventsForRun(runId: string, types?: string[], after = 0): AgentEvent[] {
     const filter = types?.length ? ` AND type IN (${types.map(() => '?').join(',')})` : '';
     return (
       this.db
-        .prepare('SELECT * FROM events WHERE run_id=?' + filter + ' ORDER BY id')
-        .all(runId, ...(types || [])) as any[]
+        .prepare('SELECT * FROM events WHERE run_id=? AND id>?' + filter + ' ORDER BY id')
+        .all(runId, after, ...(types || [])) as any[]
     ).map((r) => ({
       id: r.id,
       conversationId: r.conversation_id,

@@ -22,15 +22,16 @@ export function manageAutomaticMemory(store: Store, memory: Memory) {
     memory.attribute &&
     memory.sourceEventId != null
   ) {
-    const source = store
-      .events(memory.sourceConversationId!)
-      .find((e) => e.id === memory.sourceEventId);
+    const source =
+      memory.sourceConversationId &&
+      store.eventById(memory.sourceConversationId, memory.sourceEventId);
     const newer =
       source &&
       conflicts.every((old) => {
         const previous =
           old.sourceConversationId &&
-          store.events(old.sourceConversationId).find((e) => e.id === old.sourceEventId);
+          old.sourceEventId != null &&
+          store.eventById(old.sourceConversationId, old.sourceEventId);
         return (
           old.automatic &&
           old.attribute === memory.attribute &&
@@ -79,7 +80,8 @@ export function reconsiderMemoryConflicts(store: Store, scope: string) {
     )) {
     const source =
       m.sourceConversationId &&
-      store.events(m.sourceConversationId).find((e) => e.id === m.sourceEventId);
+      m.sourceEventId != null &&
+      store.eventById(m.sourceConversationId, m.sourceEventId);
     if (
       !source ||
       (source.type !== 'chat.memory-source' && !humanInput(source)) ||

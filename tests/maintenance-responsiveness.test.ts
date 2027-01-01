@@ -8,6 +8,23 @@ import { Store } from '../server/storage/store.js';
 import { MaintenanceEvidence } from '../server/services/maintenance-evidence.js';
 import { serviceResponsiveness } from '../server/services/responsiveness.js';
 
+test('type and run cursors are exclusive and retain event ordering across interleaved conversations', (t) => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  assert.equal(store.latestEventId('c'), 0);
+  const a = store.event('c', 'r', 'tool.completed', { name: 'first' });
+  const b = store.event('c', 's', 'tool.completed', { name: 'other' });
+  const c = store.event('c', 'r', 'tool.started', {});
+  const d = store.event('c', 'r', 'tool.completed', { name: 'last' });
+  store.event('x', 's', 'tool.completed', {});
+  assert.deepEqual(store.events('c', a.id), [b, c, d]);
+  assert.deepEqual(store.events('c', a.id, 'tool.completed'), [b, d]);
+  assert.deepEqual(store.events('c', d.id, 'tool.completed'), []);
+  assert.deepEqual(store.eventsForRun('r', ['tool.completed'], a.id), [d]);
+  assert.deepEqual(store.eventsForRun('r', undefined, a.id), [c, d]);
+  assert.equal(store.latestEventId('c'), d.id);
+});
+
 function auto(store: Store) {
   return Number(store.db.prepare('PRAGMA wal_autocheckpoint').get()?.wal_autocheckpoint);
 }

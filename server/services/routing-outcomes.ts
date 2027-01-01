@@ -54,7 +54,7 @@ export function startTaskMeasurement(
     skills: task.skills || [],
     startedAt: now,
     baselineUsd: owner.estimatedUsd ?? null,
-    baselineEvent: store.events(owner.conversationId).at(-1)?.id || 0,
+    baselineEvent: store.latestEventId(owner.conversationId),
     attributable: siblings.length === 0,
     status: 'running',
   });
@@ -70,8 +70,8 @@ export function finishTaskMeasurement(
   const run = store.get<Run>('run', old.owner),
     tools: Record<string, { ok: number; failed: number }> = {};
   for (const e of store
-    .events(run.conversationId)
-    .filter((e) => e.id > old.baselineEvent && e.runId === run.id && e.type === 'tool.completed')) {
+    .eventsForRun(run.id, ['tool.completed'], old.baselineEvent)
+    .filter((e) => e.conversationId === run.conversationId)) {
     if (
       ['update_task', 'record_verification', 'inspect_plan', 'await_team_task'].includes(
         e.data.name,

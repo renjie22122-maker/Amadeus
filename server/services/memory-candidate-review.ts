@@ -1,5 +1,5 @@
 import { humanInput } from './message-source.js';
-import { chatMemorySources } from './chat-memory-source.js';
+import { chatMemorySource } from './chat-memory-source.js';
 import { conversationMemoryScope } from '../../shared/memory-scope.js';
 import { memoryAssessment } from './memory-assessment.js';
 import { manageAutomaticMemory } from './memory-automatic.js';
@@ -79,15 +79,12 @@ export async function reviewMemoryCandidates(
     (!m.expiresAt || m.expiresAt > Date.now()) &&
     (m.validUntil == null || m.validUntil > Date.now());
   const sourceText = (eventId: number) => {
-    const e = store
-      .events(c.id, 0, 'user.message')
-      .filter((e) => humanInput(e))
-      .find((e) => e.id === eventId);
     if (scope.startsWith('chat:')) {
-      const source = chatMemorySources(store, c.id).find((s) => s.id === eventId);
+      const source = chatMemorySource(store, c.id, eventId);
       return source ? '[Platform sender ' + source.sender + ']\n' + source.text : '';
     }
-    return String(e?.data.content || e?.data.text || '');
+    const e = store.eventById(c.id, eventId);
+    return e && humanInput(e) ? String(e.data.content || e.data.text || '') : '';
   };
   const selected: { m: Memory; source: string; eventId: number; stamp: string }[] = [];
   for (const m of current()) {
@@ -235,9 +232,7 @@ export async function reviewMemoryCandidates(
                 stability: decision[0].stability || m.stability || 'evolving',
                 conditions: decision[0].conditions ?? m.conditions,
                 observedAt:
-                  m.observedAt ??
-                  store.events(c.id).find((e) => e.id === row.eventId)?.createdAt ??
-                  m.createdAt,
+                  m.observedAt ?? store.eventById(c.id, row.eventId)?.createdAt ?? m.createdAt,
                 kind: m.kind === 'experience' ? 'experience' : decision[0].kind,
               },
               m.revision,
