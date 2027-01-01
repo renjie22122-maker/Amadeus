@@ -70,6 +70,7 @@ export function LightRagProgress({
         LightRAG ·{' '}
         {labels[paused ? (value.jobId ? 'pausing' : 'paused') : value.status]?.[zh ? 0 : 1] ||
           value.status}
+        {paused && !value.jobId && known && (zh ? ' · 上次核对' : ' · Last checked')}
         {known &&
           ` · ${completed.toLocaleString()} / ${total.toLocaleString()} ${zh ? '正文分块' : 'source chunks'}`}
         {known &&

@@ -1100,6 +1100,19 @@ export class Knowledge {
       );
     if (this.lightSyncBusy) return { status: 'processing' };
     const id = createHash('sha256').update(retrievalTarget('lightRag', c)).digest('hex');
+    // An idle paused queue has nothing to poll. Preserve the last observation
+    // and counters, without reading the corpus or publishing a fake refresh.
+    if (this.store.maybe<any>('lightrag-control', id)?.paused) {
+      const saved = this.store.maybe<any>('lightrag-sync', id);
+      if (!saved?.jobId && saved?.status !== 'unknown') {
+        const last = this.store.maybe<any>('lightrag-progress', id);
+        return {
+          status: 'paused',
+          completed: last?.completed ?? saved?.completed?.length ?? 0,
+          total: last?.total,
+        };
+      }
+    }
     try {
       const result = await this.runLightRagSync(recoveryScope !== undefined);
       this.store.put('lightrag-progress', { id, ...result, observedAt: Date.now() });
@@ -1126,16 +1139,17 @@ export class Knowledge {
       const id = createHash('sha256').update(target).digest('hex');
       const previous = this.store.maybe<any>('lightrag-sync', id);
       const at = Date.now();
-      const currentDocuments = new Set(
-        this.store
-          .list<any>('document')
-          .filter((doc) => doc.scope === c.scope && documentAt(doc, at))
-          .map((doc) => doc.id),
+      // Use the indexed scope/document order instead of checking one document
+      // per chunk in JavaScript to find the next 16.
+      const eligible =
+        'scope=? AND document_id IN (' +
+        documentEligibilitySQL +
+        " AND json_extract(data,'$.scope')=?)";
+      const total = Number(
+        this.store.db
+          .prepare('SELECT COUNT(*) AS n FROM chunks WHERE ' + eligible)
+          .get(c.scope, at, at, c.scope)?.n ?? 0,
       );
-      const rows = this.store.db
-        .prepare('SELECT id,document_id FROM chunks WHERE scope=? ORDER BY document_id,ordinal')
-        .all(c.scope)
-        .filter((r: any) => currentDocuments.has(r.document_id)) as any[];
       const completed = new Set<string>(previous?.completed || []);
       if (previous?.jobId) {
         let job = await retrievalPost('lightRag', c, '/documents/status', {
@@ -1207,7 +1221,7 @@ export class Knowledge {
             status: job.status,
             completed: completed.size + (job.completed || 0),
             baseCompleted: completed.size,
-            total: rows.length,
+            total,
             jobId: previous.jobId,
             failed: job.failed || 0,
             processing: job.processing || 0,
@@ -1219,7 +1233,7 @@ export class Knowledge {
         return {
           status: 'unknown',
           completed: completed.size,
-          total: rows.length,
+          total,
           notice:
             'Submission result unknown; inspect local LightRAG before resetting synchronization.',
         };
@@ -1231,28 +1245,30 @@ export class Knowledge {
         retrievalTarget('lightRag', latest) !== target
       )
         return { status: 'disabled' };
-      const batch = rows
-        .filter(
-          (r) =>
-            !completed.has(r.id) &&
-            documentAt(this.store.maybe('document', r.document_id), Date.now()),
-        )
-        .slice(0, 16)
-        .map(
-          (r) =>
-            this.store.db
-              .prepare('SELECT id,document_id,text FROM chunks WHERE scope=? AND id=?')
-              .get(c.scope, r.id) as any,
-        )
-        .filter(Boolean);
-      if (!batch.length) return { status: 'synced', completed: completed.size, total: rows.length };
       const control = this.store.maybe<any>('lightrag-control', id);
-      if (control?.paused || (!recover && control?.autoContinue === false))
-        return {
-          status: control.paused ? 'paused' : 'ready',
-          completed: completed.size,
-          total: rows.length,
-        };
+      if (control?.paused) return { status: 'paused', completed: completed.size, total };
+      // An in-flight status request may have taken time. Refresh document
+      // eligibility before selecting material. Manual previews need no text.
+      const now = Date.now();
+      const pending = this.store.db
+        .prepare(
+          'SELECT id FROM chunks WHERE ' +
+            eligible +
+            " AND id NOT IN (SELECT value FROM json_each(?) WHERE type='text') ORDER BY document_id,ordinal,id LIMIT 16",
+        )
+        .all(c.scope, now, now, c.scope, JSON.stringify([...completed]));
+      if (!pending.length) return { status: 'synced', completed: completed.size, total };
+      if (!recover && control?.autoContinue === false)
+        return { status: 'ready', completed: completed.size, total };
+      const read = this.store.db.prepare(
+        'SELECT id,document_id,text FROM chunks WHERE scope=? AND id=?',
+      );
+      const batch = pending.map((r) => read.get(c.scope, r.id) as any).filter(Boolean);
+      assert(
+        batch.length === pending.length,
+        'LIGHTRAG_BATCH',
+        'Source batch changed during selection.',
+      );
       // Save intent before sending; an unknown submission is never blindly replayed.
       this.store.put('lightrag-sync', { id, completed: [...completed], status: 'unknown' });
       const result = await retrievalPost('lightRag', c, '/documents/texts', {
@@ -1275,7 +1291,7 @@ export class Knowledge {
         status: result.status,
         completed: completed.size,
         baseCompleted: completed.size,
-        total: rows.length,
+        total,
         jobId: result.jobId,
       };
     } finally {

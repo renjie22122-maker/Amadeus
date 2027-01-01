@@ -124,6 +124,9 @@ test('LightRAG unknown submission is recorded before network and is not replayed
   assert.equal((await kb.syncLightRag()).status, 'unknown');
   assert.equal(requests, 1);
   assert.equal(kb.lightRagStatus('general').status, 'unknown');
+  kb.controlLightRag('general', { paused: true });
+  assert.equal((await kb.syncLightRag()).status, 'unknown');
+  assert.equal(requests, 1);
 });
 
 test('vector snapshots use bounded float32 payloads and preserve scoped identifiers', async (t) => {
@@ -314,6 +317,66 @@ test('LightRAG explicit scoped recovery preserves batch and never restarts activ
   await kb.syncLightRag('general');
   assert.equal(resumed, 1);
   state = 'completed';
+  assert.equal((await kb.syncLightRag()).status, 'synced');
+});
+
+test('paused LightRAG sleeps without scanning chunks and drains only a submitted job', async (t) => {
+  const store = new Store(':memory:');
+  const sent: string[][] = [];
+  let polls = 0;
+  const baseUrl = await service(t, (path, body) => {
+    if (path === '/documents/texts') {
+      sent.push(body.texts);
+      return { status: 'processing', jobId: 'b' + sent.length };
+    }
+    polls++;
+    return { status: 'completed' };
+  });
+  const light: any = { enabled: true, baseUrl, scope: 'general', mode: 'mix' };
+  light.authorizedTarget = retrievalTarget('lightRag', light);
+  const kb = new Knowledge(store, undefined, () => ({ lightRag: light }));
+  t.after(() => {
+    kb.close();
+    store.close();
+  });
+  const texts = Array.from({ length: 21 }, (_, i) => 'Distinct scoped source number ' + i + '.');
+  for (const [i, text] of texts.entries()) kb.import('general', 'source' + i, text);
+  const expected = store.db
+    .prepare("SELECT text FROM chunks WHERE scope='general' ORDER BY document_id,ordinal,id")
+    .all()
+    .map((r) => r.text);
+  kb.import('private', 'elsewhere', 'Separate scope.');
+  const expired = kb.import('general', 'expired', 'Old version.') as { id: string };
+  store.put('document', { ...expired, validUntil: 1 });
+  kb.import('general', 'future', 'Not yet valid.', { validFrom: Date.now() + 60000 });
+  await kb.syncLightRag();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].length, 16);
+  const control = store.list<any>('lightrag-sync')[0];
+  store.put('lightrag-control', { id: control.id, paused: true, autoContinue: true });
+  const drained = await kb.syncLightRag();
+  assert.equal(drained.status, 'paused');
+  assert.equal(sent.length, 1);
+  assert.equal(polls, 1);
+  const snapshot = kb.lightRagStatus('general');
+  assert.equal(snapshot.total, 21);
+  assert.equal(snapshot.completed, 16);
+  const prepare = t.mock.method(store.db, 'prepare');
+  try {
+    for (let i = 0; i < 3; i++) assert.equal((await kb.syncLightRag()).status, 'paused');
+    assert.deepEqual(kb.lightRagStatus('general'), snapshot);
+    for (const call of prepare.mock.calls)
+      assert.doesNotMatch(String(call.arguments[0]), /\b(?:chunks|insert|update|delete)\b/i);
+  } finally {
+    prepare.mock.restore();
+  }
+  assert.equal(polls, 1);
+  assert.equal(sent.length, 1);
+  kb.controlLightRag('general', { paused: false });
+  await kb.syncLightRag();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].length, 5);
+  assert.deepEqual(sent.flat(), expected);
   assert.equal((await kb.syncLightRag()).status, 'synced');
 });
 
