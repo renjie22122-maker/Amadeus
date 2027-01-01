@@ -19,13 +19,35 @@ public class RichMessageActivity extends Activity {
   private static final String ORIGIN = "https://amadeus.local/";
   private static final LinkedHashMap<String, String> openMessages = new LinkedHashMap<>();
   private final ArrayList<Integer> cuts = new ArrayList<>();
-  private final String copyPath = ORIGIN + UUID.randomUUID() + "/copy/";
+  private String copyPath, tablePath;
+  private List<String> tables = Collections.emptyList();
   private List<MessageText.Section> sections;
   private String source, key;
   private boolean preview, raw, dark;
   private int page, scrollY, zoom;
-  private WebView web;
-  private TextView mode, count, prev, next;
+  private ReaderView web;
+  private ProgressBar progress;
+  private TextView mode, count, prev, next, smaller, reset, larger;
+
+  private static final class ReaderView extends WebView {
+    ReaderView(Context context) {
+      super(context);
+    }
+
+    int travel() {
+      return Math.max(0, computeVerticalScrollRange() - getHeight());
+    }
+  }
+
+  private void updateProgress() {
+    if (web == null || web.getHeight() == 0) return;
+    int extent = web.travel();
+    boolean paged = cuts.size() > 2 && (!preview || raw);
+    progress.setVisibility(extent > 0 || paged ? View.VISIBLE : View.INVISIBLE);
+    float fraction = extent > 0 ? Math.min(1f, Math.max(0, web.getScrollY() / (float) extent)) : 1f;
+    if (paged) fraction = (page + fraction) / (cuts.size() - 1);
+    progress.setProgress(Math.round(1000 * fraction));
+  }
 
   static void open(Context context, String source, boolean html) {
     String id = UUID.randomUUID().toString();
@@ -43,7 +65,7 @@ public class RichMessageActivity extends Activity {
   }
 
   private TextView button(LinearLayout bar, String label, String description, Runnable action) {
-    TextView view = ChatUi.action(this, label, dark ? 0xffb6acff : 0xff5144b5);
+    TextView view = ChatUi.action(this, label, dark ? 0xffa8c7fa : 0xff305fa6);
     view.setContentDescription(description);
     view.setOnClickListener(v -> action.run());
     bar.addView(view);
@@ -87,7 +109,10 @@ public class RichMessageActivity extends Activity {
     }
     zoom = getSharedPreferences("reader", 0).getInt("zoom", 100);
     int fg = dark ? 0xffeeedf7 : 0xff252436;
-    int bg = dark ? 0xff10121a : 0xfff6f7fb;
+    int bg = dark ? 0xff11131b : 0xfffafafd;
+    getWindow().setDecorFitsSystemWindows(false);
+    getWindow().setStatusBarColor(bg);
+    getWindow().setNavigationBarColor(bg);
     LinearLayout root = new LinearLayout(this);
     root.setBackgroundColor(bg);
     root.setOrientation(LinearLayout.VERTICAL);
@@ -98,13 +123,6 @@ public class RichMessageActivity extends Activity {
           v.setPadding(bounds.left, bounds.top, bounds.right, bounds.bottom);
           return i;
         });
-    WindowInsetsController controller = getWindow().getInsetsController();
-    if (controller != null) {
-      int bars =
-          WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-              | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-      controller.setSystemBarsAppearance(dark ? 0 : bars, bars);
-    }
     LinearLayout top = bar(root);
     top.addView(new ChatUi.Icon(this, "back", "返回聊天", fg, this::finish));
     mode =
@@ -119,10 +137,36 @@ public class RichMessageActivity extends Activity {
             });
     mode.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
     if (preview && source.length() > 150000) mode.setEnabled(false);
-    button(top, "A−", "缩小字号", () -> resize(-10));
-    button(top, "A+", "放大字号", () -> resize(10));
+    smaller = button(top, "A−", "缩小字号", () -> resize(-10));
+    reset = button(top, "100%", "还原字号", () -> resize(100 - zoom));
+    larger = button(top, "A+", "放大字号", () -> resize(10));
+    for (TextView control : new TextView[] {smaller, larger, reset}) {
+      control.setPadding(0, 0, 0, 0);
+      control.setMaxLines(1);
+      control.setLayoutParams(
+          new LinearLayout.LayoutParams(
+              ChatUi.dp(this, control == reset ? 58 : 48), ChatUi.dp(this, 48)));
+      control.setAutoSizeTextTypeUniformWithConfiguration(
+          11, control == reset ? 14 : 17, 1, android.util.TypedValue.COMPLEX_UNIT_DIP);
+    }
+    top.addOnLayoutChangeListener(
+        (v, l, t, r, b, ol, ot, or, ob) -> {
+          reset.setVisibility(r - l < ChatUi.dp(this, 310) ? View.GONE : View.VISIBLE);
+        });
+    mode.setPadding(0, 0, 0, 0);
+    mode.setMaxLines(2);
     top.addView(new ChatUi.Icon(this, "copy", "复制完整原文", fg, () -> ChatUi.copy(this, source, "原文")));
-    web = new WebView(this);
+    progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+    progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    progress.setMax(1000);
+    progress.setProgressTintList(
+        android.content.res.ColorStateList.valueOf(dark ? 0xffa8c7fa : 0xff305fa6));
+    progress.setProgressBackgroundTintList(
+        android.content.res.ColorStateList.valueOf(dark ? 0xff373b50 : 0xffe0dfeb));
+    root.addView(progress, new LinearLayout.LayoutParams(-1, ChatUi.dp(this, 3)));
+    web = new ReaderView(this);
+    web.setOnScrollChangeListener((v, x, y, oldX, oldY) -> updateProgress());
+    web.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateProgress());
     web.setBackgroundColor(bg);
     root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
     if (cuts.size() > 2) {
@@ -151,6 +195,13 @@ public class RichMessageActivity extends Activity {
               });
     }
     setContentView(root);
+    WindowInsetsController controller = getWindow().getInsetsController();
+    if (controller != null) {
+      int bars =
+          WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+              | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+      controller.setSystemBarsAppearance(dark ? 0 : bars, bars);
+    }
     WebSettings settings = web.getSettings();
     settings.setAllowFileAccess(false);
     settings.setAllowContentAccess(false);
@@ -168,8 +219,17 @@ public class RichMessageActivity extends Activity {
 
   private void resize(int step) {
     zoom = Math.max(80, Math.min(180, zoom + step));
+    smaller.setEnabled(zoom > 80);
+    larger.setEnabled(zoom < 180);
+    smaller.setAlpha(smaller.isEnabled() ? 1f : .4f);
+    larger.setAlpha(larger.isEnabled() ? 1f : .4f);
+    reset.setText(zoom + "%");
+    reset.setContentDescription("当前字号 " + zoom + "%，点按还原");
     web.getSettings().setTextZoom(Math.round(zoom * getResources().getConfiguration().fontScale));
-    if (step != 0) getSharedPreferences("reader", 0).edit().putInt("zoom", zoom).apply();
+    if (step != 0) {
+      getSharedPreferences("reader", 0).edit().putInt("zoom", zoom).apply();
+      web.postDelayed(this::updateProgress, 120);
+    }
   }
 
   private final class OfflineReader extends WebViewClient {
@@ -179,7 +239,10 @@ public class RichMessageActivity extends Activity {
       scrollY = 0;
       view.post(
           () -> {
-            if (web == view) view.scrollTo(0, restore);
+            if (web == view) {
+              view.scrollTo(0, restore);
+              updateProgress();
+            }
           });
     }
 
@@ -187,9 +250,16 @@ public class RichMessageActivity extends Activity {
     public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
       if (!request.isForMainFrame() || !request.hasGesture() || preview || raw) return true;
       Uri url = request.getUrl();
-      if (url.toString().startsWith(copyPath)) {
+      boolean table = url.toString().startsWith(tablePath);
+      if (table || url.toString().startsWith(copyPath)) {
         try {
-          int i = Integer.parseInt(url.toString().substring(copyPath.length()));
+          int i =
+              Integer.parseInt(url.toString().substring((table ? tablePath : copyPath).length()));
+          if (table) {
+            if (i >= 0 && i < tables.size())
+              ChatUi.copy(RichMessageActivity.this, tables.get(i), "表格原文");
+            return true;
+          }
           if (i >= 0 && i < sections.size() && sections.get(i).code())
             ChatUi.copy(RichMessageActivity.this, sections.get(i).text(source), "代码");
         } catch (NumberFormatException ignored) {
@@ -207,6 +277,7 @@ public class RichMessageActivity extends Activity {
           && uri.toString().equals(ORIGIN + path.substring(1))
           && (path.equals("/katex.min.js")
               || path.equals("/katex.min.css")
+              || path.equals("/reader.css")
               || path.equals("/auto-render.min.js")
               || path.matches("/fonts/KaTeX_[A-Za-z0-9_-]+\\.woff2"))) {
         try {
@@ -237,6 +308,10 @@ public class RichMessageActivity extends Activity {
     boolean math = !preview && !raw;
     web.getSettings().setJavaScriptEnabled(math);
     String body;
+    String pagePath = ORIGIN + UUID.randomUUID() + "/";
+    copyPath = pagePath + "copy/";
+    tablePath = pagePath + "table/";
+    tables = new ArrayList<>();
     if (raw) {
       body = "<pre class='raw'>" + MessageText.escape(source.substring(from, to)) + "</pre>";
     } else if (preview) {
@@ -251,20 +326,73 @@ public class RichMessageActivity extends Activity {
               + "\"></iframe>";
     } else {
       body =
-          MessageText.html(source, sections, from, to).replace("href='/copy/", "href='" + copyPath);
+          MessageText.html(source, sections, from, to, tables)
+              .replace("href='/copy/", "href='" + copyPath)
+              .replace("href='/table/", "href='" + tablePath);
     }
     String nonce = UUID.randomUUID().toString();
     String script =
         math
-            ? "<script src='/katex.min.js'></script><script"
-                + " src='/auto-render.min.js'></script><script nonce='"
+            ? "<script src='/katex.min.js'></script><script src='/auto-render.min.js'></script>"
+                + "<script nonce='"
                 + nonce
-                + "'>renderMathInElement(document.body,{throwOnError:false,trust:false,maxExpand:300,maxSize:20,"
-                + "delimiters:[{left:'$$',right:'$$',display:true},{left:'\\\\[',right:'\\\\]',display:true},"
-                + "{left:'\\\\(',right:'\\\\)',display:false},{left:'$',right:'$',display:false}]});</script>"
+                + "'>"
+                + """
+for (const title of document.querySelectorAll('section > header')) {
+  const block = title.parentElement;
+  const wrap = document.createElement('button');
+  wrap.type = 'button';
+  wrap.textContent = '换行';
+  wrap.setAttribute('aria-label','代码自动换行');
+  wrap.setAttribute('aria-pressed','false');
+  wrap.onclick = () => {
+    const active = block.classList.toggle('wrap');
+    wrap.setAttribute('aria-pressed',String(active));
+    wrap.textContent = active ? '不换行' : '换行';
+  };
+  title.insertBefore(wrap, title.lastElementChild);
+  block.querySelector('pre').tabIndex = 0;
+}
+const tables = document.querySelectorAll('.table-scroll');
+function hints(){
+  for(const box of tables){
+    const tip = box.previousElementSibling?.querySelector('span');
+    if(!tip) continue;
+    const wide = box.scrollWidth > box.clientWidth + 1;
+    tip.textContent = wide ? '表格 · 左右滑动' : '表格';
+    box.tabIndex = wide ? 0 : -1;
+  }
+}
+if(tables.length){
+  hints();
+  window.addEventListener('resize',hints);
+  if('ResizeObserver' in window){
+    const observer = new ResizeObserver(hints);
+    for(const box of tables) observer.observe(box.firstElementChild);
+  }
+}
+if(typeof renderMathInElement === 'function'){
+  renderMathInElement(document.body,{
+    throwOnError:false,trust:false,maxExpand:300,maxSize:20,
+    ignoredTags:['script','noscript','style','textarea','pre','code','option','header','a','button'],
+    delimiters:[{left:'$$',right:'$$',display:true},{left:'\\\\[',right:'\\\\]',display:true},
+    {left:'\\\\(',right:'\\\\)',display:false},{left:'$',right:'$',display:false}]
+  });
+  for(const eq of document.querySelectorAll('.katex')){
+    if(eq.closest('.katex-display')) continue;
+    const wrap = document.createElement('span');
+    wrap.className = 'katex-inline-scroll';
+    eq.parentElement.insertBefore(wrap,eq);
+    wrap.appendChild(eq);
+  }
+}
+</script>
+"""
             : "";
     String html =
-        "<!doctype html><html lang='zh'><head><meta charset='UTF-8'><meta name='viewport'"
+        "<!doctype html><html lang='zh' class='"
+            + (dark ? "dark" : "light")
+            + "'><head><meta charset='UTF-8'><meta name='viewport'"
             + " content='width=device-width,initial-scale=1'><meta"
             + " http-equiv='Content-Security-Policy' content=\"default-src 'none'; script-src"
             + " 'self' 'nonce-"
@@ -272,23 +400,9 @@ public class RichMessageActivity extends Activity {
             + "'; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-src 'self' about:;"
             + " img-src data:; base-uri 'none'; form-action 'none'\">"
             + (math ? "<link rel='stylesheet' href='/katex.min.css'>" : "")
-            + "<style>:root{color-scheme:"
-            + (dark
-                ? "dark;--bg:#10121a;--fg:#eeedf7;--surface:#222435;--accent:#b6acff"
-                : "light;--bg:#f6f7fb;--fg:#252436;--surface:#e9e9f4;--accent:#5144b5")
-            + "}body{max-width:46rem;margin:0 auto;padding:"
-            + (preview && !raw ? "0" : "12px 18px 40px")
-            + ";font:17px/1.72 system-ui;color:var(--fg);background:var(--bg)}"
-            + ".prose,.raw{white-space:pre-wrap;overflow-wrap:anywhere}a,.marker{color:var(--accent)}"
-            + ".heading{font-size:1.22em;line-height:1.8}.katex-display{overflow-x:auto;overflow-y:hidden}code,pre{font:0.9em/1.6"
-            + " monospace;tab-size:4}pre{margin:0;overflow-x:auto}pre"
-            + " code{font-size:1em}section,.prose"
-            + " code{background:var(--surface);border-radius:6px}.prose code{padding:2px"
-            + " 4px}section{margin:.65em 0;padding:0 14px"
-            + " 14px;border-radius:15px}header{display:flex;gap:10px;align-items:center;font-size:.86em}header"
-            + " span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}header"
-            + " a{line-height:48px;text-decoration:none}"
-            + "iframe{width:100%;height:99vh;border:0;background:white}</style></head><body>"
+            + "<link rel='stylesheet' href='/reader.css'></head><body"
+            + (preview && !raw ? " class='preview'" : "")
+            + ">"
             + body
             + script
             + "</body></html>";

@@ -1,9 +1,15 @@
 package io.amadeus.mobile;
 
 import android.app.AlertDialog;
+import android.content.res.Configuration;
+import android.graphics.Typeface;
 import android.net.Uri;
+import android.view.Gravity;
 import android.view.WindowManager;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import java.util.ArrayList;
 import org.json.*;
 
@@ -55,9 +61,15 @@ final class RemoteProgress {
 
   void display(AlertDialog.Builder builder) {
     if (!valid()) return;
-    AlertDialog dialog = builder.create();
-    if (dialog.getWindow() != null)
+    display(builder.create());
+  }
+
+  private void display(AlertDialog dialog) {
+    if (!valid()) return;
+    if (dialog.getWindow() != null) {
       dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+      dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    }
     dialog.show();
   }
 
@@ -89,48 +101,143 @@ final class RemoteProgress {
         v -> a.reviewInputs(v.optJSONArray("inputs")));
   }
 
+  private TextView text(LinearLayout panel, String value, int size, int color, boolean bold) {
+    TextView view = ChatUi.label(a, value, size, color);
+    view.setLineSpacing(a.dp(3), 1);
+    view.setPadding(0, a.dp(3), 0, a.dp(3));
+    if (bold) view.setTypeface(Typeface.DEFAULT_BOLD);
+    panel.addView(view, -1, -2);
+    return view;
+  }
+
+  private LinearLayout panel() {
+    LinearLayout panel = a.vertical();
+    int inset = a.dp(a.getResources().getConfiguration().screenWidthDp < 380 ? 14 : 20);
+    panel.setPadding(inset, a.dp(6), inset, a.dp(10));
+    return panel;
+  }
+
+  private AlertDialog sheet(String title, LinearLayout panel, String cancel) {
+    ScrollView scroll = new ScrollView(a);
+    scroll.addView(panel);
+    return new AlertDialog.Builder(a)
+        .setTitle(title)
+        .setView(scroll)
+        .setNegativeButton(cancel, null)
+        .create();
+  }
+
+  private void action(LinearLayout group, AlertDialog dialog, String title, Runnable click) {
+    TextView button = ChatUi.action(a, title, a.accent);
+    button.setFilterTouchesWhenObscured(true);
+    button.setOnClickListener(
+        v -> {
+          if (!dialog.isShowing()) return;
+          dialog.dismiss();
+          if (valid()) click.run();
+        });
+    group.addView(button);
+  }
+
+  private static String taskState(JSONObject item) {
+    return switch (item.optString("status")) {
+      case "done" ->
+          item.optBoolean("recheck") ? "待复核" : item.optBoolean("checked") ? "已核验" : "已提交";
+      case "blocked" -> "受阻";
+      case "running" -> "进行中";
+      default -> "待处理";
+    };
+  }
+
+  private static String runState(String value) {
+    return switch (value) {
+      case "queued" -> "排队中";
+      case "running" -> "执行中";
+      case "waiting_approval" -> "等待审批";
+      case "waiting_children" -> "等待子任务";
+      case "waiting_user" -> "等待答复";
+      case "completed" -> "已结束";
+      case "failed" -> "执行失败";
+      case "interrupted" -> "已中断";
+      default -> value;
+    };
+  }
+
   void open() {
     read(
         path("progress"),
         v -> {
-          StringBuilder lines = new StringBuilder();
           JSONArray tasks = v.optJSONArray("tasks"), held = v.optJSONArray("deferred");
-          if (tasks != null)
-            for (int i = 0; i < tasks.length(); i++) {
-              JSONObject item = tasks.optJSONObject(i);
-              String status =
-                  switch (item.optString("status")) {
-                    case "done" ->
-                        item.optBoolean("recheck")
-                            ? "待复核"
-                            : item.optBoolean("checked") ? "已核验" : "已提交";
-                    case "blocked" -> "受阻";
-                    case "running" -> "进行中";
-                    default -> "待处理";
-                  };
-              lines
-                  .append(i + 1)
-                  .append(". ")
-                  .append(status)
-                  .append(" · ")
-                  .append(item.optString("title"))
-                  .append("\n\n");
+          int count = tasks == null ? 0 : tasks.length();
+          boolean previous = v.optBoolean("historical");
+          LinearLayout panel = panel();
+          AlertDialog dialog = sheet(previous ? "最近的历史计划" : "电脑任务进度", panel, "关闭");
+          String status = runState(v.optString("status"));
+          String termination = v.optString("termination");
+          if (!status.isEmpty() || !termination.isEmpty()) {
+            text(panel, status.isEmpty() ? "最近一轮" : "最近一轮 · " + status, 16, a.fg, true);
+            if (!termination.isEmpty())
+              text(panel, termination, 14, a.fg, false).setTextIsSelectable(true);
+          }
+
+          // Continuation always belongs to the latest run, even if the board is older.
+          ReviewActions actions = new ReviewActions(a);
+          if (held != null && held.length() > 0) {
+            text(panel, "待核对的暂缓事项 · " + held.length(), 15, a.fg, true);
+            if (v.optBoolean("canContinue"))
+              action(
+                  actions,
+                  dialog,
+                  "处理暂缓",
+                  () -> decide(v.optString("runId"), held, 0, new JSONArray()));
+          }
+          action(actions, dialog, "分段阅读历史", () -> history(0));
+          panel.addView(actions, -1, -2);
+          if (count == 0) {
+            text(panel, "暂无任务板", 15, a.fg, false);
+          } else {
+            int checked = 0, submitted = 0, review = 0, blocked = 0;
+            for (int i = 0; i < count; i++) {
+              switch (taskState(tasks.optJSONObject(i))) {
+                case "已核验" -> checked++;
+                case "已提交" -> submitted++;
+                case "待复核" -> review++;
+                case "受阻" -> blocked++;
+              }
             }
-          if (lines.length() == 0) lines.append("暂无任务板\n");
-          if (!v.optString("termination").isEmpty())
-            lines.append("\n最近一轮 · ").append(v.optString("termination"));
-          if (held != null && held.length() > 0)
-            lines.append("\n待核对的暂缓事项 · ").append(held.length());
-          AlertDialog.Builder sheet =
-              new AlertDialog.Builder(a)
-                  .setTitle(v.optBoolean("historical") ? "最近的历史计划" : "电脑任务进度")
-                  .setMessage(lines.toString())
-                  .setPositiveButton("分段阅读历史", (d, i) -> history(0))
-                  .setNegativeButton("关闭", null);
-          if (held != null && held.length() > 0 && v.optBoolean("canContinue"))
-            sheet.setNeutralButton(
-                "处理暂缓", (d, i) -> decide(v.optString("runId"), held, 0, new JSONArray()));
-          display(sheet);
+            String version = v.has("revision") ? " · 版本 " + v.optInt("revision") : "";
+            text(panel, (previous ? "历史任务板" : "本轮任务板") + version, 16, a.fg, true)
+                .setAccessibilityHeading(true);
+            String summary = "共 " + count + " 项 · 已核验 " + checked;
+            if (submitted > 0) summary += " · 已提交 " + submitted;
+            if (review > 0) summary += " · 待复核 " + review;
+            if (blocked > 0) summary += " · 受阻 " + blocked;
+            text(panel, summary, 14, a.fg, false);
+
+            boolean dark =
+                (a.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                    == Configuration.UI_MODE_NIGHT_YES;
+            for (int i = 0; i < count; i++) {
+              JSONObject item = tasks.optJSONObject(i);
+              String state = taskState(item);
+              int ink =
+                  switch (state) {
+                    case "已核验" -> dark ? 0xff72dfbe : 0xff006448;
+                    case "待复核", "受阻" -> dark ? 0xffffc28a : 0xff8d4008;
+                    case "进行中" -> dark ? 0xffabcafa : 0xff24569b;
+                    default -> a.fg;
+                  };
+              LinearLayout row = a.vertical();
+              row.setPadding(a.dp(12), a.dp(8), a.dp(12), a.dp(8));
+              row.setBackground(ChatUi.rounded(a.surface, 12, a));
+              text(row, (i + 1) + " · " + state, 14, ink, true);
+              text(row, item.optString("title"), 15, a.fg, false);
+              LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-1, -2);
+              gap.topMargin = a.dp(8);
+              panel.addView(row, gap);
+            }
+          }
+          display(dialog);
         });
   }
 
@@ -163,26 +270,34 @@ final class RemoteProgress {
     }
     JSONObject row = items.optJSONObject(index);
     boolean question = "question".equals(row.optString("kind"));
+    LinearLayout panel = panel();
+    text(panel, row.optString("label"), 16, a.fg, true);
+    text(panel, "仅决定是否重新申请或跳过。完整操作请在新审批中核对。", 14, a.fg, false);
     EditText note = new EditText(a);
     note.setHint(question ? "填写答复" : "可选限制");
-    AlertDialog.Builder builder =
-        new AlertDialog.Builder(a)
-            .setTitle("暂缓事项 " + (index + 1) + " / " + items.length())
-            .setMessage(row.optString("label") + "\n仅决定是否重新申请或跳过。完整操作请在新审批中核对。")
-            .setView(note)
-            .setNegativeButton("全部取消", null)
-            .setNeutralButton("跳过", (d, i) -> choice(run, items, index, decisions, "skip", ""))
-            .setPositiveButton(
-                question ? "答复" : "重新申请",
-                (d, i) ->
-                    choice(
-                        run,
-                        items,
-                        index,
-                        decisions,
-                        question ? "answer" : "review",
-                        note.getText().toString().trim()));
-    display(builder);
+    note.setMinLines(2);
+    note.setMaxLines(6);
+    note.setGravity(Gravity.START | Gravity.TOP);
+    note.setTextSize(16);
+    note.setTextColor(a.fg);
+    panel.addView(note, -1, -2);
+    AlertDialog dialog = sheet("暂缓事项 " + (index + 1) + " / " + items.length(), panel, "全部取消");
+    ReviewActions actions = new ReviewActions(a);
+    action(actions, dialog, "跳过", () -> choice(run, items, index, decisions, "skip", ""));
+    action(
+        actions,
+        dialog,
+        question ? "答复" : "重新申请",
+        () ->
+            choice(
+                run,
+                items,
+                index,
+                decisions,
+                question ? "answer" : "review",
+                note.getText().toString().trim()));
+    panel.addView(actions, -1, -2);
+    display(dialog);
   }
 
   void choice(
@@ -245,16 +360,17 @@ final class RemoteProgress {
     read(
         path("history/text") + "&id=" + id + "&offset=" + offset,
         v -> {
-          AlertDialog.Builder sheet =
-              new AlertDialog.Builder(a)
-                  .setTitle("消息 · 第 " + (offset / 8192 + 1) + " 段")
-                  .setMessage(v.optString("text"))
-                  .setNegativeButton("返回列表", (d, i) -> history(before));
-          if (v.optLong("next") > 0)
-            sheet.setPositiveButton("下一段", (d, i) -> detail(id, v.optLong("next"), before));
+          LinearLayout panel = panel();
+          AlertDialog dialog = sheet("消息 · 第 " + (offset / 8192 + 1) + " 段", panel, "关闭");
+          ReviewActions actions = new ReviewActions(a);
           if (offset > 0)
-            sheet.setNeutralButton("上一段", (d, i) -> detail(id, Math.max(0, offset - 8192), before));
-          display(sheet);
+            action(actions, dialog, "上一段", () -> detail(id, Math.max(0, offset - 8192), before));
+          action(actions, dialog, "返回列表", () -> history(before));
+          if (v.optLong("next") > 0)
+            action(actions, dialog, "下一段", () -> detail(id, v.optLong("next"), before));
+          panel.addView(actions, -1, -2);
+          text(panel, v.optString("text"), 16, a.fg, false).setTextIsSelectable(true);
+          display(dialog);
         });
   }
 }

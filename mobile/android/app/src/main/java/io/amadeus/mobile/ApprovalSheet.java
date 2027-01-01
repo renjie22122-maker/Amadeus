@@ -33,7 +33,7 @@ final class ApprovalSheet {
   private final Activity activity;
   private final List<ApprovalText> items;
   private final Reply submit;
-  private final int fg, accent, warning, surface;
+  private final int fg, accent, warning, surface, warningBackground, muted, onAccent;
 
   private ApprovalSheet(Activity activity, List<ApprovalText> items, Reply submit) {
     this.activity = activity;
@@ -43,9 +43,12 @@ final class ApprovalSheet {
         (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
             == Configuration.UI_MODE_NIGHT_YES;
     fg = dark ? 0xffeeedf7 : 0xff262536;
-    accent = dark ? 0xffbdb5ff : 0xff5046b4;
+    accent = dark ? 0xffabcafa : 0xff24569b;
+    onAccent = dark ? 0xff10243d : 0xffffffff;
+    muted = dark ? 0xffbec7d7 : 0xff505968;
+    warningBackground = dark ? 0xff402816 : 0xfffff0de;
     warning = dark ? 0xffffc298 : 0xff91400a;
-    surface = dark ? 0xff282835 : 0xfff1f2f8;
+    surface = dark ? 0xff252e3b : 0xffeef2f8;
   }
 
   private int dp(int n) {
@@ -56,7 +59,10 @@ final class ApprovalSheet {
     if (activity.isFinishing() || activity.isDestroyed()) return;
     // Requests can include host paths, script arguments and private media descriptions.
     Window window = dialog.getWindow();
-    if (window != null) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    if (window != null) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+      window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    }
     dialog.show();
   }
 
@@ -97,22 +103,85 @@ final class ApprovalSheet {
     TextView t = ChatUi.label(activity, value, mono ? 14 : 15, color);
     t.setLineSpacing(dp(3), 1);
     t.setTextIsSelectable(true);
-    t.setPadding(mono ? dp(10) : 0, dp(8), mono ? dp(10) : 0, dp(8));
+    t.setHorizontallyScrolling(false);
+    t.setPadding(mono ? dp(12) : 0, dp(8), mono ? dp(12) : 0, dp(8));
     if (mono) {
       t.setTypeface(Typeface.MONOSPACE);
       t.setTextDirection(View.TEXT_DIRECTION_LTR);
+      t.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
+      t.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
       t.setBackground(ChatUi.rounded(surface, 12, activity));
     }
-    panel.addView(t);
+    panel.addView(t, -1, -2);
     return t;
+  }
+
+  private void heading(LinearLayout panel, String label) {
+    TextView t = ChatUi.label(activity, label, 14, accent);
+    t.setTypeface(Typeface.DEFAULT_BOLD);
+    t.setAccessibilityHeading(true);
+    t.setPadding(0, dp(14), 0, dp(5));
+    panel.addView(t, -1, -2);
+  }
+
+  private void warning(LinearLayout panel, String value) {
+    TextView t = line(panel, value, warning, false);
+    t.setBackground(ChatUi.rounded(warningBackground, 12, activity));
+    t.setPadding(dp(12), dp(10), dp(12), dp(10));
+  }
+
+  // Keep the exact source, including whitespace and line endings. Avoid making
+  // Android lay out a single selectable block larger than an entire screenful of logs.
+  private void pages(LinearLayout panel, String full) {
+    if (full.length() <= 5000) {
+      line(panel, full, fg, true);
+      return;
+    }
+    ArrayList<Integer> offsets = new ArrayList<>();
+    offsets.add(0);
+    for (int i = 0; i < full.length(); ) {
+      i = MessageText.next(full, i, 5000);
+      offsets.add(i);
+    }
+    ReviewActions controls = new ReviewActions(activity);
+    TextView before = ChatUi.action(activity, "上一段", accent),
+        after = ChatUi.action(activity, "下一段", accent);
+    TextView count = ChatUi.label(activity, "", 14, fg);
+    count.setGravity(Gravity.CENTER);
+    count.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    controls.addView(before);
+    controls.addView(count);
+    controls.addView(after);
+    panel.addView(controls, -1, -2);
+    TextView raw = line(panel, "", fg, true);
+    int[] page = {0};
+    Runnable update =
+        () -> {
+          int at = page[0];
+          before.setEnabled(at > 0);
+          after.setEnabled(at < offsets.size() - 2);
+          before.setAlpha(before.isEnabled() ? 1 : .45f);
+          after.setAlpha(after.isEnabled() ? 1 : .45f);
+          count.setText((at + 1) + " / " + (offsets.size() - 1));
+          raw.setText(full.substring(offsets.get(at), offsets.get(at + 1)));
+        };
+    before.setOnClickListener(
+        x -> {
+          page[0]--;
+          update.run();
+        });
+    after.setOnClickListener(
+        x -> {
+          page[0]++;
+          update.run();
+        });
+    update.run();
   }
 
   private void field(LinearLayout panel, String label, String value) {
     if (value.isEmpty()) return;
-    TextView header = line(panel, label, accent, false);
-    header.setTypeface(Typeface.DEFAULT_BOLD);
-    header.setAccessibilityHeading(true);
-    line(panel, value, fg, true);
+    heading(panel, label);
+    pages(panel, value);
   }
 
   private void details(LinearLayout panel, JSONObject payload) {
@@ -132,48 +201,7 @@ final class ApprovalSheet {
               json = payload.toString();
             }
             if (json == null) json = "无法显示参数，请前往电脑核对。";
-            final String full = json;
-            ArrayList<Integer> offsets = new ArrayList<>();
-            offsets.add(0);
-            for (int i = 0; i < full.length(); ) {
-              i = MessageText.next(full, i, 5000);
-              offsets.add(i);
-            }
-            if (offsets.size() == 1) offsets.add(0);
-            TextView raw = line(content, full.substring(0, offsets.get(1)), fg, true);
-            if (offsets.size() > 2) {
-              LinearLayout controls = new LinearLayout(activity);
-              TextView before = ChatUi.action(activity, "上一段", accent),
-                  after = ChatUi.action(activity, "下一段", accent);
-              TextView count = ChatUi.label(activity, "", 13, fg);
-              count.setGravity(Gravity.CENTER);
-              controls.addView(before);
-              controls.addView(count, new LinearLayout.LayoutParams(0, -2, 1));
-              controls.addView(after);
-              content.addView(controls, 0);
-              int[] page = {0};
-              Runnable update =
-                  () -> {
-                    int at = page[0];
-                    before.setEnabled(at > 0);
-                    after.setEnabled(at < offsets.size() - 2);
-                    before.setAlpha(before.isEnabled() ? 1 : .4f);
-                    after.setAlpha(after.isEnabled() ? 1 : .4f);
-                    count.setText((at + 1) + " / " + (offsets.size() - 1));
-                    raw.setText(full.substring(offsets.get(at), offsets.get(at + 1)));
-                  };
-              before.setOnClickListener(
-                  x -> {
-                    page[0]--;
-                    update.run();
-                  });
-              after.setOnClickListener(
-                  x -> {
-                    page[0]++;
-                    update.run();
-                  });
-              update.run();
-            }
+            pages(content, json);
           }
           boolean opening = content.getVisibility() != View.VISIBLE;
           content.setVisibility(opening ? View.VISIBLE : View.GONE);
@@ -189,12 +217,15 @@ final class ApprovalSheet {
     answer.setMinLines(2);
     answer.setTextSize(16);
     answer.setTextColor(fg);
+    answer.setHintTextColor(muted);
+    answer.setGravity(Gravity.START | Gravity.TOP);
     answer.setFilters(new InputFilter[] {new InputFilter.LengthFilter(10000)});
     answer.setPadding(dp(12), dp(10), dp(12), dp(10));
     answer.setBackground(ChatUi.rounded(surface, 14, activity));
     for (String choice : item.choices()) {
       TextView option = ChatUi.action(activity, choice, accent);
       option.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+      option.setLineSpacing(dp(3), 1);
       option.setOnClickListener(
           v -> {
             answer.setText(choice);
@@ -219,12 +250,14 @@ final class ApprovalSheet {
         line(panel, "仅同意当前版本的计划，后续操作仍按原权限审核。", accent, false);
         line(panel, item.planSummary(), fg, false);
       } else {
-        TextView badge = line(panel, item.risk(), warning, false);
-        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        warning(panel, item.risk());
         line(panel, "审批只针对本次操作，不会记住授权。审核提示不保证安全。", fg, false);
       }
       String reason = ApprovalText.field(p, "reason");
-      if (!reason.isEmpty()) line(panel, reason, fg, false);
+      if (!reason.isEmpty()) {
+        heading(panel, "申请理由");
+        line(panel, reason, fg, false);
+      }
       if (item.kind != ApprovalText.Kind.PLAN) field(panel, "命令", ApprovalText.field(p, "command"));
       field(panel, "目标路径", ApprovalText.field(p, "path"));
       field(panel, "工作目录或服务", ApprovalText.field(p, "cwd"));
@@ -249,9 +282,12 @@ final class ApprovalSheet {
         field(panel, "文件改动 · " + files.length() + " 项", String.join("\n", names));
       }
       String detail = item.reviewReason();
-      if (!detail.isEmpty() && !detail.equals(reason)) field(panel, "自动审核意见", detail);
+      if (!detail.isEmpty() && !detail.equals(reason)) {
+        heading(panel, "自动审核意见");
+        line(panel, detail, fg, false);
+      }
       String warnings = item.warnings();
-      if (!warnings.isEmpty()) line(panel, warnings, warning, false);
+      if (!warnings.isEmpty()) warning(panel, warnings);
     }
     details(panel, p);
     if (!item.canAccept()) line(panel, "缺少核对依据，请前往电脑查看。", warning, false);
@@ -261,12 +297,16 @@ final class ApprovalSheet {
     ScrollView scroll = new ScrollView(activity);
     LinearLayout panel = new LinearLayout(activity);
     panel.setOrientation(LinearLayout.VERTICAL);
-    panel.setPadding(dp(20), dp(6), dp(20), dp(10));
+    int inset = dp(activity.getResources().getConfiguration().screenWidthDp < 380 ? 14 : 20);
+    panel.setPadding(inset, dp(8), inset, dp(12));
     scroll.addView(panel);
     boolean question = item.kind == ApprovalText.Kind.QUESTION,
         verify = item.kind == ApprovalText.Kind.VERIFY;
     EditText answer = question ? ask(panel, item) : null;
-    if (!question) operation(panel, item);
+    if (!question) {
+      operation(panel, item);
+      heading(panel, "本次决定");
+    }
     AlertDialog dialog =
         new AlertDialog.Builder(activity)
             .setTitle(item.title())
@@ -285,6 +325,9 @@ final class ApprovalSheet {
               ? "我已对照实际结果核实以上依据"
               : item.kind == ApprovalText.Kind.PLAN ? "我已查看计划内容" : "我已核对本次操作的目标、参数和影响");
       checked.setTextColor(fg);
+      checked.setTextSize(15);
+      checked.setSingleLine(false);
+      checked.setPadding(dp(6), dp(10), 0, dp(10));
       checked.setMinHeight(dp(48));
       panel.addView(checked);
       TextView allow = accept(panel, dialog, item, null);
@@ -313,7 +356,8 @@ final class ApprovalSheet {
       LinearLayout panel, AlertDialog dialog, ApprovalText item, EditText answer) {
     TextView allow = ChatUi.action(activity, item.acceptLabel(), accent);
     allow.setFilterTouchesWhenObscured(true);
-    allow.setBackground(ChatUi.rounded(surface, 14, activity));
+    allow.setTextColor(onAccent);
+    allow.setBackground(ChatUi.rounded(accent, 14, activity));
     allow.setOnClickListener(
         v -> {
           if (!item.canAccept() || !v.isEnabled()) return;
@@ -331,7 +375,10 @@ final class ApprovalSheet {
               };
           send(dialog, item, true, text);
         });
-    panel.addView(allow);
+    LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-1, -2);
+    placement.topMargin = dp(10);
+    placement.bottomMargin = dp(6);
+    panel.addView(allow, placement);
     return allow;
   }
 
@@ -339,5 +386,38 @@ final class ApprovalSheet {
     if (!dialog.isShowing() || activity.isDestroyed() || activity.isFinishing()) return;
     dialog.dismiss();
     submit.reply(item.item, allow, text);
+  }
+}
+
+// Measure the actual labels (including Android's font scaling) before choosing
+// columns. Large buttons stack in the parent scroll view, never off the edge.
+final class ReviewActions extends LinearLayout {
+  ReviewActions(Activity activity) {
+    super(activity);
+    setBaselineAligned(false);
+    setGravity(Gravity.CENTER_VERTICAL);
+  }
+
+  @Override
+  protected void onMeasure(int widthSpec, int heightSpec) {
+    int free = MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
+    int natural = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+    int widest = 0;
+    for (int i = 0; i < getChildCount(); i++) {
+      View child = getChildAt(i);
+      child.measure(natural, natural);
+      widest = Math.max(widest, child.getMeasuredWidth());
+    }
+    boolean stack =
+        MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED
+            || widest * getChildCount() > free;
+    setOrientation(stack ? VERTICAL : HORIZONTAL);
+    for (int i = 0; i < getChildCount(); i++) {
+      LayoutParams params = (LayoutParams) getChildAt(i).getLayoutParams();
+      params.width = stack ? LayoutParams.MATCH_PARENT : 0;
+      params.height = LayoutParams.WRAP_CONTENT;
+      params.weight = stack ? 0 : 1;
+    }
+    super.onMeasure(widthSpec, heightSpec);
   }
 }

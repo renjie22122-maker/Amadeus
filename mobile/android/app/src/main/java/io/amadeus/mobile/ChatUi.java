@@ -152,20 +152,171 @@ final class ChatUi {
     return v;
   }
 
+  private static void readingStyle(TextView v, int accent) {
+    Context c = v.getContext();
+    v.setTextIsSelectable(true);
+    v.setLinkTextColor(accent);
+    v.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+    v.setLineSpacing(dp(c, 3), 1.08f);
+    v.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
+    v.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
+  }
+
+  // Use a single selectable view for adjacent paragraphs. Lists keep their
+  // hanging indent when a line wraps; quotes retain a visible left rule.
+  private static void appendProse(
+      Context c,
+      SpannableStringBuilder dest,
+      ReadingBlocks.Block part,
+      ReadingBlocks.Type previous,
+      int accent,
+      int muted) {
+    ReadingBlocks.Type type = part.type;
+    boolean ordered = type == ReadingBlocks.Type.NUMBER;
+    boolean listed = type == ReadingBlocks.Type.BULLET || ordered;
+    if (dest.length() > 0) {
+      dest.append('\n');
+      if (!(previous == type && (listed || type == ReadingBlocks.Type.QUOTE))) {
+        int start = dest.length();
+        dest.append('\n');
+        dest.setSpan(
+            new RelativeSizeSpan(type == ReadingBlocks.Type.TITLE ? .52f : .32f),
+            start,
+            start + 1,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+      }
+    }
+    int start = dest.length();
+    if (listed) {
+      String marker = ordered ? part.level + ".  " : "•  ";
+      dest.append(marker);
+      dest.setSpan(
+          new ForegroundColorSpan(accent), start, dest.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+    if (type == ReadingBlocks.Type.RULE) dest.append("──────────");
+    else if (type == ReadingBlocks.Type.FORMULA) dest.append(part.text);
+    else dest.append(markdown(part.text));
+    int end = dest.length();
+    if (start == end) return;
+    int flags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
+    if (type == ReadingBlocks.Type.TITLE) {
+      dest.setSpan(
+          new RelativeSizeSpan(part.level == 1 ? 1.28f : part.level == 2 ? 1.18f : 1.08f),
+          start,
+          end,
+          flags);
+      dest.setSpan(new StyleSpan(Typeface.BOLD), start, end, flags);
+    } else if (type == ReadingBlocks.Type.QUOTE) {
+      dest.setSpan(new QuoteSpan(accent, dp(c, 3), dp(c, 10)), start, end, flags);
+      dest.setSpan(new ForegroundColorSpan(muted), start, end, flags);
+    } else if (listed) {
+      dest.setSpan(new LeadingMarginSpan.Standard(0, dp(c, ordered ? 23 : 16)), start, end, flags);
+    } else if (type == ReadingBlocks.Type.RULE)
+      dest.setSpan(new ForegroundColorSpan(muted), start, end, flags);
+  }
+
+  private static void proseView(
+      LinearLayout parent, SpannableStringBuilder content, int fg, int accent) {
+    if (content.length() == 0) return;
+    Context c = parent.getContext();
+    TextView v = label(c, "", 16, fg);
+    v.setText(content);
+    readingStyle(v, accent);
+    v.setPadding(0, dp(c, 3), 0, dp(c, 3));
+    parent.addView(v, new LinearLayout.LayoutParams(-1, -2));
+  }
+
+  private static void table(
+      LinearLayout parent,
+      ReadingBlocks.Block block,
+      int fg,
+      int surface,
+      int muted,
+      int accent,
+      boolean incomplete) {
+    Context c = parent.getContext();
+    int columns = block.rows.get(0).size();
+    int shown = Math.min(block.rows.size(), Math.min(11, 60 / columns));
+    LinearLayout box = new LinearLayout(c);
+    box.setOrientation(LinearLayout.VERTICAL);
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+    lp.setMargins(0, dp(c, 5), 0, dp(c, 9));
+    parent.addView(box, lp);
+    LinearLayout bar = new LinearLayout(c);
+    bar.setGravity(Gravity.CENTER_VERTICAL);
+    String info = columns + " 列 · " + (block.rows.size() - 1) + " 行";
+    if (incomplete || shown < block.rows.size()) info = "表格预览 · " + (shown - 1) + " 行";
+    TextView status = label(c, info, 13, muted);
+    status.setMinHeight(dp(c, 36));
+    status.setGravity(Gravity.CENTER_VERTICAL);
+    bar.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+    if (!incomplete) {
+      TextView copy = action(c, "复制表格", accent);
+      copy.setOnClickListener(v -> copy(c, block.text, "表格"));
+      bar.addView(copy);
+    }
+    box.addView(bar);
+    HorizontalScrollView scroller = new HorizontalScrollView(c);
+    scroller.setFillViewport(true);
+    scroller.setHorizontalScrollBarEnabled(true);
+    scroller.setScrollbarFadingEnabled(false);
+    scroller.setPadding(0, 0, 0, dp(c, 5));
+    scroller.setBackground(rounded(surface, 12, c));
+    scroller.setClipToOutline(true);
+    TableLayout table = new TableLayout(c);
+    table.setStretchAllColumns(true);
+    for (int r = 0; r < shown; r++) {
+      TableRow row = new TableRow(c);
+      if (r == 0) row.setBackgroundColor(0x186382c7);
+      else if (r % 2 == 0) row.setBackgroundColor(0x0c808898);
+      for (String value : block.rows.get(r)) {
+        TextView cell = label(c, "", 14, fg);
+        cell.setText(markdown(value));
+        cell.setMaxWidth(dp(c, 212));
+        cell.setMinWidth(dp(c, 70));
+        cell.setPadding(dp(c, 12), dp(c, 9), dp(c, 12), dp(c, 9));
+        if (r == 0) {
+          cell.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          cell.setAccessibilityHeading(true);
+        }
+        readingStyle(cell, accent);
+        row.addView(cell, new TableRow.LayoutParams(-2, -2));
+      }
+      table.addView(row);
+    }
+    scroller.addView(table, new FrameLayout.LayoutParams(-2, -2));
+    box.addView(scroller, new LinearLayout.LayoutParams(-1, -2));
+    TextView hint = label(c, "左右滑动查看其余列", 12, muted);
+    hint.setPadding(0, dp(c, 4), 0, 0);
+    hint.setVisibility(View.GONE);
+    box.addView(hint);
+    table.addOnLayoutChangeListener(
+        (view, l, t, r, b, oldL, oldT, oldR, oldB) ->
+            hint.setVisibility(r - l > scroller.getWidth() ? View.VISIBLE : View.GONE));
+  }
+
   static void renderMessage(
-      LinearLayout wrap, TextView body, String text, int fg, int surface, int muted, int accent) {
+      LinearLayout wrap,
+      TextView body,
+      String text,
+      int fg,
+      int surface,
+      int muted,
+      int accent,
+      boolean remotePreview) {
     Context c = wrap.getContext();
     // Bound view count and layout work for long histories. The reader gets the unmodified message.
     int end = MessageText.next(text, 0, 6000);
     String preview = text.substring(0, end);
     List<MessageText.Section> parts = MessageText.sections(preview);
     boolean clipped = end < text.length() || parts.size() > 14;
+    int tables = 0;
     body.setVisibility(View.GONE);
     for (int i = 0; i < Math.min(parts.size(), 14); i++) {
       MessageText.Section part = parts.get(i);
       String value = part.text(preview);
       if (part.code()) {
-        boolean incomplete = end < text.length() && part.to == end;
+        boolean incomplete = (remotePreview || end < text.length()) && part.to == end;
         LinearLayout block = new LinearLayout(c);
         block.setOrientation(LinearLayout.VERTICAL);
         block.setPadding(dp(c, 12), 0, dp(c, 12), dp(c, 10));
@@ -218,17 +369,31 @@ final class ChatUi {
           block.addView(open);
         }
       } else if (!value.trim().isEmpty()) {
-        TextView prose = i == 0 ? body : label(c, "", 16, fg);
-        prose.setVisibility(View.VISIBLE);
-        prose.setText(markdown(value));
-        prose.setLineSpacing(dp(c, 5), 1);
-        prose.setTextIsSelectable(true);
-        prose.setLinkTextColor(accent);
-        prose.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
-        if (i != 0) wrap.addView(prose);
+        List<ReadingBlocks.Block> blocks = ReadingBlocks.parse(value);
+        SpannableStringBuilder out = new SpannableStringBuilder();
+        ReadingBlocks.Type prev = null;
+        for (int j = 0; j < blocks.size(); j++) {
+          ReadingBlocks.Block partBlock = blocks.get(j);
+          if (partBlock.type == ReadingBlocks.Type.TABLE) {
+            proseView(wrap, out, fg, accent);
+            out = new SpannableStringBuilder();
+            if (++tables > 3) {
+              clipped = true;
+              break;
+            }
+            boolean incomplete =
+                (remotePreview || end < text.length()) && part.to == end && j == blocks.size() - 1;
+            table(wrap, partBlock, fg, surface, muted, accent, incomplete);
+            if (partBlock.rows.size() > Math.min(11, 60 / partBlock.rows.get(0).size()))
+              clipped = true;
+          } else appendProse(c, out, partBlock, prev, accent, muted);
+          prev = partBlock.type;
+        }
+        proseView(wrap, out, fg, accent);
+        if (tables > 3) break;
       }
     }
-    if (clipped) {
+    if (clipped && !remotePreview) {
       TextView more = action(c, "继续阅读完整消息", accent);
       more.setOnClickListener(v -> RichMessageActivity.open(c, text, false));
       wrap.addView(more);

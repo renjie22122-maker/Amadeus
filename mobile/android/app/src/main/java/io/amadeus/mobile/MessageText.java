@@ -113,6 +113,10 @@ final class MessageText {
   }
 
   static String html(String source, List<Section> sections, int from, int to) {
+    return html(source, sections, from, to, null);
+  }
+
+  static String html(String source, List<Section> sections, int from, int to, List<String> tables) {
     StringBuilder out = new StringBuilder();
     for (int i = 0; i < sections.size(); i++) {
       Section part = sections.get(i);
@@ -130,27 +134,7 @@ final class MessageText {
             .append("</code></pre></section>");
       } else {
         out.append("<div class='prose'>");
-        prose(
-            body,
-            (kind, text) -> {
-              String safe = escape(text);
-              switch (kind) {
-                case HEADING ->
-                    out.append("<b class='heading' role='heading' aria-level='2'>")
-                        .append(safe)
-                        .append("</b>");
-                case STRONG -> out.append("<strong>").append(safe).append("</strong>");
-                case CODE -> out.append("<code>").append(safe).append("</code>");
-                case LINK ->
-                    out.append("<a rel='noreferrer' href='")
-                        .append(safe)
-                        .append("'>")
-                        .append(safe)
-                        .append("</a>");
-                case MARKER -> out.append("<b class='marker'>").append(safe).append("</b>");
-                default -> out.append(safe);
-              }
-            });
+        ReadingBlocks.html(out, body, tables);
         out.append("</div>");
       }
     }

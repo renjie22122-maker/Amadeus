@@ -343,7 +343,7 @@ public class MainActivity extends Activity {
             == Configuration.UI_MODE_NIGHT_YES;
     bg = dark ? 0xff131314 : 0xfff9f9fc;
     fg = dark ? 0xffe9eaf0 : 0xff202124;
-    muted = dark ? 0xffa6abb7 : 0xff717680;
+    muted = dark ? 0xffb1b6c3 : 0xff596373;
     surface = dark ? 0xff26272a : 0xffe9edf5;
     accent = dark ? 0xffa8c7fa : 0xff3569b6;
     getWindow().setStatusBarColor(bg);
@@ -356,13 +356,6 @@ public class MainActivity extends Activity {
     root = vertical();
     root.setBackgroundColor(bg);
     setContentView(root);
-    root.setOnApplyWindowInsetsListener(
-        (view, insets) -> {
-          android.graphics.Insets system =
-              insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-          view.setPadding(system.left, system.top, system.right, system.bottom);
-          return insets;
-        });
     LinearLayout header = new LinearLayout(this);
     header.setGravity(Gravity.CENTER_VERTICAL);
     header.setPadding(dp(8), dp(6), dp(8), dp(6));
@@ -380,7 +373,8 @@ public class MainActivity extends Activity {
     heading.addView(model);
     heading.setPadding(dp(8), 0, 0, 0);
     heading.setOnClickListener(v -> models());
-    header.addView(heading, new LinearLayout.LayoutParams(0, dp(50), 1));
+    heading.setMinimumHeight(dp(48));
+    header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
     header.addView(icon("plus", "新对话", this::newChat));
     header.addView(icon("dots", "会话菜单", this::chatMenu));
     title.setOnLongClickListener(
@@ -397,7 +391,9 @@ public class MainActivity extends Activity {
     scroll.setFillViewport(true);
     scroll.setClipToPadding(false);
     messages = vertical();
-    messages.setPadding(dp(20), dp(12), dp(20), dp(20));
+    int screenDp = getResources().getConfiguration().screenWidthDp;
+    int inset = dp(Math.max(screenDp < 380 ? 14 : 18, (screenDp - 680) / 2));
+    messages.setPadding(inset, dp(10), inset, dp(16));
     scroll.addView(messages);
     FrameLayout timeline = new FrameLayout(this);
     timeline.addView(scroll);
@@ -500,6 +496,20 @@ public class MainActivity extends Activity {
     chips.setHorizontalScrollBarEnabled(false);
     chips.addView(choices);
     composer.addView(chips);
+    root.setOnApplyWindowInsetsListener(
+        (view, insets) -> {
+          android.graphics.Insets system =
+              insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+          view.setPadding(system.left, system.top, system.right, system.bottom);
+          int available =
+              getWindowManager().getCurrentWindowMetrics().getBounds().height()
+                  - system.top
+                  - system.bottom;
+          boolean compact = insets.isVisible(WindowInsets.Type.ime()) && available < dp(500);
+          chips.setVisibility(compact ? View.GONE : View.VISIBLE);
+          input.setMaxLines(compact ? 3 : 6);
+          return insets;
+        });
     busy();
     bottom.addView(composer);
     root.addView(bottom);
@@ -1123,6 +1133,8 @@ public class MainActivity extends Activity {
               data.optString("text") + (data.optBoolean("incomplete") ? "\n\n（回复未完成）" : ""),
               type.equals("user.message"),
               false,
+              !localMode && data.optBoolean("truncated") ? event.optLong("id") : 0,
+              data.optBoolean("incomplete"),
               retained,
               count);
           count++;
@@ -1137,6 +1149,8 @@ public class MainActivity extends Activity {
               text,
               false,
               true,
+              0,
+              false,
               retained,
               count);
           count++;
@@ -1153,12 +1167,20 @@ public class MainActivity extends Activity {
   }
 
   void reconcileMessage(
-      String key, String text, boolean user, boolean partial, Set<String> retained, int position) {
+      String key,
+      String text,
+      boolean user,
+      boolean partial,
+      long remoteId,
+      boolean incomplete,
+      Set<String> retained,
+      int position) {
+    if (remoteId > 0) key += ":preview";
     retained.add(key);
     View row = messageViews.get(key);
     if (row == null || (!partial && !text.equals(messageContents.get(key)))) {
       if (row != null) messages.removeView(row);
-      row = bubble(text, user, partial);
+      row = bubble(text, user, partial, remoteId, incomplete);
       messageViews.put(key, row);
       messageContents.put(key, text);
       messages.addView(row, Math.min(position, messages.getChildCount()));
@@ -1172,13 +1194,107 @@ public class MainActivity extends Activity {
     }
   }
 
-  View bubble(String text, boolean user, boolean partial) {
+  private AlertDialog readingDialog;
+  private AgentClient textClient;
+  private Future<?> textRequest;
+
+  private void closeReaderRequest() {
+    if (textClient != null) textClient.cancelRead();
+    if (textRequest != null) textRequest.cancel(true);
+    if (readingDialog != null) readingDialog.dismiss();
+    readingDialog = null;
+    textClient = null;
+    textRequest = null;
+  }
+
+  // A paired timeline contains bounded previews. Retrieve just this message on
+  // request, with the original selection frozen for the entire transfer.
+  private void openPairedText(long eventId, boolean incomplete) {
+    if (eventId <= 0
+        || localMode
+        || switching
+        || conversationId.isEmpty()
+        || !boundPair.equals(pairScope())) {
+      notice("会话已变化，请刷新后再读");
+      return;
+    }
+    closeReaderRequest();
+    final String selected = conversationId;
+    final int generation = selectionGeneration;
+    final AgentClient client;
+    try {
+      client = new AgentClient(this).freeze();
+    } catch (Exception e) {
+      notice("无法连接已配对电脑，请检查连接");
+      return;
+    }
+    textClient = client;
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle("正在读取全文")
+            .setMessage("正在从已配对的电脑载入这条消息…")
+            .setNegativeButton("取消", (d, w) -> closeReaderRequest())
+            .setOnCancelListener(d -> closeReaderRequest())
+            .create();
+    readingDialog = dialog;
+    dialog.show();
+    textRequest =
+        refreshNetwork.submit(
+            () -> {
+              try {
+                int[] pages = {0};
+                String text =
+                    RemoteText.read(
+                        selected,
+                        eventId,
+                        path -> {
+                          JSONObject response = client.call(path, null);
+                          int page = ++pages[0];
+                          runOnUiThread(
+                              () -> {
+                                if (dialog == readingDialog && dialog.isShowing())
+                                  dialog.setMessage("已读取 " + page + " 段，正在整理正文…");
+                              });
+                          return response;
+                        });
+                runOnUiThread(
+                    () -> {
+                      if (client != textClient) return;
+                      closeReaderRequest();
+                      if (!visible
+                          || isFinishing()
+                          || isDestroyed()
+                          || localMode
+                          || generation != selectionGeneration
+                          || !selected.equals(conversationId)
+                          || !client.matchesCurrent()) return;
+                      RichMessageActivity.open(
+                          this, text + (incomplete ? "\n\n（回复未完成）" : ""), false);
+                    });
+              } catch (Exception e) {
+                runOnUiThread(
+                    () -> {
+                      if (client != textClient) return;
+                      closeReaderRequest();
+                      if (!visible
+                          || isFinishing()
+                          || isDestroyed()
+                          || generation != selectionGeneration) return;
+                      notice("未能读取全文，请检查连接或在任务进度中分段阅读历史。");
+                    });
+              }
+            });
+  }
+
+  View bubble(String text, boolean user, boolean partial, long remoteId, boolean incomplete) {
     LinearLayout wrap = vertical();
-    wrap.setPadding(user ? dp(36) : 0, dp(10), 0, dp(14));
+    wrap.setPadding(user ? dp(26) : 0, dp(9), 0, dp(user ? 12 : 7));
     TextView body = label("", 16, fg);
     body.setTag("message-body");
     body.setText(partial ? text : user ? ChatUi.markdown(text) : "");
-    body.setLineSpacing(dp(5), 1);
+    body.setLineSpacing(dp(3), 1.08f);
+    body.setLinkTextColor(accent);
+    body.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
     body.setTextIsSelectable(true);
     body.setMovementMethod(LinkMovementMethod.getInstance());
     if (user) {
@@ -1190,9 +1306,16 @@ public class MainActivity extends Activity {
       author.setPadding(0, 0, 0, dp(10));
       wrap.addView(author);
     }
-    wrap.addView(body);
+    wrap.addView(body, new LinearLayout.LayoutParams(user ? -2 : -1, -2));
+    if (!user && !partial)
+      ChatUi.renderMessage(wrap, body, text, fg, surface, muted, accent, remoteId > 0);
+    if (remoteId > 0) {
+      TextView read = ChatUi.action(this, "从电脑读取全文  ›", accent);
+      read.setOnClickListener(v -> openPairedText(remoteId, incomplete));
+      wrap.addView(read);
+      return wrap;
+    }
     if (!user && !partial) {
-      ChatUi.renderMessage(wrap, body, text, fg, surface, muted, accent);
       LinearLayout options = new LinearLayout(this);
       TextView copy = ChatUi.action(this, "复制", muted),
           read = ChatUi.action(this, "完整排版", accent),
@@ -1227,8 +1350,11 @@ public class MainActivity extends Activity {
                         }
                       })
                   .show());
-      options.addView(copy);
+      options.setGravity(Gravity.CENTER_VERTICAL);
+      read.setText("阅读全文");
+      read.setContentDescription("以阅读模式查看完整回复");
       options.addView(read);
+      options.addView(copy);
       options.addView(more);
       wrap.addView(options);
     }
@@ -1252,6 +1378,7 @@ public class MainActivity extends Activity {
     }
     lastSelectionAt = now;
     selectionKey = key;
+    closeReaderRequest();
     selectionGeneration++;
     if (refreshJob != null) refreshJob.cancel(true);
     if (refreshClient != null) refreshClient.cancelRead();
@@ -2274,6 +2401,7 @@ public class MainActivity extends Activity {
 
   @Override
   protected void onPause() {
+    closeReaderRequest();
     visible = false;
     handler.removeCallbacks(poll);
     super.onPause();

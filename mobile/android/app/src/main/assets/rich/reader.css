@@ -1,0 +1,349 @@
+/* Offline message reader. Keep long content inside its own scroller. */
+:root {
+  color-scheme: light;
+  --bg: #fafafd;
+  --fg: #232638;
+  --muted: #525b72;
+  --accent: #305fa6;
+  --soft: #e9eef9;
+  --paper: #fff;
+  --rule: #dedfea;
+  --ink: #171a2a;
+}
+:root.dark {
+  color-scheme: dark;
+  --bg: #11131b;
+  --fg: #e5e7f1;
+  --muted: #bbc1d5;
+  --accent: #a8c7fa;
+  --soft: #222e40;
+  --paper: #1a1d29;
+  --rule: #373b50;
+  --ink: #f7f7fe;
+}
+* {
+  box-sizing: border-box;
+}
+html {
+  color: var(--fg);
+  background: var(--bg);
+}
+body {
+  margin: 0 auto;
+  max-width: 43em;
+  padding: 14px clamp(14px, 5vw, 30px) 48px;
+  font:
+    17px/1.78 system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+  line-break: strict;
+}
+body.preview {
+  padding: 0;
+  max-width: none;
+}
+iframe {
+  display: block;
+  width: 100%;
+  height: 100vh;
+  border: 0;
+  background: white;
+}
+p,
+.raw {
+  white-space: pre-wrap;
+}
+p,
+ul,
+ol,
+section,
+blockquote,
+.table-scroll {
+  margin: 0.84em 0;
+}
+body > :first-child,
+.prose > :first-child,
+li > :first-child,
+blockquote > :first-child {
+  margin-top: 0;
+}
+.prose > :last-child,
+li > :last-child,
+blockquote > :last-child {
+  margin-bottom: 0;
+}
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  line-height: 1.42;
+  margin: 1.35em 0 0.5em;
+  color: var(--ink);
+  font-weight: 700;
+  text-wrap: pretty;
+}
+h1 {
+  font-size: 1.46em;
+}
+h2 {
+  font-size: 1.27em;
+}
+h3 {
+  font-size: 1.12em;
+}
+h4,
+h5,
+h6 {
+  font-size: 1em;
+}
+h5,
+h6 {
+  color: var(--muted);
+}
+h1 + p,
+h2 + p,
+h3 + p,
+h4 + p,
+h5 + p,
+h6 + p {
+  margin-top: 0;
+}
+strong {
+  font-weight: 700;
+  color: var(--ink);
+}
+hr {
+  margin: 1.4em 0;
+  border: none;
+  border-top: 1px solid var(--rule);
+}
+a,
+.marker {
+  color: var(--accent);
+}
+a {
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+}
+a:focus-visible,
+button:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+ul,
+ol {
+  padding-inline-start: 1.65em;
+}
+ul {
+  padding-inline-start: 1.27em;
+}
+ul ul,
+ol ol,
+ul ol,
+ol ul {
+  margin: 0.2em 0;
+}
+li {
+  margin: 0.34em 0;
+  padding-inline-start: 0.07em;
+}
+li::marker {
+  color: var(--accent);
+  font-weight: 600;
+}
+blockquote {
+  padding: 0.55em 0.8em;
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 0 9px 9px 0;
+  color: var(--muted);
+  background: var(--soft);
+  font-size: 0.97em;
+}
+code,
+pre {
+  font:
+    0.88em/1.62 ui-monospace,
+    monospace;
+  tab-size: 4;
+}
+.prose code {
+  background: var(--soft);
+  border-radius: 4px;
+  padding: 0.1em 0.25em;
+  white-space: pre-wrap;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+pre {
+  margin: 0;
+}
+.raw {
+  overflow-wrap: anywhere;
+  font-size: 0.93em;
+}
+section,
+.table-scroll {
+  background: var(--paper);
+  border-radius: 12px;
+  border: 1px solid var(--rule);
+}
+section {
+  padding-bottom: 1px;
+}
+header {
+  display: flex;
+  align-items: center;
+  min-height: 46px;
+  padding: 0 4px 0 12px;
+  gap: 2px;
+  font-size: 0.84em;
+  color: var(--muted);
+  line-height: 1.4;
+  user-select: none;
+}
+section > header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--paper);
+  border-bottom: 1px solid var(--rule);
+  border-radius: 12px 12px 0 0;
+}
+header span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+header a,
+header button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  background: none;
+  border: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  padding: 0 8px;
+  min-width: 44px;
+  min-height: 46px;
+  max-width: 48%;
+  cursor: pointer;
+  text-align: center;
+}
+header button[aria-pressed='true'] {
+  background: var(--soft);
+  border-radius: 8px;
+}
+section pre,
+.table-scroll,
+.katex-display {
+  overflow-x: auto;
+  max-width: 100%;
+  overscroll-behavior-x: contain;
+}
+section pre {
+  padding: 12px 13px;
+  direction: ltr;
+  white-space: pre;
+  line-break: auto;
+  overflow-wrap: normal;
+}
+section code {
+  font: inherit;
+}
+section.wrap pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.table-actions {
+  margin-top: 0.8em;
+  padding-left: 2px;
+}
+.table-actions + .table-scroll {
+  margin-top: 0;
+}
+.table-scroll {
+  font-size: 0.9em;
+  line-height: 1.58;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+th,
+td {
+  min-width: 6.2em;
+  padding: 0.65em 0.75em;
+  vertical-align: top;
+  text-align: left;
+  border-right: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+}
+.compact th,
+.compact td {
+  min-width: 4.15em;
+  padding-inline: 0.5em;
+  /* Keep short labels intact when Android scales up text. Only the table scrolls. */
+  word-break: keep-all;
+  overflow-wrap: normal;
+}
+th:last-child,
+td:last-child {
+  border-right: 0;
+}
+tbody tr:last-child td {
+  border-bottom: 0;
+}
+th {
+  color: var(--ink);
+  font-weight: 650;
+  background: var(--soft);
+}
+tbody tr:nth-child(even) {
+  background: var(--bg);
+}
+.katex {
+  font-size: 1.07em;
+}
+.katex-display {
+  margin: 0.75em 0;
+  padding: 0.45em 0;
+}
+.katex-display > .katex {
+  width: max-content;
+  min-width: 100%;
+}
+.katex-display .katex-html {
+  padding: 1px 4px;
+}
+.katex-inline-scroll {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  padding: 3px 0;
+  overflow-x: auto;
+}
+@media (max-width: 350px) {
+  body {
+    padding-inline: 12px;
+  }
+  h1 {
+    font-size: 1.32em;
+  }
+  h2 {
+    font-size: 1.18em;
+  }
+  th,
+  td {
+    min-width: 5.8em;
+    padding: 0.55em;
+  }
+}
