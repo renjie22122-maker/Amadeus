@@ -577,7 +577,7 @@ export function App() {
     }
     if (id === 'board') {
       const board = primaryPlan(detail);
-      if (board?.tasks.length) {
+      if (board) {
         stick.current = false;
         inspectTaskBoard({ boardId: board.id });
       } else notify(zh ? '此对话暂无任务板。' : 'No board in this conversation.');

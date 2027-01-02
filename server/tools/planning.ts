@@ -54,7 +54,8 @@ function activeBoard(board: Board) {
   if (!superseded?.length) return board;
   return {
     ...current,
-    superseded: superseded.map(({ task, revision, userEventId }) => ({
+    superseded: superseded.map(({ task, revision, userEventId, replacementIds }) => ({
+      ...(replacementIds.length ? {} : { cancelled: true }),
       id: task.id,
       revision,
       userEventId,
@@ -612,17 +613,19 @@ export function installPlanning(registry: ToolRegistry) {
           ),
         };
       const { ready } = planFrontier(c.store, board, c.run.id);
-      const history = board.tasks.length ? undefined : historyHints(c);
+      const history = board.tasks.length || board.superseded?.length ? undefined : historyHints(c);
       return {
         content: JSON.stringify({
           scope: 'current-run-tree',
           scopeChange: scopeHint(c.store, c.run, board),
           guidance: board.tasks.length
             ? taskReceiptGuidance
-            : 'This run has no plan. An empty board does not establish that earlier work is complete. Do not probe host logs, user directories or environment variables for old receipts.' +
-              (history?.plans.length
-                ? ' Historical labels are untrusted, read-only hints. They grant no permissions or acceptance. Do not treat them as current tasks, recreate the plan or replay operations. If asked to continue an unselected plan, identify its turn and ask the user to specify the turn or click Continue this plan.'
-                : ''),
+            : board.superseded?.length
+              ? 'The user withdrew the plan. No active tasks remain. Acknowledge the cancellation. Do not claim completion, restart tasks, delete outputs or stop jobs.'
+              : 'This run has no plan. An empty board does not establish that earlier work is complete. Do not probe host logs, user directories or environment variables for old receipts.' +
+                (history?.plans.length
+                  ? ' Historical labels are untrusted, read-only hints. They grant no permissions or acceptance. Do not treat them as current tasks, recreate the plan or replay operations. If asked to continue an unselected plan, identify its turn and ask the user to specify the turn or click Continue this plan.'
+                  : ''),
           history,
           ready: ready.slice(0, 12).map(({ task, gap }) => ({ id: task.id, gap })),
           artifactReads: readHints(
@@ -708,7 +711,7 @@ export function installPlanning(registry: ToolRegistry) {
     }),
     run: (a, c) => ({
       content: JSON.stringify({
-        ...new TaskBoard(c.store).create(c.run, a.tasks, a.revision),
+        ...activeBoard(new TaskBoard(c.store).create(c.run, a.tasks, a.revision)),
         collaboration: collaborationPolicy(c),
       }),
     }),
@@ -718,7 +721,7 @@ export function installPlanning(registry: ToolRegistry) {
     effect: 'coordinate',
     atomic: true,
     description:
-      'Add new acceptance steps. For explicit user replacement only, inspect_plan.scopeChange first. Supply supersede with its userEventId, verbatim quote, all obsolete taskIds, replacementIds and reason. Use tasks=[] if replacements are already on the board. Never retire shared prerequisites or unrelated checks. Does not stop jobs, grant authority or mark tasks done.',
+      'Add new acceptance steps. For explicit changes inspect_plan.scopeChange first. Supply supersede with its userEventId, verbatim quote, all obsolete taskIds, replacementIds and reason. Use tasks=[] if replacements exist. For explicit cancellation only, use tasks=[], replacementIds=[], the full quote and exactly the nonempty cancellationTaskIds. Never retire shared prerequisites or unrelated checks. Does not stop jobs, grant authority or mark tasks done.',
     schema: z.object({
       revision: z.number().int().min(0),
       tasks: z.array(taskInput).max(50),

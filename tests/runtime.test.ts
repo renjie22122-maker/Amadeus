@@ -4298,6 +4298,269 @@ test('steered delivery reconciles the old branch before another final answer wit
   }
 });
 
+test('continuous board resumes in place after ordinary repairs stall and verifies existing work before delivery', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'auto-board-'));
+  await writeFile(join(root, 'draft.txt'), 'existing artifact');
+  let resumed = 0;
+  const f = await setup({
+    complete: async (req) => {
+      const advice = req.messages.findLast((m) =>
+        m.content.includes('[Host automatic plan continuation'),
+      );
+      if (!advice && !resumed) return result('Stopping at a partial draft.');
+      const call = (name: string, args: object) =>
+        result('', [{ id: 'resume-' + resumed, name, arguments: args }]);
+      resumed++;
+      if (resumed === 1) {
+        assert.match(advice!.content, /"focus":"artifact"/);
+        assert.match(advice!.content, /"path":"draft.txt","observed":true/);
+        return call('read_file', { path: 'draft.txt' });
+      }
+      if (resumed === 2 || resumed === 4) {
+        const read = f.store.events('chat').findLast((e) => e.type === 'tool.completed')!;
+        const board = f.store.get<any>('task-board', read.runId!);
+        return call('update_task', {
+          id: resumed === 2 ? 'artifact' : 'finish',
+          revision: board.revision,
+          status: 'done',
+          evidence: [read.id],
+        });
+      }
+      if (resumed === 3) return call('read_clock', {});
+      return result('Artifacts checked and the remaining task finished.');
+    },
+  });
+  try {
+    f.store.put('project', { id: 'p', folders: [root] });
+    f.store.put('conversation', {
+      ...f.store.get<any>('conversation', 'chat'),
+      permission: 'auto',
+      continuousReview: true,
+      projectId: 'p',
+    });
+    const run = f.runtime.start('chat', 'Check the existing artifact then report the clock.', 13);
+    const task = {
+      owner: null,
+      status: 'pending',
+      note: '',
+      acceptance: 'Read the file',
+      evidence: [],
+      dependsOn: [],
+    };
+    f.store.put('task-board', {
+      id: run.id,
+      revision: 1,
+      tasks: [
+        { ...task, id: 'artifact', title: 'Check draft', artifacts: ['draft.txt'] },
+        {
+          ...task,
+          id: 'finish',
+          title: 'Read clock',
+          acceptance: 'Record the time',
+          dependsOn: ['artifact'],
+        },
+      ],
+    });
+    await until(() => !f.runtime.active('chat'));
+    const completed = f.store.runHeader(run.id);
+    assert.equal(completed.status, 'completed', completed.error ?? undefined);
+    assert.equal(f.store.runMetadata('chat').length, 1);
+    const events = f.store.events('chat');
+    assert.equal(events.filter((e) => e.type === 'user.message').length, 1);
+    assert.equal(events.filter((e) => e.type === 'assistant.message' && e.data.final).length, 1);
+    assert.equal(
+      events.filter((e) => e.type === 'assistant.message' && e.data.incomplete).length,
+      0,
+    );
+    assert.deepEqual(
+      events
+        .filter((e) => e.type === 'plan.autocontinue')
+        .map((e) => [e.data.taskId, e.data.remaining, e.data.observed]),
+      [['artifact', 2, 1]],
+    );
+    assert.deepEqual(
+      events.filter((e) => e.type === 'tool.started').map((e) => e.data.name),
+      ['read_file', 'update_task', 'read_clock', 'update_task'],
+    );
+    assert.equal(f.store.get<any>('task-board', run.id).tasks[0].verification.status, 'checked');
+    assert.equal(await readFile(join(root, 'draft.txt'), 'utf8'), 'existing artifact');
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
+test('continuous board stops without inventing progress and respects explicit model step caps', async () => {
+  for (const cap of [2, 15]) {
+    const f = await setup({ complete: async () => result('Premature answer.') });
+    try {
+      f.store.put('conversation', {
+        ...f.store.get<any>('conversation', 'chat'),
+        permission: 'auto',
+        continuousReview: true,
+      });
+      const run = f.runtime.start('chat', 'Finish the plan.', cap);
+      f.store.put('task-board', {
+        id: run.id,
+        revision: 1,
+        tasks: [
+          {
+            id: 'step',
+            title: 'Check',
+            acceptance: 'Read files',
+            owner: null,
+            status: 'pending',
+            evidence: [],
+            dependsOn: [],
+          },
+        ],
+      });
+      await until(() => !f.runtime.active('chat'));
+      const stopped = f.store.runHeader(run.id);
+      assert.equal(stopped.status, 'interrupted');
+      assert.equal(stopped.termination?.code, 'PLAN_INCOMPLETE');
+      assert.ok(stopped.modelCalls <= Math.min(6, cap));
+      assert.equal(f.store.eventsForRun(run.id, ['plan.autocontinue']).length, cap === 2 ? 0 : 1);
+      assert.equal(f.store.runMetadata('chat').length, 1);
+    } finally {
+      await f.runtime.shutdown();
+      f.store.close();
+    }
+  }
+});
+
+test('continuous board exits a repeated read loop once with matching observations and no replay', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'board-read-'));
+  await writeFile(join(root, 'result.txt'), 'ready');
+  let calls = 0,
+    recovered = false;
+  const f = await setup({
+    complete: async (req) => {
+      calls++;
+      if (recovered) return result('Verified.');
+      const hint = req.messages.findLast((m) =>
+        m.content.includes('[Host automatic plan continuation'),
+      );
+      if (!hint && calls < 14)
+        return result('', [
+          { id: 'read-' + calls, name: 'read_file', arguments: { path: 'result.txt' } },
+        ]);
+      assert.match(hint?.content ?? '', /Stop the repeated read loop/);
+      const e = f.store.events('chat').findLast((e) => e.type === 'tool.completed')!;
+      assert.ok(hint!.content.includes('"readEvent":' + e.id));
+      recovered = true;
+      return result('', [
+        {
+          id: 'commit',
+          name: 'update_task',
+          arguments: { id: 'check', revision: 1, status: 'done', evidence: [e.id] },
+        },
+      ]);
+    },
+  });
+  try {
+    f.store.put('project', { id: 'p', folders: [root] });
+    f.store.put('conversation', {
+      ...f.store.get<any>('conversation', 'chat'),
+      permission: 'auto',
+      continuousReview: true,
+      projectId: 'p',
+    });
+    const run = f.runtime.start('chat', 'Check existing result.txt.', 16);
+    f.store.put('task-board', {
+      id: run.id,
+      revision: 1,
+      tasks: [
+        {
+          id: 'check',
+          title: 'Observe',
+          acceptance: 'Read the result',
+          artifacts: ['result.txt'],
+          owner: null,
+          status: 'pending',
+          evidence: [],
+          dependsOn: [],
+        },
+      ],
+    });
+    await until(() => !f.runtime.active('chat'));
+    const stopped = f.store.runHeader(run.id);
+    assert.equal(stopped.status, 'completed', stopped.error ?? undefined);
+    const [continuation] = f.store.eventsForRun(run.id, ['plan.autocontinue']);
+    assert.deepEqual(continuation.data.repeatedReads, ['read_file']);
+    assert.deepEqual(
+      f.store
+        .events('chat')
+        .filter((e) => e.id > continuation.id && e.type === 'tool.started')
+        .map((e) => e.data.name),
+      ['update_task'],
+    );
+  } finally {
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
+test('named cancellation is reconciled before the next model call, leaving unrelated work live', async () => {
+  let calls = 0,
+    release!: () => void;
+  const wait = new Promise<void>((r) => (release = r));
+  const f = await setup({
+    complete: async (req) => {
+      calls++;
+      const call = (name: string, args: object) =>
+        result('', [{ id: 'cancel-' + calls, name, arguments: args }]);
+      if (calls === 1)
+        return call('create_plan', {
+          revision: 0,
+          tasks: [
+            { id: 'export', title: '导出 PDF', acceptance: 'PDF file' },
+            { id: 'time', title: '核对时间', acceptance: 'Read the clock' },
+          ],
+        });
+      if (calls === 2) {
+        await wait;
+        return result('Old draft');
+      }
+      if (calls === 3) {
+        assert.ok(req.messages.some((m) => m.content.includes('"cancelled":["export"]')));
+        return call('read_clock', {});
+      }
+      if (calls === 4) {
+        const e = f.store.events('chat').findLast((e) => e.type === 'tool.completed')!;
+        return call('update_task', { revision: 2, id: 'time', status: 'done', evidence: [e.id] });
+      }
+      return result('PDF export cancelled, time checked.');
+    },
+  });
+  try {
+    f.store.put('conversation', {
+      ...f.store.get<any>('conversation', 'chat'),
+      permission: 'auto',
+      continuousReview: true,
+    });
+    const run = f.runtime.start('chat', '导出 PDF，再核对时间。', 8);
+    await until(() => calls === 2);
+    f.runtime.steer('chat', '取消导出 PDF，其他任务继续');
+    release();
+    await until(() => !f.runtime.active('chat'));
+    const final = f.store.runHeader(run.id);
+    assert.equal(final.status, 'completed', final.error ?? undefined);
+    const b = f.store.get<any>('task-board', run.id);
+    assert.deepEqual(
+      b.tasks.map((t: any) => t.id),
+      ['time'],
+    );
+    assert.deepEqual(b.superseded[0].replacementIds, []);
+    assert.equal(b.superseded[0].task.status, 'pending');
+    assert.equal(calls, 5);
+  } finally {
+    release();
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
 test('unfinished plan keeps its board and stops repeated unchanged completion checks', async () => {
   const f = await setup({ complete: async () => result('Stage result; more remains.') });
   try {

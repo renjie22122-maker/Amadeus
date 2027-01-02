@@ -9,6 +9,7 @@ const steps = new Set([
   'context.compacting',
   'context.compacted',
   'cognitive.intervention',
+  'plan.autocontinue',
   'unattended.wait',
   'unattended.wake',
   'deferred.checked',

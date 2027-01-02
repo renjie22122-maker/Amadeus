@@ -26,12 +26,20 @@ test('command controls distinguish host review from isolation and test only save
       import {createRoot} from 'react-dom/client';
       import {SettingsPage} from './src/pages/Settings';
       import {SecurityControl} from './src/components/SecurityControl';
+      import {Activity} from './src/components/Message';
       const settings={commandBackend:'approval-host',mcp:[],embedding:{},profiles:[],defaultProfileId:'',editVersion:'1'};
       const root=createRoot(document.getElementById('root'));
       root.render(<SettingsPage settings={settings} initialSection="execution" language="zh" t={s=>s}
         notify={text=>window.notice=text} refresh={async()=>{}}/>);
       window.chat=policy=>root.render(<SecurityControl zh={false} settings={{...settings,hostCommandPolicy:policy}}
-          conversation={{permission:'trusted',projectId:'demo'}} onChange={()=>{}}/>);`,
+          conversation={{permission:'trusted',projectId:'demo'}} onChange={()=>{}}/>);
+      window.continuous=zh=>root.render(<>
+        <Activity zh={zh} t={s=>s} events={['scope','handoff','work','verify'].map((action,id)=>({
+          id,type:'plan.autocontinue',createdAt:1,data:{action,attempt:id+1,checked:2,remaining:3,taskId:'asset-'.repeat(12)}
+        }))}/>
+        <SecurityControl zh={zh} settings={settings}
+          conversation={{permission:'auto',continuousReview:true,projectId:'demo'}} onChange={()=>{}}/>
+      </>);`,
       resolveDir: process.cwd(),
       loader: 'tsx',
     },
@@ -159,5 +167,34 @@ test('command controls distinguish host review from isolation and test only save
   await page.evaluate('window.chat("deny")');
   await expect(page.locator('.execution-guard')).toContainText('blocked in every chat');
   await expect(page.locator('option[value="approval-host"]')).toHaveJSProperty('disabled', true);
+  for (const zh of [true, false]) {
+    await page.evaluate((locale) => (window as any).continuous(locale), zh);
+    const activity = page.locator('.activity');
+    await expect(activity.locator('.activity-preview')).toContainText(
+      zh
+        ? '自动接续 #4 · 核验已有产物 · 剩余 3 项 · 已核对 2 项'
+        : 'Auto-continue #4 · Check existing outputs · 3 remaining · 2 checked',
+    );
+    await activity.locator(':scope > summary').click();
+    const labels = activity.locator('.plan-step-label');
+    await expect(labels).toHaveCount(4);
+    await expect(labels.first()).toContainText(zh ? '核对最新目标' : 'Check the latest goal');
+    await expect(labels.nth(1)).toContainText(zh ? '接手未完成' : 'Pick up unfinished');
+    await expect(labels.nth(2)).toContainText(zh ? '继续未完成' : 'Continue open work');
+    assert.ok(
+      await labels.evaluateAll((els) => els.every((el) => el.scrollWidth <= el.clientWidth + 1)),
+    );
+    await activity.locator(':scope > summary').click();
+    await permissions.click();
+    const panel = page.locator('.security-control');
+    await expect(panel.getByRole('switch')).toBeChecked();
+    await expect(panel).toContainText(
+      zh ? '自动接续可执行的任务' : 'this run’s permissions and budget',
+    );
+    await expect(panel).toContainText(
+      zh ? '不会唤醒历史任务' : 'manually stopped work stay stopped',
+    );
+    await page.keyboard.press('Escape');
+  }
   assert.deepEqual(errors, []);
 });

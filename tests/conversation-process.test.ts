@@ -46,10 +46,11 @@ test('incomplete output and latest final remain visible', () => {
 test('automatic continuations can be folded before and after delivery', () => {
   const events = [
     event(1, 'model.output_continuation', { attempt: 1, limit: 8, reason: 'length' }),
-    event(2, 'assistant.message', { final: true }),
+    event(2, 'plan.autocontinue', { action: 'verify', taskId: 'asset' }),
+    event(3, 'assistant.message', { final: true }),
   ];
-  assert.deepEqual([...collapsibleProcess(events, [{ id: 'r', status: 'running' }])], [1]);
-  assert.deepEqual([...collapsibleProcess(events, [{ id: 'r', status: 'completed' }])], [1]);
+  for (const status of ['running', 'interrupted', 'completed'])
+    assert.deepEqual([...collapsibleProcess(events, [{ id: 'r', status }])], [1, 2]);
 });
 
 test('completed run folds approval cards including pending ones, preserving questions and user chronology', () => {

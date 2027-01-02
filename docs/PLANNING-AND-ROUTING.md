@@ -26,6 +26,14 @@ The board keeps superseded branches and evidence in its scope history. Only acti
 
 At delivery the coordinator checks the whole active plan. It can wait up to ten minutes per active assignment and wake early for new input. A timeout preserves all delivery checks. New milestones can renew long-running repair attempts. Edits to notes and elapsed time alone cannot. For eligible local team runs interrupted by an unfinished plan, select the prior board once members have stopped to recheck the work in a new turn. The original turn stays intact.
 
+## Withdrawing tasks and continuous review
+
+During a live turn, use an explicit instruction such as “Cancel the export task, continue the rest” with a unique task title or ID. “Cancel remaining tasks” preserves accepted work. At the next safe input boundary, the host checks the current board, owners and in-flight actions. An unambiguous withdrawal moves the named branch and its dedicated checks and delivery steps into scope history. Ambiguous names, shared dependencies and unsettled operations require reconciliation. This does not terminate processes, delete files or bypass approvals.
+
+With continuous review enabled, a local run can continue on its existing board when ordinary corrections still leave work open. The host selects a dependency-ready item, checks declared artifacts against recent read receipts when available and can suggest a handoff from a finished worker. File presence alone cannot close a task. Semantic and independent review requirements remain in force. Run activity shows the selected task and remaining count.
+
+Continuation may incur model charges within the original permissions, step, time and cost limits. It is capped at eight interventions per ten minutes and one hundred per run. Notes, elapsed time and duplicate reads do not renew progress. No progress, required human decisions and exhausted limits can still pause the run. Historical interruptions and manual stops stay inactive. Scheduled jobs and external chats retain their own wake policies.
+
 ## Recovery and evaluation
 
 Opt-in team automation can recover inspected read-only members, add bounded workers, retire idle host-created workers and transfer coordinator roles. Reservations and role revisions fence duplicate/stale mutations. Unknown write outcomes are not automatically reassigned.

@@ -84,16 +84,18 @@ export function compareReview(previous: Snapshot, current: Snapshot, sameAction:
   return 'messages';
 }
 
+export function stopInstruction(text: string) {
+  return /^(?:(?:please\s+)?(?:stop|pause|cancel|abort)(?:\s+(?:now|this|it|the task|the command|everything))?|(?:请|现在|立即|马上|先|全部|给我)*(?:停|停下|暂停|停止|取消|终止|别执行|不要执行|不要继续|别继续|不要运行)(?:当前|这个|所有|全部)?(?:任务|操作|命令|执行|运行|生成)?(?:一下|吧)?)[\s。！!.,，]*$/i.test(
+    text.trim(),
+  );
+}
+
 export function updatedInstructions(initial: Snapshot, snapshot: Snapshot) {
   const additions = snapshot.events.slice(initial.events.length);
   const texts = additions.map((e) => String(e.data.content || e.data.text || ''));
   // Only unambiguous, standalone stop instructions short-circuit review.
   // The reviewer evaluates scoped restrictions together with the full request.
-  const stopped = texts.some((text) =>
-    /^(?:(?:please\s+)?(?:stop|pause|cancel|abort)(?:\s+(?:now|this|it|the task|the command|everything))?|(?:请|现在|立即|马上|先|全部|给我)*(?:停|停下|暂停|停止|取消|终止|别执行|不要执行|不要继续|别继续|不要运行)(?:当前|这个|所有|全部)?(?:任务|操作|命令|执行|运行|生成)?(?:一下|吧)?)[\s。！!.,，]*$/i.test(
-      text.trim(),
-    ),
-  );
+  const stopped = texts.some(stopInstruction);
   // selectReviewMessages always keeps the last 12 with at most 5000 characters
   // each. Do not silently lose a newly appended restriction outside that window.
   const incomplete = texts.length > 12 || texts.some((s) => s.length > 5000 || !s.trim());

@@ -8,7 +8,14 @@ import { uiStyles } from './ui-styles.js';
 async function openBoard(
   t: TestContext,
   scenario:
-    'history' | 'multiple' | 'paged' | 'review' | 'supplement' | 'live' | 'rescope' = 'history',
+    | 'history'
+    | 'multiple'
+    | 'paged'
+    | 'review'
+    | 'supplement'
+    | 'live'
+    | 'rescope'
+    | 'cancelled' = 'history',
 ) {
   const edge = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
   let browser;
@@ -71,6 +78,15 @@ async function openBoard(
                  task:{...task,id:'publish',title:'Publish to '+ 'X'.repeat(250),status:'done'}}
               ]},
             previousTaskBoards:[{...board,superseded:[{...entry,userEventId:4,revision:8,reason:'Previous goal',task:{...task,id:'legacy',title:'Old request'}}]}]};
+        }
+        if (${scenario === 'cancelled'}) {
+          const entry={userEventId:27,revision:14,reason:'User cancelled delivery',replacementIds:[],
+            task:{...task,id:'withdrawn',title:'Cancelled export',status:'blocked',evidence:[24]}};
+          const cancelled={...current,tasks:[],canRecheck:true,canSupplement:true,modelReviewEnabled:true,
+            previousVerified:1,superseded:[entry]};
+          detail={...detail,taskBoard:cancelled};
+          window.changeTurn=()=>{detail={...detail, taskBoard:{id:'empty',revision:0,tasks:[]},
+            previousTaskBoards:[cancelled,board], runs:[prior,recent,{...recent,id:'empty'}]};mount()};
         }
         window.reviews=[];
         async function review(id, automatic,revision,supplement) {
@@ -241,6 +257,43 @@ test('scope changes preserve evidence outside active counts, actions and task sh
   await page.evaluate(() => (window as any).inspect({ boardId: 'new', taskId: 'proof' }));
   await expect(board.locator('[data-task-id="proof"] > summary')).toBeFocused();
   await expect(archive).toHaveJSProperty('open', false);
+  assert.deepEqual(await page.evaluate(() => [(window as any).sent, (window as any).reviews]), [
+    [],
+    [],
+  ]);
+});
+
+test('fully cancelled plans retain history across turns without completion counts or review actions', async (t) => {
+  const page = await openBoard(t, 'cancelled');
+  if (!page) return;
+  const board = page.locator('details.task-board');
+  const summary = board.locator(':scope > summary');
+  const changes = board.locator('.task-board-changes');
+  const link = page.locator('.task-progress-toggle');
+  for (const prior of [false, true]) {
+    if (prior) await page.evaluate(() => (window as any).changeTurn());
+    await expect(summary).toContainText(prior ? '此前计划变更' : '任务计划');
+    await expect(summary).toContainText('已取消 1 项');
+    await expect(link).toContainText('已取消 1 项');
+    await expect(link).not.toContainText('0/0');
+    await expect(page.locator('.task-progress-counts')).toHaveCount(0);
+    await link.click();
+    await expect(page.locator('.task-progress-panel')).toContainText('已无活动任务');
+    await page.locator('.task-progress-details').click();
+    await expect(summary).toBeFocused();
+    await expect(board).not.toContainText(/已完成|全部 0 项|1\/0|0\/0|改为 ·|已替换/);
+    await expect(
+      board.locator('.task-board-action, .task-board-review, .task-board-row'),
+    ).toHaveCount(0);
+    await changes.locator(':scope > summary').click();
+    await expect(changes.getByText('已取消', { exact: true })).toBeVisible();
+    await expect(changes.getByText('User cancelled delivery')).toBeVisible();
+    await changes.getByText('Cancelled export', { exact: true }).click();
+    await expect(changes.getByText('证据事件 · 24')).toBeVisible();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await board.locator('.task-board-picker').selectOption('old');
+    await expect(board.locator('.task-board-action')).toBeVisible();
+  }
   assert.deepEqual(await page.evaluate(() => [(window as any).sent, (window as any).reviews]), [
     [],
     [],

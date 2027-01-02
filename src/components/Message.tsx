@@ -375,6 +375,20 @@ export function Activity({
                                       ? 'Delegated · ' + e.data.task
                                       : e.type;
   const label = (event: AgentEvent) => {
+    if (event.type === 'plan.autocontinue') {
+      const { action, taskId, checked, remaining, attempt } = event.data;
+      const actions: Record<string, string> = {
+        verify: zh ? '核验已有产物' : 'Check existing outputs',
+        work: zh ? '继续未完成的工作' : 'Continue open work',
+        handoff: zh ? '接手未完成的任务' : 'Pick up unfinished work',
+        scope: zh ? '核对最新目标' : 'Check the latest goal',
+      };
+      const step = actions[action] ?? (zh ? '核对任务板' : 'Check the task board');
+      const summary = zh
+        ? `自动接续 #${attempt} · ${step} · 剩余 ${remaining} 项 · 已核对 ${checked} 项`
+        : `Auto-continue #${attempt} · ${step} · ${remaining} remaining · ${checked} checked`;
+      return taskId ? summary + ' · ' + taskId : summary;
+    }
     if (event.type !== 'model.output_continuation') return activityLabel(event);
     const { reason, attempt, limit } = event.data;
     const progress = attempt + '/' + limit;
@@ -414,7 +428,9 @@ export function Activity({
             <details key={e.id}>
               <summary>
                 <span className="dot" />
-                <span>{label(e).replace(/\s+/g, ' ').slice(0, 220)}</span>
+                <span className={e.type === 'plan.autocontinue' ? 'plan-step-label' : undefined}>
+                  {label(e).replace(/\s+/g, ' ').slice(0, 220)}
+                </span>
                 <time>{new Date(e.createdAt).toLocaleTimeString()}</time>
               </summary>
               <pre>{JSON.stringify(e.data, null, 2)}</pre>

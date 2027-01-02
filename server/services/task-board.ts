@@ -44,6 +44,7 @@ export const taskInput = z.object({
     .optional(),
 });
 export interface BoardTask {
+  evidenceAfterEventId?: number;
   id: string;
   kind?: 'inspect' | 'implement' | 'verify' | 'deliver';
   attemptId?: string;
@@ -196,6 +197,16 @@ export class TaskBoard {
     const id = rootRun(this.store, run);
     return this.store.maybe<Board>('task-board', id) || { id, revision: 0, tasks: [] };
   }
+  // A new task declared after a withdrawal cannot close on receipts from the old branch.
+  private evidenceBoundary(board: Board) {
+    if (!board.superseded?.some((s) => !s.replacementIds.length)) return {};
+    const last = this.store.db
+      .prepare(
+        "SELECT id FROM events WHERE run_id=? AND type='plan.updated' AND json_array_length(data,'$.cancelled')>0 ORDER BY id DESC LIMIT 1",
+      )
+      .get(board.id);
+    return last ? { evidenceAfterEventId: Number(last.id) } : {};
+  }
   create(run: Run, input: z.infer<typeof taskInput>[], revision: number) {
     assert(
       new Teams(this.store).authority(run, 'planner'),
@@ -210,6 +221,13 @@ export class TaskBoard {
         'PLAN_EXISTS',
         'Update existing tasks rather than discarding work.',
       );
+      const reserved = new Set(board.superseded?.map((s) => s.task.id));
+      assert(
+        input.every((task) => !reserved.has(task.id)),
+        'TASK_EXISTS',
+        'Archived task IDs remain reserved.',
+      );
+      const boundary = this.evidenceBoundary(board);
       const compiled = compilePlan(
         input,
         this.store.get<any>('conversation', run.conversationId).permission === 'read-only',
@@ -231,6 +249,7 @@ export class TaskBoard {
         revision: board.revision + 1,
         tasks: input.map((t) => ({
           ...t,
+          ...boundary,
           status: 'pending',
           owner: null,
           evidence: [],
@@ -270,6 +289,17 @@ export class TaskBoard {
         'TASK_EXISTS',
         'Use new task IDs; existing work is preserved.',
       );
+      if (!kept.length && !input.length) {
+        // An expressly withdrawn plan has history and no active graph.
+        this.store.remove('compiled-plan', board.id);
+        return this.save({
+          ...board,
+          revision: board.revision + 1,
+          tasks: [],
+          superseded: [...(board.superseded ?? []), ...archived],
+        });
+      }
+      const boundary = this.evidenceBoundary(board);
       const compiled = compilePlan(
         [...kept.map((t) => taskInput.parse(t)), ...input],
         this.store.get<any>('conversation', run.conversationId).permission === 'read-only',
@@ -287,6 +317,7 @@ export class TaskBoard {
         .filter((t) => !ids.has(t.id))
         .map((t) => ({
           ...t,
+          ...boundary,
           status: 'pending' as const,
           owner: null,
           evidence: [],
@@ -362,6 +393,12 @@ export class TaskBoard {
           'TASK_EVIDENCE',
           'Completion needs evidence. ' + receiptHelp + waitHelp,
         );
+        if (task.evidenceAfterEventId)
+          assert(
+            evidence.every((id) => id > task.evidenceAfterEventId!),
+            'PLAN_SCOPE_EVIDENCE',
+            'Inspect the current result before reporting new work. Receipts from before withdrawal cannot complete a later task.',
+          );
         const change = board.superseded?.findLast((s) => s.replacementIds.includes(taskId));
         if (change)
           assert(
@@ -601,9 +638,8 @@ export class TaskBoard {
       ...(added?.length ? { added } : {}),
       ...(board.superseded?.at(-1)?.revision === board.revision
         ? {
-            replaced: board.superseded
-              .filter((s) => s.revision === board.revision)
-              .map((s) => s.task.id),
+            [board.superseded.at(-1)!.replacementIds.length ? 'replaced' : 'cancelled']:
+              board.superseded.filter((s) => s.revision === board.revision).map((s) => s.task.id),
             userEventId: board.superseded.at(-1)!.userEventId,
             replacementIds: board.superseded.at(-1)!.replacementIds,
           }

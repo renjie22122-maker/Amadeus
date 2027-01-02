@@ -200,6 +200,10 @@
   text-overflow: ellipsis;
   flex: 1;
 }
+.activity-full summary span.plan-step-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .activity-full time {
   font-size: 0.875rem;
 }

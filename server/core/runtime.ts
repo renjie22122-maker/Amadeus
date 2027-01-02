@@ -48,6 +48,7 @@ import { chatHistory } from '../services/chat-delivery-text.js';
 import { RunEnvironment } from './run-environment.js';
 import { BackgroundCommands } from '../services/background-commands.js';
 import { checkResponse, type ResponseContract } from './response-contract.js';
+import { continueActivePlan, receivePlanChange, pendingPlanInstruction } from './active-plan.js';
 import { PlanOwnerWait } from './plan-owner-wait.js';
 import { changeAdvice } from '../services/plan-scope.js';
 import { finalizeRun } from './finalization.js';
@@ -965,6 +966,18 @@ export class Runtime implements TeamPort {
             'STEP_LIMIT',
             'The explicitly configured model-step limit was reached.',
           );
+        const reportOnly = reportReminders === 2 && !this.store.maybe('schedule-report', key);
+        const specs = this.registry.modelSpecs(ctx);
+        const modelTools = reportOnly
+          ? specs.filter((t) => t.name === 'report_scheduled_result')
+          : specs;
+        if (latestRequest?.steering && !reportOnly) {
+          const changed = receivePlanChange(this.store, run, String(latestRequest.id), modelTools);
+          if (changed) {
+            run.checkpoints.push({ role: 'user', contextKind: 'runtime-advice', content: changed });
+            this.store.put('run', run);
+          }
+        }
         const taskSnapshot = cognitive.snapshot(run);
         const focus = run.checkpoints.findLast((m) => m.contextKind === 'plan-focus');
         if (
@@ -988,11 +1001,6 @@ export class Runtime implements TeamPort {
             taskSnapshot.content
         )
           run.checkpoints.push(taskSnapshot);
-        const reportOnly = reportReminders === 2 && !this.store.maybe('schedule-report', key);
-        const specs = this.registry.modelSpecs(ctx);
-        const modelTools = reportOnly
-          ? specs.filter((t) => t.name === 'report_scheduled_result')
-          : specs;
         refreshWorkflowGuidance(ctx, modelTools);
         const checklist = skillChecklist(this.store, run);
         const lastChecklist = run.checkpoints.findLast((m) => m.contextKind === 'skill-snapshot');
@@ -1492,7 +1500,21 @@ export class Runtime implements TeamPort {
             await observePlan(this, run, signal, false);
             if (this.hasPending(key) || changedSettings()) continue;
           }
+          const heldPlan = pendingPlanInstruction(this.store, run);
+          if (heldPlan === 'withdrawal' && canAdvance() && !reportOnly) {
+            const change = receivePlanChange(this.store, run, undefined, modelTools);
+            if (change) {
+              run.checkpoints.push({
+                role: 'user',
+                contextKind: 'runtime-advice',
+                content: change,
+              });
+              this.store.put('run', run);
+              continue;
+            }
+          }
           if (
+            !heldPlan &&
             canAdvance() &&
             !reportOnly &&
             modelTools.some((t) => t.name === 'extend_plan') &&
@@ -1500,7 +1522,7 @@ export class Runtime implements TeamPort {
             planDelivery.reconcileScope(run)
           )
             continue;
-          if (canAdvance() && !reportOnly && progress.next(run, true)) continue;
+          if (!heldPlan && canAdvance() && !reportOnly && progress.next(run, true)) continue;
           if (!reportOnly && modelTools.length) {
             const advance = executionProgress.next(run, result.message.content, canAdvance());
             if (advance === 'redirect') continue;
@@ -1632,8 +1654,22 @@ export class Runtime implements TeamPort {
             }
             if (error instanceof AppError && error.code === 'PLAN_INCOMPLETE') {
               if (this.hasPending(key) || changedSettings()) continue;
-              const paused = planDelivery.assess(run, canAdvance() && !reportOnly);
+              const paused = planDelivery.assess(run, !heldPlan && canAdvance() && !reportOnly);
               if (!paused) continue;
+              if (
+                !heldPlan &&
+                !reportOnly &&
+                (await continueActivePlan(
+                  this.store,
+                  run,
+                  ctx.files,
+                  signal,
+                  modelTools,
+                  () => canAdvance() && !changedSettings(),
+                ))
+              )
+                continue;
+              if (this.hasPending(key) || changedSettings()) continue;
               this.store.event(run.conversationId, key, 'assistant.message', {
                 messageId,
                 text: result.message.content,
@@ -1696,7 +1732,30 @@ export class Runtime implements TeamPort {
           outcomes,
           hostWaited,
         );
-        if (decision.action === 'stop') throw new AppError('STAGNATION', decision.reason);
+        if (decision.action === 'stop') {
+          // One different, scoped approach after repeated successful observations.
+          // Keep the loop detector armed. Never auto-recover a write, denial or failure.
+          const calls = result.message.calls;
+          if (
+            !reportOnly &&
+            calls.length &&
+            outcomes?.length === calls.length &&
+            outcomes.every((o) => o.status === 'succeeded' && o.code === 'OK') &&
+            calls.every((call) => this.registry.effect(call.name) === 'read') &&
+            (await continueActivePlan(
+              this.store,
+              run,
+              ctx.files,
+              signal,
+              modelTools,
+              () => canAdvance() && !changedSettings(),
+              [...new Set(calls.map((c) => c.name))],
+            ))
+          )
+            continue;
+          if (this.hasPending(key)) continue;
+          throw new AppError('STAGNATION', decision.reason);
+        }
         const missed = outcomes?.some(notExecuted);
         if (canAdvance() && !hostWaited && (!decision.message || missed))
           progress.afterWork(run, result.message.calls, missed);

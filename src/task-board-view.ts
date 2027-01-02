@@ -6,8 +6,20 @@ export type PlanTarget = { boardId: string; taskId?: string };
 
 // The composer and transcript must agree on which plan an explicit shortcut targets.
 export function primaryPlan(detail: ConversationDetail) {
-  if (detail.taskBoard?.tasks.length) return detail.taskBoard;
-  return detail.previousTaskBoards?.[0];
+  const current = detail.taskBoard;
+  if (current?.tasks.length || current?.superseded?.length) return current;
+  return detail.previousTaskBoards?.find((board) => board.tasks.length || board.superseded?.length);
+}
+
+export function scopeSummary(board: TaskBoardView, zh: boolean) {
+  const history = board.superseded;
+  if (!history?.length) return;
+  const cancelled = history.filter((change) => !change.replacementIds.length).length;
+  const replaced = history.length - cancelled;
+  if (!cancelled) return zh ? `已移出 ${replaced} 项` : `${replaced} removed`;
+  const summary = zh ? `已取消 ${cancelled} 项` : `${cancelled} cancelled`;
+  if (!replaced) return summary;
+  return summary + (zh ? ` · 已替换 ${replaced} 项` : ` · ${replaced} replaced`);
 }
 
 export const complete = (task: Task) =>
@@ -22,7 +34,7 @@ export const automaticallyVerified = (task: Task) =>
   task.autoReview?.state === 'verified' && complete(task);
 
 export function previousCheck(board: TaskBoardView, zh: boolean) {
-  if (!board.previousVerified) return;
+  if (!board.tasks.length || !board.previousVerified) return;
   const count = board.previousVerified + '/' + board.tasks.length;
   return zh
     ? `上次产物核验通过 ${count} · 当前版本和依赖待复核`
@@ -61,6 +73,7 @@ export function reviewLabel(task: Task, zh: boolean) {
 }
 
 export function historicalTitle(board: TaskBoardView, zh: boolean) {
+  if (!board.tasks.length) return zh ? '此前计划变更' : 'Earlier plan changes';
   if (board.tasks.every(complete)) return zh ? '此前计划' : 'Earlier plan';
   return zh ? '此前未完成计划' : 'Earlier unfinished plan';
 }

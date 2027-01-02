@@ -254,6 +254,165 @@ test('only an explicit continuation of the same interrupted revision can cite an
   });
   assert.equal(scopeWindow(store, next, copy), undefined);
 });
+
+test('a named withdrawal removes only its exact branch, retains history and preserves unrelated work', (t) => {
+  const { store, run, api, board, steer } = fixture(t);
+  const prior = board();
+  const request = { ...steer('取消 legacy 分支，其他任务继续'), replacementIds: [] };
+  assert.deepEqual(scopeWindow(store, run, board())?.cancellationTaskIds, oldIds);
+  assert.throws(
+    () => api.extend(run, [], prior.revision, { ...request, taskIds: oldIds.slice(0, 2) }),
+    { code: 'PLAN_SCOPE_TARGET' },
+  );
+  assert.throws(
+    () => api.extend(run, [], prior.revision, { ...request, taskIds: ['spec', ...oldIds] }),
+    { code: 'PLAN_SCOPE_TARGET' },
+  );
+  assert.throws(() => api.extend(run, fresh, prior.revision, request), {
+    code: 'PLAN_SCOPE_TARGET',
+  });
+  assert.deepEqual(board(), prior);
+  const kept = api.extend(run, [], prior.revision, request);
+  assert.deepEqual(kept.tasks, [prior.tasks[0]]);
+  assert.deepEqual(
+    kept.superseded?.map((s) => s.task),
+    prior.tasks.slice(1),
+  );
+  assert.equal(
+    kept.superseded?.every((s) => !s.replacementIds.length),
+    true,
+  );
+  assert.equal(scopeWindow(store, run, kept), undefined);
+  assert.deepEqual(store.eventsForRun(run.id, ['plan.updated']).at(-1)!.data.cancelled, oldIds);
+  const added = api.extend(run, [item('final')], kept.revision);
+  assert.throws(
+    () => api.update(run, 'final', added.revision, 'done', prior.tasks[1].evidence, 'earlier work'),
+    { code: 'PLAN_SCOPE_EVIDENCE' },
+  );
+});
+test('withdrawal understands exact named tasks, all remaining tasks, and dedicated checks', (t) => {
+  const { store, run, api, board, steer } = fixture(t);
+  const b = board();
+  b.tasks[1].title = '导出 PDF';
+  b.tasks[3].kind = 'deliver';
+  store.put('task-board', b);
+  for (const text of [
+    '取消导出 PDF，其他任务继续',
+    '取消导出PDF',
+    '取消任务板上剩下的所有任务',
+    'Cancel all remaining tasks',
+    '不再需要导出 PDF',
+    '取消剩下的任务',
+    '不用做导出 PDF 了',
+    'Cancel the legacy task',
+    'We no longer need legacy.',
+  ]) {
+    steer(text);
+    assert.deepEqual(scopeWindow(store, run, b)?.cancellationTaskIds, oldIds, text);
+  }
+  const change = { ...steer('取消剩下的任务'), replacementIds: [] };
+  const kept = api.extend(run, [], b.revision, change);
+  assert.deepEqual(kept.tasks, [b.tasks[0]]);
+});
+test('withdrawing all tasks leaves a trace, no compiled graph and no recyclable IDs or evidence', (t) => {
+  const { store, run, api, board, steer, done } = fixture(t);
+  const prior = board();
+  const request = {
+    ...steer('取消任务板上的所有任务'),
+    taskIds: prior.tasks.map((t) => t.id),
+    replacementIds: [],
+  };
+  const empty = api.extend(run, [], prior.revision, request);
+  assert.equal(empty.tasks.length, 0);
+  assert.deepEqual(
+    empty.superseded?.map((s) => s.task),
+    prior.tasks,
+  );
+  assert.equal(store.maybe('compiled-plan', run.id), undefined);
+  assert.throws(() => api.create(run, [item('archive')], empty.revision), { code: 'TASK_EXISTS' });
+  const next = api.create(run, [item('different')], empty.revision);
+  assert.deepEqual(next.superseded, empty.superseded);
+  assert.throws(
+    () =>
+      api.update(run, 'different', next.revision, 'done', prior.tasks[0].evidence, 'old receipt'),
+    { code: 'PLAN_SCOPE_EVIDENCE' },
+  );
+  done('different');
+  assert.equal(board().tasks[0].status, 'done');
+});
+test('a dismissal cannot drop a check, a shared prerequisite, a different branch, or an ambiguous match', (t) => {
+  const { store, run, board, steer, api } = fixture(t);
+  const prior = board();
+  for (const text of [
+    '不要取消 legacy 分支',
+    '别取消 legacy 分支',
+    '能不能取消 legacy 分支',
+    '取消 legacy 分支吗',
+    '取消 legacy 分支？',
+    '取消审批',
+    '取消全部任务，其他任务继续',
+    'Cancel all tasks and continue the rest',
+    '取消授权',
+    '停止',
+    '不需要取消 legacy 分支',
+    '追加 legacy 分支',
+    '取消旧任务，改成新的',
+    '取消',
+    'Cancel all tasks except legacy',
+    'Do not cancel legacy',
+    'Suppose we cancel legacy',
+    '取消 old-check 分支',
+    '取消 legacy',
+    '不再需要 legacy 但继续原计划',
+  ]) {
+    const change = { ...steer(text), replacementIds: [] };
+    assert.ok(!scopeWindow(store, run, prior)?.cancellationTaskIds?.length, text);
+    assert.throws(() => api.extend(run, [], prior.revision, change), text);
+  }
+  const ambiguous = board();
+  ambiguous.tasks[3].title = 'legacy';
+  store.put('task-board', ambiguous);
+  steer('取消 legacy 分支');
+  assert.deepEqual(scopeWindow(store, run, ambiguous)?.cancellationTaskIds, []);
+  const shared = prior;
+  shared.tasks[3].dependsOn.push('spec');
+  store.put('task-board', shared);
+  assert.deepEqual(scopeWindow(store, run, shared)?.cancellationTaskIds, []);
+});
+test('withdrawal is blocked by approvals, running jobs, untrusted steering and unsettled workers', (t) => {
+  const { store, run, board, api, steer } = fixture(t);
+  const prior = board();
+  for (const change of [
+    steer('取消 legacy 分支', 'automation'),
+    steer('取消 legacy 分支', 'user', false),
+  ])
+    assert.throws(() => api.extend(run, [], prior.revision, { ...change, replacementIds: [] }), {
+      code: 'PLAN_SCOPE_SOURCE',
+    });
+  const change = { ...steer('取消 legacy 分支'), replacementIds: [] };
+  const attempt = () => api.extend(run, [], prior.revision, change);
+  assert.throws(attempt, { code: 'PLAN_SCOPE_SOURCE' });
+  store.remove('user-inbox', String(change.userEventId - 1));
+  store.put('input', {
+    id: 'approval',
+    runId: run.id,
+    conversationId: 'chat',
+    status: 'pending',
+    kind: 'approval',
+  });
+  assert.throws(attempt, { code: 'PLAN_SCOPE_PENDING' });
+  store.remove('input', 'approval');
+  store.put('command-job', { id: 'job', runId: run.id, status: 'running' });
+  assert.throws(attempt, { code: 'PLAN_SCOPE_PENDING' });
+  store.remove('command-job', 'job');
+  const child = { ...run, id: 'worker', parentRunId: run.id, conversationId: 'peer' };
+  store.put('run', child);
+  assert.throws(attempt, { code: 'OWNER_ACTIVE' });
+  store.put('run', { ...child, status: 'interrupted' });
+  store.put('team-member-held', { id: child.id, reason: 'manual stop' });
+  assert.throws(attempt, { code: 'PLAN_SCOPE_PENDING' });
+  assert.deepEqual(board(), prior);
+});
 test('a coordinator cannot finish unclaimed tasks by closing their participation', (t) => {
   const { store, run, board } = fixture(t);
   const current = board();

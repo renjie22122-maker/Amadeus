@@ -13,6 +13,7 @@ import {
   previousCheck,
   primaryPlan,
   reviewLabel,
+  scopeSummary,
   verification,
 } from '../task-board-view';
 
@@ -147,8 +148,10 @@ function BoardViewer({
   const historical = board !== taskBoard;
   const index = roots.findIndex((r) => r.id === board.id);
   const source = roots[index];
-  const canRecheck = !!(source && ended(source) && board.canRecheck && onRecheck);
-  const canSupplement = !!(source && ended(source) && board.canSupplement === true && onRecheck);
+  const historyOnly = !board.tasks.length;
+  const reviewable = !historyOnly && source && ended(source) && !!onRecheck;
+  const canRecheck = !!(reviewable && board.canRecheck);
+  const canSupplement = !!(reviewable && board.canSupplement);
   const review = useCallback(async (id: string, submit: () => Promise<unknown>) => {
     if (locked.current) return;
     locked.current = true;
@@ -273,7 +276,9 @@ function BoardViewer({
           {source?.status === 'interrupted' && <span>{zh ? '原轮已中断' : 'Run interrupted'}</span>}
           {source?.status === 'failed' && <span>{zh ? '原轮运行失败' : 'Run failed'}</span>}
           {priorCheck && <span role="status">{priorCheck}</span>}
-          {priorCheck && !done ? null : reviews === tasks.length ? (
+          {historyOnly ? (
+            <span>{scopeSummary(board, zh)}</span>
+          ) : priorCheck && !done ? null : reviews === tasks.length ? (
             <span>{zh ? `全部 ${reviews} 项待复核` : `All ${reviews} need review`}</span>
           ) : (
             <span>
@@ -354,7 +359,7 @@ function BoardViewer({
                     : zh
                       ? '历史'
                       : 'Earlier';
-                const name = p.tasks[0]?.title || '';
+                const name = p.tasks[0]?.title || scopeSummary(p, zh) || '';
                 return (
                   <option key={p.id} value={p.id}>
                     {prefix}
@@ -386,14 +391,18 @@ function BoardViewer({
       )}
       <small>
         {zh ? '版本' : 'Revision'} {board.revision} ·{' '}
-        {zh
-          ? '按执行记录统计，待核验项计入剩余。数量不代表实际工作量或人工验收。'
-          : 'Reported counts exclude outstanding checks. Counts do not measure effort or human acceptance.'}
+        {historyOnly
+          ? zh
+            ? '本计划已无活动任务，仅保留变更记录。'
+            : 'No active tasks remain. Only the change history is shown.'
+          : zh
+            ? '按执行记录统计，待核验项计入剩余。数量不代表实际工作量或人工验收。'
+            : 'Reported counts exclude outstanding checks. Counts do not measure effort or human acceptance.'}
       </small>
       <ScopeHistory key={board.id} board={board} zh={zh} />
       {(canRecheck ||
         canSupplement ||
-        board.modelReviewEnabled !== undefined ||
+        (!historyOnly && board.modelReviewEnabled !== undefined) ||
         tasks.some((task) => task.autoReview)) && (
         <div className="task-board-review">
           {canRecheck && onRecheck && (
@@ -625,9 +634,7 @@ function ScopeHistory({ board, zh }: { board: TaskBoardView; zh: boolean }) {
   return (
     <details className="task-board-changes">
       <summary>
-        {zh
-          ? `目标变更 · 已移出 ${changes.length} 项`
-          : `Scope changes · ${changes.length} removed`}
+        {zh ? '目标变更' : 'Scope changes'} · {scopeSummary(board, zh)}
       </summary>
       <small>
         {zh
@@ -643,7 +650,9 @@ function ScopeHistory({ board, zh }: { board: TaskBoardView; zh: boolean }) {
               {userEventId}
             </small>
             <p>{reason}</p>
-            {!!replacementIds.length && (
+            {!replacementIds.length ? (
+              <small>{zh ? '已取消' : 'Cancelled'}</small>
+            ) : (
               <small>
                 {zh ? '改为' : 'Replaced by'} ·{' '}
                 {replacementIds.map((id) => names.get(id) || id).join(zh ? '、' : ', ')}

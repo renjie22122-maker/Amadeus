@@ -371,6 +371,7 @@ export function selectModelTools(
     take(['inspect_chat', 'prepare_chat_reply', 'read_chat_message']);
   take(recent.slice(0, 1));
   if (planned) take(plans);
+  if (planned && team.length && ctx.conversation.continuousReview) take(['handoff_task']);
   if (team.length) take(team.slice(0, 2));
   take(common.slice(0, 6));
   take(recent.slice(0, 6));

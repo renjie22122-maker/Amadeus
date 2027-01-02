@@ -4,15 +4,17 @@ import type { Store } from '../storage/store.js';
 import type { Board, BoardTask } from './task-board.js';
 import { canAdjustRun, terminal } from '../foundation/lifecycle.js';
 import { assert } from '../foundation/errors.js';
+import { planFrontier } from './delivery-evidence.js';
+import { outstanding } from './deferred-work.js';
 import { TaskChallenges } from './task-challenges.js';
 
 const ids = z.array(z.string().min(1).max(80)).min(1).max(50);
 export const scopeReplacement = z
   .object({
     userEventId: z.number().int().positive(),
-    quote: z.string().trim().min(4).max(500),
+    quote: z.string().trim().min(3).max(500),
     taskIds: ids,
-    replacementIds: ids,
+    replacementIds: z.array(z.string().min(1).max(80)).max(50),
     reason: z.string().trim().min(8).max(500),
   })
   .strict();
@@ -44,6 +46,112 @@ function directive(text: string) {
   );
 }
 
+// Accept a self-contained withdrawal only. A vague request to stop, a permission
+// change or a proposed replacement never authorizes archiving an existing plan.
+function withdrawal(text: string) {
+  if (
+    text.length > 500 ||
+    /[?？\n]|(?:能否|能不能|是否|如果|假如|比如|例如|不要取消|不取消|不用取消|暂时|先别|权限|授权|审批|命令|进程|暂停|停止|终止|改为|改成|改用|而是|而非|取代|替换|只保留|定时|调度)|(?:吗|么|呢)[。！! ]*$|\b(?:if|could|might|should|would|perhaps|maybe|not|never|instead|replace|switch|permission|approval|authorization|access|command|process|schedule|stop|pause)\b/iu.test(
+      text,
+    )
+  )
+    return;
+  const statement = text.trim().replace(/[。！!.]+$/u, '');
+  const request = statement
+    .replace(
+      /(?:[,，;；]\s*| +(?:and )?)(?:其他(?:的)?(?:任务|部分)?(?:继续|照旧|保持不变)|继续(?:做)?(?:其他|剩下的)(?:任务|部分)|(?:continue|keep|retain) (?:with )?(?:the )?(?:rest|other tasks))$/iu,
+      '',
+    )
+    .trim();
+  const match =
+    /^(?:(?:请|帮我|直接|只|把|将|麻烦你|我)\s*)*(?:取消|撤下|撤销|移除|不再需要|不需要|不用做|不用再做)\s*(.+?)(?:了|吧)?$/u.exec(
+      request,
+    ) ??
+    /^(?:请把|把|请将|将)?(.+?)\s*(?:不再需要|不需要|不用做|不用再做|取消)(?:了|吧)?$/u.exec(
+      request,
+    ) ??
+    /^(?:please\s+)?(?:cancel|drop|remove|(?:i |we )?no longer need)\s+(.+)$/iu.exec(request) ??
+    /^(.+?)\s+(?:is|are) no longer (?:needed|required)$/iu.exec(request);
+  if (!match) return;
+  const target = match[1]
+    .trim()
+    .replace(/^the\s+/iu, '')
+    .replace(/\s+from (?:the )?(?:board|plan)$/iu, '');
+  if (
+    !target ||
+    /[。，；,;！!]|^(?:不|别|先|无需|暂|不要|不用|任务$|当前任务$|这个任务$|这项任务$|任务板$|计划$|task$|plan$|board$)|\b(?:cancel|abort|drop|remove)\b/iu.test(
+      target,
+    )
+  )
+    return;
+  if (
+    /^(?:(?:当前|本轮|整个)?(?:任务板|计划)(?:上)?(?:的|里)?\s*)?(?:(?:所有|全部)?(?:剩下|剩余|未完成)(?:的)?(?:所有|全部)?|(?:所有|全部)的?)(?:任务|事项|待办)$|^(?:整个|全部|当前)(?:任务板|计划)$|^(?:all (?:the )?)?(?:remaining |unfinished )?tasks(?: on (?:the )?board)?$|^(?:entire|whole) (?:board|plan)$/iu.test(
+      target,
+    ) &&
+    !/^tasks(?: on (?:the )?board)?$/iu.test(target)
+  ) {
+    if (statement !== request) return; // “Cancel everything, keep the rest” is contradictory.
+    return { all: true, remaining: /剩下|剩余|未完成|remaining|unfinished/iu.test(target), target };
+  }
+  return { all: false, remaining: false, target };
+}
+
+// The host computes the exact set. Only an explicitly named branch or its
+// dedicated verification/delivery steps may include unmentioned descendants.
+function cancellationTargets(
+  store: Store,
+  board: Board,
+  previous: string[],
+  request: NonNullable<ReturnType<typeof withdrawal>>,
+) {
+  const eligible = new Set(previous);
+  const selected = new Set<string>();
+  if (request.all) {
+    const satisfied = request.remaining
+      ? planFrontier(store, board, board.id).satisfied
+      : new Set<string>();
+    for (const id of previous) if (!satisfied.has(id)) selected.add(id);
+  } else {
+    const normalize = (s: string) =>
+      s
+        .trim()
+        .replace(/(?<=\p{Script=Han})\s+|\s+(?=\p{Script=Han})/gu, '')
+        .replace(/\s+/gu, ' ')
+        .toLowerCase();
+    const branch = /(?:分支|及其后续任务|\s+branch)$/iu.test(request.target);
+    const label = normalize(
+      request.target
+        .replace(/^(?:整个|任务项?\s*)/u, '')
+        .replace(/(?:分支|及其后续任务|任务|\s+(?:task|branch))$/iu, ''),
+    );
+    const labels = new Set([label, normalize(request.target)]);
+    labels.delete('');
+    const roots = board.tasks.filter((t) => [t.id, t.title].some((s) => labels.has(normalize(s))));
+    if (roots.length !== 1 || !eligible.has(roots[0].id) || roots[0].kind === 'verify') return [];
+    selected.add(roots[0].id);
+    for (let n = -1; n !== selected.size;) {
+      n = selected.size;
+      for (const t of board.tasks)
+        if (
+          eligible.has(t.id) &&
+          (branch || t.kind === 'verify' || t.kind === 'deliver') &&
+          t.dependsOn.length &&
+          t.dependsOn.every((id) => selected.has(id))
+        )
+          selected.add(t.id);
+    }
+  }
+  if (
+    board.tasks.some((t) =>
+      selected.has(t.id)
+        ? t.kind === 'verify' && !t.dependsOn.every((id) => selected.has(id))
+        : t.dependsOn.some((id) => selected.has(id)),
+    )
+  )
+    return [];
+  return [...selected];
+}
+
 function steering(store: Store, run: Run): { id: number; text: string } | undefined {
   const event = store.db
     .prepare(
@@ -72,7 +180,7 @@ function steering(store: Store, run: Run): { id: number; text: string } | undefi
     data.steering === true &&
     !data.scheduledTrigger &&
     typeof data.text === 'string' &&
-    directive(data.text)
+    (directive(data.text) || withdrawal(data.text))
   )
     return { id: Number(event.id), text: data.text };
 }
@@ -120,6 +228,8 @@ export function scopeWindow(store: Store, run: Run, board: Board) {
     change = steering(store, source);
   }
   if (!change || board.superseded?.some((t) => t.userEventId === change!.id)) return;
+  const request = withdrawal(change.text);
+  if (request && source.id !== run.id) return;
   const c = store.get<Conversation>('conversation', run.conversationId);
   if (
     !canAdjustRun(c, run) ||
@@ -147,12 +257,15 @@ export function scopeWindow(store: Store, run: Run, board: Board) {
     userEventId: change.id,
     text: change.text,
     previous,
+    ...(request
+      ? { cancellationTaskIds: cancellationTargets(store, board, previous, request) }
+      : {}),
     added: board.tasks.filter((t) => added.has(t.id)).map((t) => t.id),
   };
 }
 
 export const changeAdvice =
-  'If the user explicitly replaced an old deliverable, reconcile it BEFORE revisiting old work. Use extend_plan with revision, tasks (empty only for an existing replacement) and supersede {userEventId,quote,taskIds,replacementIds,reason}. Quote the complete replacement instruction. Preserve each verification and independent or semantic review requirement in the replacement IDs. If planning was delegated, return the planner role to the original lead for this change. List only obsolete task IDs including old downstream checks and delivery, even if previously reported done. Keep shared prerequisites and unrelated requirements. New work needs its own evidence. Notes, pending and blocked do not retire tasks. Never infer cancellation from additions, questions or failures.';
+  'When the user explicitly replaces or withdraws a deliverable, reconcile it BEFORE revisiting earlier work. Use inspect_plan.scopeChange first. Call extend_plan with revision, tasks and supersede {userEventId,quote,taskIds,replacementIds,reason}. For withdrawal use the full instruction, tasks=[], replacementIds=[] and exactly the nonempty cancellationTaskIds. Describe withdrawn tasks as cancelled, never completed. No permission to cancel jobs or delete outputs. For replacement, quote the complete change, identify the entire obsolete branch and preserve each verification and independent or semantic review requirement in the replacement IDs. Use tasks=[] for existing replacements. Return planning to the original lead if delegated. Keep shared prerequisites and unrelated obligations. New work needs its own evidence. Never infer cancellation from a question, an addition, a note or a failed check.';
 
 export function scopeHint(store: Store, run: Run, board: Board) {
   const window = scopeWindow(store, run, board);
@@ -162,8 +275,57 @@ export function scopeHint(store: Store, run: Run, board: Board) {
     instruction: window.text.slice(0, 500),
     priorOutsideNewDependencies: window.previous,
     added: window.added,
+    cancellationTaskIds: window.cancellationTaskIds,
     guidance: changeAdvice,
   };
+}
+
+// Archiving is bookkeeping. It cannot cancel an operation, discard a pending
+// approval or take a running assignment away from another worker.
+function checkWithdrawal(store: Store, run: Run) {
+  const tree = [run, ...store.descendantRuns([run.id])];
+  const ids = new Set(tree.map((r) => r.id));
+  const chats = new Set(tree.map((r) => r.conversationId));
+  assert(
+    !store.pendingInputs().some((i) => ids.has(i.runId) || chats.has(i.conversationId)),
+    'PLAN_SCOPE_PENDING',
+    'Resolve pending decisions before withdrawing tasks.',
+  );
+  for (const r of tree) {
+    assert(
+      r.id === run.id || terminal(r.status),
+      'OWNER_ACTIVE',
+      'Wait for members to settle before withdrawing work.',
+    );
+    assert(
+      !store.unknownEffects(r.conversationId).length &&
+        !outstanding(store, r).length &&
+        !store.hasPendingInbox('runtime-inbox', r.id) &&
+        !store.hasPendingInbox('user-inbox', r.id) &&
+        !store.maybe('model-retry-wait', r.id) &&
+        !store.maybe('team-member-held', r.id) &&
+        !store
+          .recoveryActions(r.id)
+          .some((a) =>
+            ['executing', 'waiting-action', 'waiting-check', 'unknown'].includes(a.status),
+          ),
+      'PLAN_SCOPE_PENDING',
+      'Check outstanding operations, messages and decisions before withdrawing tasks.',
+    );
+  }
+  const pending = store.db
+    .prepare(
+      'WITH tree(id) AS (SELECT value FROM json_each(?)) SELECT 1 FROM records WHERE ' +
+        "(kind IN ('command-job','mcp-job','media-job') AND json_extract(data,'$.runId') IN tree AND coalesce(json_extract(data,'$.status'),'') NOT IN ('completed','failed','denied','cancelled')) OR " +
+        "(kind='team-control-operation' AND json_extract(data,'$.root')=? AND json_extract(data,'$.state')='reserved') OR " +
+        "(kind='isolation' AND json_extract(data,'$.parentRunId') IN tree AND json_extract(data,'$.state') IS NOT 'merged') LIMIT 1",
+    )
+    .get(JSON.stringify([...ids]), run.id);
+  assert(
+    !pending,
+    'PLAN_SCOPE_PENDING',
+    'Settle current jobs, isolated work and reservations first.',
+  );
 }
 
 // Called inside the same transaction as graph compilation and the board write.
@@ -176,14 +338,18 @@ export function replacedTasks(
 ): ReplacedTask[] {
   const value = scopeReplacement.parse(input);
   const scope = scopeWindow(store, run, board);
+  const cancelling = value.replacementIds.length === 0;
   assert(
     scope &&
       scope.userEventId === value.userEventId &&
-      (scope.text.trim() === value.quote ||
-        scope.text.split(/[。！!\n]/u).some((s) => s.trim() === value.quote)) &&
-      directive(value.quote),
+      (cancelling
+        ? scope.cancellationTaskIds && scope.text.trim() === value.quote
+        : !scope.cancellationTaskIds &&
+          (scope.text.trim() === value.quote ||
+            scope.text.split(/[。！!\n]/u).some((s) => s.trim() === value.quote)) &&
+          directive(value.quote)),
     'PLAN_SCOPE_SOURCE',
-    'Use inspect_plan. Cite the latest delivered, explicit human replacement instruction verbatim. Never drop work based on a note, a status question or a failed check.',
+    'Use inspect_plan. Cite the latest delivered, explicit human scope instruction verbatim. Never drop work based on a note, a status question or a failed check.',
   );
   const retired = new Set(value.taskIds);
   const targets = new Set(value.replacementIds);
@@ -197,6 +363,17 @@ export function replacedTasks(
     'PLAN_SCOPE_TARGET',
     'Use distinct old task IDs and actual new replacement IDs. Keep all prerequisites of the new work.',
   );
+  if (cancelling) {
+    const allowed = scope.cancellationTaskIds;
+    assert(
+      allowed?.length &&
+        !additions.length &&
+        allowed.length === retired.size &&
+        allowed.every((id) => retired.has(id)),
+      'PLAN_SCOPE_TARGET',
+      'Use exactly the named tasks and their dedicated checks from cancellationTaskIds. Keep shared requirements. Ask for a precise target if ambiguous.',
+    );
+  }
   const archived = board.tasks.filter((t) => retired.has(t.id));
   const dependents = board.tasks.filter(
     (t) => !retired.has(t.id) && t.dependsOn.some((d) => retired.has(d)),
@@ -238,7 +415,7 @@ export function replacedTasks(
     return false;
   }
   assert(
-    obligations.every((t) => match(t, new Set())),
+    cancelling || obligations.every((t) => match(t, new Set())),
     'PLAN_SCOPE_CHECKS',
     'Preserve each verification step, independent review and semantic requirement in the replacement plan. Include the replacement check IDs.',
   );
@@ -282,6 +459,7 @@ export function replacedTasks(
     'CHALLENGE_OPEN',
     'Resolve active challenges first.',
   );
+  if (cancelling) checkWithdrawal(store, run);
   return archived.map((task) => ({
     task,
     revision: board.revision + 1,

@@ -9,6 +9,7 @@ import {
   type PlanTarget,
   previousCheck,
   primaryPlan,
+  scopeSummary,
   verification,
 } from '../task-board-view';
 
@@ -32,7 +33,7 @@ function queuedMessages(detail: ConversationDetail, run?: RunView) {
 export function TaskProgress(props: Props) {
   const { detail } = props;
   const board = primaryPlan(detail);
-  if (!board?.tasks.length) return null;
+  if (!board) return null;
   let historyTurn: number | undefined;
   if (board !== detail.taskBoard) {
     const roots = (detail.runs || []).filter(
@@ -79,6 +80,7 @@ function PlanPreview({
   const review = tasks.filter((t) => t.status === 'done' && !complete(t)).length;
   const verified = tasks.filter(automaticallyVerified).length;
   const priorCheck = previousCheck(board, zh);
+  const historyOnly = !tasks.length;
   const paused = historical || (!!run && ended(run));
   const active = tasks.find((t) => t.status === 'running'),
     blocked = tasks.filter((t) => t.status === 'blocked');
@@ -91,6 +93,7 @@ function PlanPreview({
   function previewLabel() {
     if (liveWithoutPlan) return zh ? '本轮暂无任务板' : 'No plan this turn';
     if (historyLabel) return historyLabel;
+    if (historyOnly) return zh ? '计划变更' : 'Plan changes';
     if (detail.inputs.some((i) => i.status === 'pending'))
       return zh ? '等待你的处理' : 'Needs your input';
     if (verified > 0 && done === tasks.length) return zh ? '任务计划已核对' : 'Plan checked';
@@ -114,7 +117,7 @@ function PlanPreview({
       blocked: zh ? '受阻' : 'Blocked',
     })[s] || s;
   const summary =
-    priorCheck ??
+    (historyOnly ? scopeSummary(board, zh) : priorCheck) ??
     (historical && review === tasks.length
       ? zh
         ? `全部 ${review} 项待复核`
@@ -133,7 +136,7 @@ function PlanPreview({
         }
       }}
     >
-      {!historical && (
+      {!historical && !historyOnly && (
         <div className="task-progress-counts" role="status" aria-live="polite">
           {(!priorCheck || !!done) && (
             <span>
@@ -179,7 +182,7 @@ function PlanPreview({
         <ListChecks size={16} />
         <span className="task-progress-current">{previewLabel()}</span>
         <small title={summary}>
-          {liveWithoutPlan
+          {liveWithoutPlan && !historyOnly
             ? zh
               ? `预览第 ${historyTurn} 轮 · ${tasks.length} 项`
               : `Preview turn ${historyTurn} · ${tasks.length} tasks`
@@ -198,11 +201,15 @@ function PlanPreview({
               {zh ? '查看完整计划' : 'View full plan'} <ArrowUpRight size={14} />
             </button>
           </header>
-          {historical && <p className="muted">{summary}</p>}
+          {(historical || historyOnly) && <p className="muted">{summary}</p>}
           <p className="muted">
-            {zh
-              ? '数量按执行记录统计，待核验项计入剩余。数量不代表实际工作量或人工验收。'
-              : 'Reported counts exclude outstanding checks. Counts do not measure effort or human acceptance.'}
+            {historyOnly
+              ? zh
+                ? '本计划已无活动任务。可查看完整计划了解变更原因。'
+                : 'No active tasks remain. View the full plan for the reasons.'
+              : zh
+                ? '数量按执行记录统计，待核验项计入剩余。数量不代表实际工作量或人工验收。'
+                : 'Reported counts exclude outstanding checks. Counts do not measure effort or human acceptance.'}
           </p>
           <ol>
             {tasks.map((task) => {

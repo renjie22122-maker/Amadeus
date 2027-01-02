@@ -9,6 +9,7 @@ import {
   reviewedTasks,
   reviewPeers,
 } from '../server/core/board-review.js';
+import { recordInput } from '../server/core/message-inbox.js';
 import { inheritBoard } from '../server/core/board-continuation.js';
 import type { Runtime } from '../server/core/runtime.js';
 import type { ModelRequest } from '../server/providers/protocol.js';
@@ -326,6 +327,61 @@ test('a separately verified deliverable supplies only file evidence under the or
   original.tasks[1].verification!.status = 'stale';
   f.store.put('task-board', original);
   assert.equal((await f.scan()).state, 'review-required');
+});
+
+test('a pending explicit resume keeps the prior goal change through artifact observation', async (t) => {
+  const f = await fixture(t);
+  const boards = new TaskBoard(f.store);
+  await f.complete(f.source, 'run_command');
+  const part = (id: string) => ({
+    id,
+    title: id,
+    acceptance: 'Deliver ' + id,
+    dependsOn: ['task-source'],
+  });
+  boards.extend(f.source, [part('obsolete')], f.original().revision);
+  const text = 'Replace the spreadsheet with an interactive chart. Keep the source report.';
+  const change = recordInput(f.store, f.source, text, true, { origin: 'user' });
+  const input = f.store.get<{ id: string }>('user-inbox', String(change));
+  f.store.put('user-inbox', { ...input, state: 'delivered', deliveredRunId: f.source.id });
+  const original = boards.extend(f.source, [part('chart')], f.original().revision);
+  f.source.termination = { code: 'PLAN_INCOMPLETE', category: 'plan', recoverable: true };
+  f.store.put('run', f.source);
+  const run = {
+    ...f.source,
+    id: 'resume',
+    createdAt: 3,
+    status: 'running' as const,
+    termination: undefined,
+  };
+  f.store.put('run', run);
+  const options = {
+    origin: 'resume' as const,
+    boardSource: { runId: f.source.id, latestRunId: f.source.id, revision: original.revision },
+  };
+  // Runtime.start copies the board before recording the resume input. The first
+  // observation happens before the model receives that pending input.
+  inheritBoard(f.store, f.chat, run, f.source, 'Continue this board', options);
+  recordInput(f.store, run, 'Continue this board', false, options);
+  const prompt = () => f.store.get<{ content: string }>('runtime-inbox', 'plan:' + run.id).content;
+  assert.ok(prompt().includes(text));
+  await observePlan(f.runtime, run, new AbortController().signal, true);
+  const advice = prompt();
+  assert.match(advice, /Observations:/);
+  assert.ok(advice.includes(text));
+  assert.ok(advice.includes('"userEventId":' + change));
+  assert.match(advice, /"added":\["chart"\]/);
+  assert.match(advice, /"priorOutsideNewDependencies":\["obsolete"\]/);
+  assert.match(advice, /no new permission/);
+  assert.equal(f.store.hasPendingInbox('user-inbox', run.id), true);
+  const current = boards.get(run);
+  assert.equal(current.tasks[0].verification?.status, 'checked');
+  assert.deepEqual(
+    current.tasks.slice(1).map((task) => task.status),
+    ['pending', 'pending'],
+  );
+  assert.equal(f.store.eventsForRun(run.id, ['tool.started', 'input.requested']).length, 0);
+  f.unchanged(original);
 });
 
 test('resuming rechecks the current snapshot and creates only new host observations', async (t) => {
