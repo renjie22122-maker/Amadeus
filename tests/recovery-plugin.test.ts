@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { AppError } from '../server/foundation/errors.js';
-import { pluginScope, RecoveryPolicy, waitForModel } from '../server/core/recovery-plugin.js';
+import {
+  pluginScope,
+  RecoveryPolicy,
+  waitForModel,
+  networkReturn,
+} from '../server/core/recovery-plugin.js';
 import { ModelRecovery } from '../server/core/model-recovery.js';
 import type { Run, Conversation } from '../shared/types.js';
 
@@ -14,6 +19,54 @@ const settings = {
   resumeOnRestart: true,
 };
 const failure = new AppError('MODEL_HTTP_503', 'test');
+test('a network interface returning can advance a budgeted connection probe only', () => {
+  let active = ['a'];
+  const online = networkReturn(() => active);
+  assert.equal(online(0), false);
+  assert.equal(online(16000), false);
+  active = [];
+  assert.equal(online(32000), false);
+  active = ['a'];
+  assert.equal(online(48000), true);
+  const p = new RecoveryPolicy();
+  for (const code of ['MODEL_NETWORK', 'MODEL_HTTP_429']) {
+    const error = Object.assign(new AppError(code, 'failed'), { retryAfterMs: 90000 });
+    const plan = p.plan(error, settings, 'model', 'transport', undefined, 10)!;
+    assert.equal(!!plan.offline, code === 'MODEL_NETWORK');
+    assert.equal(plan.notBefore, 90010);
+  }
+});
+test('long outages retain early probes and reach the end of the selected window without extending it', () => {
+  for (const [windowMinutes, retryMax] of [
+    [720, 20],
+    [4320, 36],
+  ]) {
+    const p = new RecoveryPolicy();
+    const options = { ...settings, windowMinutes, retryMax };
+    let now = 0;
+    for (let i = 1; i <= retryMax; i++) {
+      const probe = p.plan(failure, options, 'model', 'transport', undefined, now)!;
+      assert.equal(probe.attempt, i);
+      if (i === 1) assert.equal(probe.delayMs, 15000);
+      now = probe.retryAt;
+      assert.ok(now < windowMinutes * 60000);
+      assert.equal(p.state.until, windowMinutes * 60000);
+    }
+    assert.ok(now > windowMinutes * 60000 * 0.95);
+    assert.equal(p.plan(failure, options, 'model', 'transport', undefined, now), undefined);
+  }
+});
+test('a quick retry never reconstructs partial tool calls', () => {
+  const model = new ModelRecovery();
+  model.start(30000);
+  assert.equal(
+    model.retry(
+      Object.assign(new AppError('MODEL_NETWORK', 'offline'), { pendingToolCalls: 1 }),
+      true,
+    ),
+    undefined,
+  );
+});
 test('extension selection is per task, legacy installs are not opted in', () => {
   const r = {} as Run,
     c = { permission: 'ask' } as Conversation;

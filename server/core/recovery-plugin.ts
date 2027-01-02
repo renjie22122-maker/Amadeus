@@ -1,3 +1,4 @@
+import { networkInterfaces } from 'node:os';
 import type { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import type {
@@ -13,6 +14,8 @@ import type { Configuration } from '../services/settings.js';
 import { AppError } from '../foundation/errors.js';
 import { terminal } from '../foundation/lifecycle.js';
 import { canAdjustRun, liveKey } from './live-settings.js';
+import { restartBinding } from './restart-scope.js';
+import { planTicket, planWaits } from './plan-restart.js';
 import { transientModelFailure } from './model-recovery.js';
 import { uncertainEffects } from '../services/outcome-review.js';
 import { providerFailureDiagnostic } from '../providers/failure.js';
@@ -32,6 +35,7 @@ type Plan = {
   delayMs: number;
   remainingMs: number;
   extended: true;
+  offline?: boolean;
 };
 const backoff = [15, 45, 120, 300, 600, 900, 1200, 1800];
 const waits = 'model-retry-wait';
@@ -99,7 +103,18 @@ export class RecoveryPolicy {
         : kind === 'empty'
           ? 5
           : backoff[Math.min(s.streak, backoff.length - 1)];
-    const delayMs = Math.max(seconds * 1000, after);
+    // Preserve the short reconnect ladder. For explicitly extended policies,
+    // distribute the remaining probes across the outage instead of spending
+    // all of them in the first few hours. Never shorten a provider throttle.
+    const spacing =
+      kind === 'transport' &&
+      phase === 'model' &&
+      s.streak >= 7 &&
+      maxAttempts > 8 &&
+      options.windowMinutes > 90
+        ? Math.floor((until - now) / (maxAttempts - s.transport + 0.25))
+        : 0;
+    const delayMs = Math.max(seconds * 1000, after, spacing);
     // Don't strand context management behind a long throttle. It has a durable spill fallback.
     if (now + delayMs >= until || (phase === 'compaction' && delayMs > 10000)) return;
     s.until = until;
@@ -114,6 +129,13 @@ export class RecoveryPolicy {
       notBefore: now + after,
       delayMs,
       remainingMs: until - now,
+      ...(phase === 'model' &&
+      kind === 'transport' &&
+      error instanceof AppError &&
+      error.code === 'MODEL_NETWORK' &&
+      delayMs >= 60000
+        ? { offline: true }
+        : {}),
       extended: true,
     };
   }
@@ -142,18 +164,21 @@ type Ticket = {
   version: 1;
   steps: number;
   binding: string;
+  scope?: string;
   plan: Plan;
   state: RetryState;
   code: string;
   createdAt: number;
 };
 export function restartTicket(store: Store, config: Configuration, header: Run, now = Date.now()) {
-  const ticket = store.maybe<Ticket>(waits, header.id);
-  if (!ticket) return;
   try {
+    const ticket = store.maybe<Ticket>(waits, header.id);
+    if (!ticket) return;
     const c = store.get<Conversation>('conversation', header.conversationId);
     const opts = pluginScope(config.get().recoveryPlugin, header, c);
     const { state, plan } = ticket;
+    const scope = restartBinding(store, config, header);
+    if (!scope || (ticket.scope !== undefined && scope !== ticket.scope)) return;
     if (
       !opts?.resumeOnRestart ||
       ticket.version !== 1 ||
@@ -224,25 +249,69 @@ export function restartTicket(store: Store, config: Configuration, header: Run, 
 // Called only for live runs at service bootstrap, never for historical interrupted turns.
 export function recoverModelWaits(store: Store, config: Configuration) {
   const retained: string[] = [];
-  store.recover((run) => {
-    if (!restartTicket(store, config, run)) return false;
-    retained.push(run.id);
-    return true;
+  // Inspect the original tree before recover() interrupts children or cancels
+  // pending approvals. An invalid plan ticket must never fall back to a weaker one.
+  store.transaction(() => {
+    // Look up only actual tickets. A malformed or mis-keyed entry cannot
+    // strand the entire service or cause a different run's entry to be removed.
+    const rows = store.db
+      .prepare('SELECT kind,id FROM records WHERE kind IN (?,?)')
+      .all(waits, planWaits);
+    const plans = new Set(rows.filter((r) => r.kind === planWaits).map((r) => r.id));
+    const active = new Set<string>();
+    for (const row of rows) {
+      const id = String(row.id);
+      const run = store.maybeRunHeader(id);
+      if (
+        run?.status === 'running' &&
+        (row.kind === planWaits
+          ? planTicket(store, config, run)
+          : !plans.has(id) && restartTicket(store, config, run))
+      ) {
+        active.add(id);
+        retained.push(id);
+      } else store.remove(String(row.kind), id);
+    }
+    store.recover((run) => active.has(run.id));
   });
-  const active = new Set(retained);
-  for (const row of store.list<{ id: string }>(waits))
-    if (!active.has(row.id)) store.remove(waits, row.id);
   return retained;
 }
 
+// A newly available local interface is a hint, never evidence that an endpoint
+// is healthy. Reuse the already budgeted probe, with no separate network traffic.
+function interfaces() {
+  return Object.values(networkInterfaces()).flatMap((records) =>
+    (records ?? [])
+      .filter((row) => !row.internal && !/^(?:169\.254\.|fe80:)/i.test(row.address))
+      .map((row) => row.address),
+  );
+}
+export function networkReturn(read = interfaces) {
+  let known: Set<string> | undefined;
+  let next = 0,
+    changed = false;
+  return (now: number) => {
+    if (changed || now < next) return changed;
+    next = now + 15000;
+    try {
+      const current = read();
+      if (known && current.some((address) => !known?.has(address))) changed = true;
+      known = new Set(current);
+    } catch {
+      /* The normal timer is sufficient if interface data isn't available. */
+    }
+    return changed;
+  };
+}
 export async function waitForModel(
   bus: EventEmitter,
   run: Run,
   signal: AbortSignal,
-  plan: Pick<Plan, 'retryAt' | 'notBefore'>,
+  plan: Pick<Plan, 'retryAt' | 'notBefore' | 'offline'>,
   change: () => 'profile' | 'input' | undefined,
 ) {
   return new Promise<'profile' | 'input' | 'due'>((resolve, reject) => {
+    const reconnected = plan.offline ? networkReturn() : undefined;
     let timer: ReturnType<typeof setTimeout>;
     const cleanup = () => {
       clearTimeout(timer);
@@ -258,7 +327,12 @@ export async function waitForModel(
       try {
         if (signal.aborted) return abort();
         const reason = change();
-        const at = reason === 'profile' ? 0 : reason === 'input' ? plan.notBefore : plan.retryAt;
+        const at =
+          reason === 'profile'
+            ? 0
+            : reason === 'input' || reconnected?.(Date.now())
+              ? plan.notBefore
+              : plan.retryAt;
         const remaining = at - Date.now();
         if (remaining <= 0) {
           cleanup();
@@ -351,7 +425,19 @@ export class RecoveryPlugin {
     this.signal.throwIfAborted();
   }
   private async wait(plan: Plan) {
-    const reason = await waitForModel(this.bus, this.run, this.signal, plan, this.changed);
+    const originalWindow = this.scope()?.windowMinutes;
+    const reason = await waitForModel(this.bus, this.run, this.signal, plan, () => {
+      const scope = this.scope();
+      if (
+        !scope ||
+        this.policy.state.transport > scope.retryMax ||
+        this.policy.state.empty > scope.continueMax ||
+        !originalWindow ||
+        scope.windowMinutes < originalWindow
+      )
+        throw new AppError('MODEL_TIMEOUT', 'Recovery disabled or reduced during the wait.');
+      return this.changed();
+    });
     this.signal.throwIfAborted();
     if (this.blocked() || Date.now() >= this.policy.state.until)
       throw new AppError(
@@ -364,8 +450,9 @@ export class RecoveryPlugin {
     const { id, conversationId } = this.run,
       current = this.current();
     const failure = providerFailureDiagnostic(error);
+    const scope = canPersist && restartBinding(this.store, this.config, this.run);
     const persist =
-      canPersist &&
+      scope &&
       plan.phase === 'model' &&
       plan.recoveryKind === 'transport' &&
       this.scope()?.resumeOnRestart &&
@@ -384,6 +471,7 @@ export class RecoveryPlugin {
           state: this.policy.state,
           steps,
           binding: fingerprint(current, this.config.profile(current.profileId)),
+          scope,
           code: failure.code || 'MODEL_NETWORK',
           createdAt: Date.now(),
         });

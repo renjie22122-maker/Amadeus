@@ -1,3 +1,9 @@
+!define AMADEUS_LOGIN_RUN "Software\Microsoft\Windows\CurrentVersion\Run"
+!define AMADEUS_LOGIN_NAME "Amadeus Desktop"
+!ifndef BUILD_UNINSTALLER
+  Var AmadeusPreviousExe
+!endif
+
 ; electron-builder skips CHECK_APP_RUNNING inside an elevation helper. This
 ; installer supports one current user's data and must never skip the backup.
 !macro customInit
@@ -48,6 +54,12 @@
     ${Else}
       StrCpy $R2 "$INSTDIR"
     ${EndIf}
+  ${EndIf}
+
+  ; Only an existing standalone installation can donate a login preference.
+  StrCpy $AmadeusPreviousExe ""
+  ${If} ${FileExists} "$R2\${UNINSTALL_FILENAME}"
+    StrCpy $AmadeusPreviousExe "$R2\${APP_EXECUTABLE_FILENAME}"
   ${EndIf}
 
   ; Use only the new installer payload. The old application may be incomplete.
@@ -125,8 +137,29 @@
     Abort
   amadeusVerified:
     DetailPrint "$R1"
+    ; A same-place upgrade needs no change. On a move, rebind only the exact
+    ; old executable after successful verification, keeping Task Manager's state.
+    ${If} $AmadeusPreviousExe != ""
+    ${AndIf} $AmadeusPreviousExe != "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      ReadRegStr $R0 HKCU "${AMADEUS_LOGIN_RUN}" "${AMADEUS_LOGIN_NAME}"
+      ${If} $R0 == '"$AmadeusPreviousExe"'
+      ${OrIf} $R0 == "$AmadeusPreviousExe"
+        WriteRegStr HKCU "${AMADEUS_LOGIN_RUN}" "${AMADEUS_LOGIN_NAME}" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
+      ${EndIf}
+      ClearErrors
+    ${EndIf}
 !macroend
 
 !macro customUnInstall
+  ; Leave the checkout launcher, other paths and custom arguments untouched.
+  ${IfNot} ${isUpdated}
+    ReadRegStr $R0 HKCU "${AMADEUS_LOGIN_RUN}" "${AMADEUS_LOGIN_NAME}"
+    ${If} $R0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
+    ${OrIf} $R0 == "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      DeleteRegValue HKCU "${AMADEUS_LOGIN_RUN}" "${AMADEUS_LOGIN_NAME}"
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${AMADEUS_LOGIN_NAME}"
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
   Delete "$SMPROGRAMS\Uninstall Amadeus.lnk"
 !macroend

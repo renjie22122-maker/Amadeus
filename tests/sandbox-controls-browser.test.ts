@@ -26,7 +26,7 @@ test('command controls distinguish host review from isolation and test only save
       import {createRoot} from 'react-dom/client';
       import {SettingsPage} from './src/pages/Settings';
       import {SecurityControl} from './src/components/SecurityControl';
-      import {Activity} from './src/components/Message';
+      import {Activity,ModelRetryNotice} from './src/components/Message';
       const settings={commandBackend:'approval-host',mcp:[],embedding:{},profiles:[],defaultProfileId:'',editVersion:'1'};
       const root=createRoot(document.getElementById('root'));
       root.render(<SettingsPage settings={settings} initialSection="execution" language="zh" t={s=>s}
@@ -34,9 +34,15 @@ test('command controls distinguish host review from isolation and test only save
       window.chat=policy=>root.render(<SecurityControl zh={false} settings={{...settings,hostCommandPolicy:policy}}
           conversation={{permission:'trusted',projectId:'demo'}} onChange={()=>{}}/>);
       window.continuous=zh=>root.render(<>
-        <Activity zh={zh} t={s=>s} events={['scope','handoff','work','verify'].map((action,id)=>({
-          id,type:'plan.autocontinue',createdAt:1,data:{action,attempt:id+1,checked:2,remaining:3,taskId:'asset-'.repeat(12)}
-        }))}/>
+        <Activity zh={zh} t={s=>s} events={[
+          ...['scope','handoff','work','verify'].map((action,id)=>({
+            id,type:'plan.autocontinue',createdAt:1,data:{action,attempt:id+1,checked:2,remaining:3,taskId:'asset-'.repeat(12)}
+          })),
+          {id:4,type:'plan.resumed',createdAt:2,data:{phase:'transport',steps:6,attempt:2,checked:2,remaining:3}}
+        ]}/>
+        <ModelRetryNotice zh={zh} event={{type:'model.reconnecting',data:{
+          plugin:true,resumed:true,attempt:3,maxAttempts:36,retryAt:new Date(2038,0,1,0,5,15).getTime()
+        }}}/>
         <SecurityControl zh={zh} settings={settings}
           conversation={{permission:'auto',continuousReview:true,projectId:'demo'}} onChange={()=>{}}/>
       </>);`,
@@ -50,7 +56,10 @@ test('command controls distinguish host review from isolation and test only save
     loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' },
     define: { 'process.env.NODE_ENV': '"production"' },
   });
-  const page = await browser.newPage({ viewport: { width: 390, height: 768 } });
+  const page = await browser.newPage({
+    viewport: { width: 390, height: 768 },
+    timezoneId: 'Asia/Shanghai',
+  });
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   let saved,
@@ -132,6 +141,40 @@ test('command controls distinguish host review from isolation and test only save
   await expect(memory).toHaveAttribute('aria-invalid', 'true');
   assert.equal(saved, undefined);
   await memory.fill('512');
+  const recovery = page.getByRole('group', { name: '自动恢复插件' });
+  const mode = recovery.getByRole('combobox');
+  const restart = recovery.getByRole('checkbox', { name: /后台重启后/ });
+  const resume = recovery.getByRole('checkbox', { name: '重启后接续任务板' });
+  await expect(mode).toHaveValue('off');
+  await expect(resume).toHaveCount(0);
+  await mode.selectOption('unattended');
+  await expect(resume).toHaveCount(0);
+  await restart.check();
+  await expect(resume).not.toBeChecked();
+  await expect(resume).toHaveAccessibleDescription(/安全检查点.*额外模型费用/);
+  await resume.check();
+  await restart.uncheck();
+  await expect(resume).toHaveCount(0);
+  await restart.check();
+  await expect(resume).not.toBeChecked();
+  await resume.check();
+  await mode.selectOption('off');
+  await expect(resume).toHaveCount(0);
+  await mode.selectOption('all');
+  await expect(resume).not.toBeChecked();
+  await resume.check();
+  const retries = recovery.locator('#recovery-retryMax');
+  const minutes = recovery.locator('#recovery-windowMinutes');
+  await expect(retries).toHaveValue('8');
+  await expect(minutes).toHaveValue('90');
+  await retries.fill('37');
+  await minutes.fill('4321');
+  await expect(retries).toHaveAttribute('aria-invalid', 'true');
+  await expect(minutes).toHaveAttribute('aria-invalid', 'true');
+  await save.click();
+  assert.equal(saved, undefined);
+  await retries.fill('36');
+  await minutes.fill('4320');
   await save.click();
   await expect(run).toBeEnabled();
   assert.deepEqual(saved, {
@@ -141,6 +184,14 @@ test('command controls distinguish host review from isolation and test only save
     commandBackend: 'docker',
     dockerWorkspace: 'snapshot',
     dockerLimits: { memoryMiB: 512, pids: 128, cpus: 2 },
+    recoveryPlugin: {
+      mode: 'all',
+      resumeOnRestart: true,
+      resumePlans: true,
+      retryMax: 36,
+      continueMax: 2,
+      windowMinutes: 4320,
+    },
   });
   assert.equal(checks, 0);
   await run.click();
@@ -167,6 +218,7 @@ test('command controls distinguish host review from isolation and test only save
   await page.evaluate('window.chat("deny")');
   await expect(page.locator('.execution-guard')).toContainText('blocked in every chat');
   await expect(page.locator('option[value="approval-host"]')).toHaveJSProperty('disabled', true);
+  await page.clock.setFixedTime(new Date('2037-12-31T23:58:00+08:00'));
   for (const zh of [true, false]) {
     await page.evaluate((locale) => (window as any).continuous(locale), zh);
     const activity = page.locator('.activity');
@@ -177,7 +229,13 @@ test('command controls distinguish host review from isolation and test only save
     );
     await activity.locator(':scope > summary').click();
     const labels = activity.locator('.plan-step-label');
-    await expect(labels).toHaveCount(4);
+    await expect(labels).toHaveCount(5);
+    await expect(labels.last()).toContainText(
+      zh
+        ? '重启后接续 #2 · 连接重试 · 保留 6 步 · 剩余 3 项 · 已核对 2 项'
+        : 'Resumed after restart #2 · Connection retry · 6 steps retained · 3 remaining · 2 checked',
+    );
+    await expect(page.locator('.run-result')).toContainText(/2038.*00:05:15/);
     await expect(labels.first()).toContainText(zh ? '核对最新目标' : 'Check the latest goal');
     await expect(labels.nth(1)).toContainText(zh ? '接手未完成' : 'Pick up unfinished');
     await expect(labels.nth(2)).toContainText(zh ? '继续未完成' : 'Continue open work');
@@ -196,5 +254,8 @@ test('command controls distinguish host review from isolation and test only save
     );
     await page.keyboard.press('Escape');
   }
+  await page.clock.setFixedTime(new Date('2038-01-01T00:01:00+08:00'));
+  await page.evaluate('window.continuous(true)');
+  await expect(page.locator('.run-result')).toContainText('预计重试时间 00:05:15');
   assert.deepEqual(errors, []);
 });

@@ -24,7 +24,7 @@ import {
   installWindowPreview,
   verifyPackagedStartup,
 } from './backend.mjs';
-import { desktopMenus } from './menus.mjs';
+import { desktopLogin, desktopMenus } from './menus.mjs';
 
 app.setName('Amadeus');
 if (process.env.AMADEUS_DESKTOP_USER_DATA)
@@ -342,16 +342,19 @@ else {
       }
       tray = new Tray(icon);
       tray.setToolTip('Amadeus · 关闭窗口后继续运行');
-      tray.setContextMenu(
-        Menu.buildFromTemplate([
-          { label: '打开 Amadeus', click: show },
-          ...assistant.items,
-          { label: '隐藏 Amadeus Dot（保留草稿）', click: dotController.hide },
-          { label: '打开数据目录', click: () => void shell.openPath(directory) },
-          { type: 'separator' },
-          { label: '退出 Amadeus（停止本地任务）', click: () => app.quit() },
-        ]),
-      );
+      const login = desktopLogin(app, dialog);
+      const trayMenu = Menu.buildFromTemplate([
+        { label: '打开 Amadeus', click: show },
+        ...assistant.items,
+        { label: '隐藏 Amadeus Dot（保留草稿）', click: dotController.hide },
+        { label: '打开数据目录', click: () => void shell.openPath(directory) },
+        ...(login ? [login.item] : []),
+        { type: 'separator' },
+        { label: '退出 Amadeus（停止本地任务）', click: () => app.quit() },
+      ]);
+      if (login)
+        trayMenu.on('menu-will-show', () => login.refresh(trayMenu.getMenuItemById(login.item.id)));
+      tray.setContextMenu(trayMenu);
       tray.on('double-click', show);
       const menus = desktopMenus({
         command: (id) => {

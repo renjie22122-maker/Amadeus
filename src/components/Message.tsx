@@ -151,7 +151,12 @@ function retryLabel(data: AgentEvent['data'], zh: boolean, live = false) {
 export function ModelRetryNotice({ event, zh }: { event?: AgentEvent; zh: boolean }) {
   if (event?.type !== 'model.reconnecting' || !Number.isFinite(event.data.retryAt)) return null;
   const { failure, retryAt, attempt, maxAttempts } = event.data;
-  const time = new Date(retryAt).toLocaleTimeString([], { hour12: false });
+  const next = new Date(retryAt);
+  const time = next.toLocaleString(zh ? 'zh-CN' : 'en-GB', {
+    dateStyle: next.toDateString() === new Date().toDateString() ? undefined : 'medium',
+    timeStyle: 'medium',
+    hourCycle: 'h23',
+  });
   return (
     <div className="run-result" role="status">
       <span className="working-dot" />
@@ -375,6 +380,20 @@ export function Activity({
                                       ? 'Delegated · ' + e.data.task
                                       : e.type;
   const label = (event: AgentEvent) => {
+    if (event.type === 'plan.resumed') {
+      const { phase, steps, checked, remaining, attempt } = event.data;
+      const phases: Record<string, string> = {
+        ready: zh ? '安全检查点' : 'Safe checkpoint',
+        model: zh ? '模型请求' : 'Model request',
+        quick: zh ? '快速重连' : 'Quick reconnect',
+        transport: zh ? '连接重试' : 'Connection retry',
+        empty: zh ? '空响应恢复' : 'Empty response retry',
+      };
+      const stage = phases[phase] ?? phases.ready;
+      return zh
+        ? `重启后接续 #${attempt} · ${stage} · 保留 ${steps} 步 · 剩余 ${remaining} 项 · 已核对 ${checked} 项`
+        : `Resumed after restart #${attempt} · ${stage} · ${steps} steps retained · ${remaining} remaining · ${checked} checked`;
+    }
     if (event.type === 'plan.autocontinue') {
       const { action, taskId, checked, remaining, attempt } = event.data;
       const actions: Record<string, string> = {
@@ -428,7 +447,13 @@ export function Activity({
             <details key={e.id}>
               <summary>
                 <span className="dot" />
-                <span className={e.type === 'plan.autocontinue' ? 'plan-step-label' : undefined}>
+                <span
+                  className={
+                    e.type === 'plan.autocontinue' || e.type === 'plan.resumed'
+                      ? 'plan-step-label'
+                      : undefined
+                  }
+                >
                   {label(e).replace(/\s+/g, ' ').slice(0, 220)}
                 </span>
                 <time>{new Date(e.createdAt).toLocaleTimeString()}</time>

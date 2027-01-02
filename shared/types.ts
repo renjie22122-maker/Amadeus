@@ -173,6 +173,7 @@ export interface Settings {
     continueMax: number;
     windowMinutes: number;
     resumeOnRestart: boolean;
+    resumePlans?: boolean;
   };
   approveFileWrites?: boolean;
   commandBackend: 'approval-host' | 'docker' | 'native-windows' | 'mxc';

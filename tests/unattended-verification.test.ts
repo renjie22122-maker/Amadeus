@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { refreshAfterWait, resumeBoard } from '../server/core/plan-restart.js';
 import { bindObservedFiles } from '../server/core/unattended-verification.js';
 import { FileScope } from '../server/services/paths.js';
 import { TaskBoard, type BoardTask } from '../server/services/task-board.js';
@@ -59,6 +60,31 @@ async function fixture(t: TestContext) {
   return { store, files, chat, run, dir, board, read, ids, original, setTask, bind, snapshot };
 }
 
+for (const reason of ['restart', 'long wait'] as const)
+  test('changed output invalidates old evidence after ' + reason, async (t) => {
+    const f = await fixture(t);
+    assert.equal(await f.bind(), 1);
+    const current = f.board.get(f.run);
+    f.run.checkpoints = [];
+    await writeFile(join(f.dir, 'two.txt'), 'new output');
+    const signal = new AbortController().signal;
+    if (reason === 'restart') {
+      await resumeBoard(f.store, f.run, f.files, signal, { steps: 3, attempt: 1, phase: 'model' });
+      const event = f.store.eventsForRun(f.run.id, ['plan.resumed'])[0];
+      assert.equal(event.data.remaining, 1);
+      assert.equal(event.data.checked, 0);
+    } else {
+      f.store.put('plan-restart', {
+        id: f.run.id,
+        createdAt: Date.now() - 61000,
+        revision: current.revision,
+      });
+      await refreshAfterWait(f.store, f.run, f.files, signal);
+    }
+    assert.equal(f.board.get(f.run).tasks[0].verification?.status, 'stale');
+    assert.equal(f.run.checkpoints.at(-1)?.contextKind, 'runtime-advice');
+    assert.equal(f.store.eventsForRun(f.run.id, ['tool.started']).length, 0);
+  });
 test('unattended binding aggregates only cited reads and preserves the author claim', async (t) => {
   const f = await fixture(t);
   assert.equal(await f.bind(), 1);

@@ -48,6 +48,14 @@ The first response and active generation have separate timers. Dropped streams a
 
 Automatic review allows one repair per review for problems such as truncation, missing output, malformed decisions or invalid citations. Each decision still requires evidence of user authorization and action scope. A refusal or unresolved impact cannot become approval through this repair.
 
+### Recovering unattended task boards
+
+In Settings, enable the recovery plugin, model waits across restarts and **Resume task boards after restart**. The last switch is off by default. Local continuous-review tasks with automatic approval can resume in the same turn after completed tool batches, during model calls and during retry waits. The host checks workspace, model, original budget and permissions, then refreshes recorded file evidence. Check the process log for progress. Recovery never starts previously interrupted turns, remote chats, scheduled jobs or workers. Pending operations, live children, manual stops, unresolved results and approval problems block recovery.
+
+The outage window can reach 4,320 minutes. Each turn allows up to 36 extended transport retries, with separate empty-response limits. Repeated restarts cannot reset these counters. Recovery stops after three consecutive resumptions without a successful tool batch or 36 total resumptions. Longer delays conserve attempts during outages. A returning network interface may advance the next connection probe while respecting provider throttling. Requests can incur charges.
+
+After a reboot, sign in and start Amadeus. The optional Windows tray setting starts the desktop at sign-in and defaults to off. Local models need their own startup. Offline time counts toward the original deadline.
+
 ## Long commands and timeout tests
 
 A single ordinary command now waits up to 10 seconds, then returns the ID of the same still-running background process. Its execution timeout is unchanged; approval wait is excluded. The UI records the handoff and background progress. New messages wake background waits. The agent may do independent work, but must not change files, outputs or environments being used by that job. When no independent work remains, it waits for an event rather than polling the model.

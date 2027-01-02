@@ -39,6 +39,8 @@ function recovery(ctx: ToolContext) {
     emptyResponse: budget('empty', policy.continueMax),
     windowMinutes: policy.windowMinutes,
     restartPolicyEnabled: policy.resumeOnRestart,
+    planRestartEnabled: !!(policy.resumeOnRestart && policy.resumePlans),
+    boardRestarts: store.eventsForRun(run.id, ['plan.resumed']).length,
     note: 'Policy ceilings for model calls only. Timers, spend, approvals and restart checks still apply.',
   };
 }

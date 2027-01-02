@@ -30,11 +30,12 @@ const recoveryDefaults: NonNullable<Settings['recoveryPlugin']> = {
   continueMax: 2,
   windowMinutes: 90,
   resumeOnRestart: false,
+  resumePlans: false,
 };
 const recoveryLimits = [
-  ['retryMax', 0, 20, '每轮额外重试次数', 'Extra retries per run'],
+  ['retryMax', 0, 36, '每轮额外重试次数', 'Extra retries per run'],
   ['continueMax', 0, 5, '每轮空响应恢复次数', 'Empty-response retries per run'],
-  ['windowMinutes', 1, 720, '单次故障时间窗（分钟）', 'Minutes per outage'],
+  ['windowMinutes', 1, 4320, '单次故障时间窗（分钟）', 'Minutes per outage'],
 ] as const;
 const invalidLimit = (value: number, min: number, max: number) =>
   !Number.isInteger(value) || value < min || value > max;
@@ -67,6 +68,7 @@ export function SettingsPage({
   const recovery = { ...recoveryDefaults, ...value.recoveryPlugin };
   const changeRecovery = (patch: Partial<typeof recoveryDefaults>) => {
     const next = { ...recovery, ...patch };
+    if (next.mode === 'off' || !next.resumeOnRestart) next.resumePlans = false;
     if (patch.mode === 'off') {
       for (const [key, min, max] of recoveryLimits)
         if (invalidLimit(next[key], min, max)) next[key] = recoveryDefaults[key];
@@ -814,9 +816,27 @@ export function SettingsPage({
                       onChange={(e) => changeRecovery({ resumeOnRestart: e.target.checked })}
                     />
                     {zh
-                      ? '后台重启后，仅恢复符合条件的本地持续值守任务的模型等待，不重放工具操作'
-                      : 'After a restart, resume eligible model waits in local unattended tasks only. Never replay tools.'}
+                      ? '后台重启后恢复本机持续值守任务的模型等待，不重放工具操作'
+                      : 'Resume eligible model waits for local unattended tasks after a restart. Never replay tools.'}
                   </label>
+                  {recovery.resumeOnRestart && (
+                    <>
+                      <label className="checkbox">
+                        <input
+                          type="checkbox"
+                          checked={!!recovery.resumePlans}
+                          aria-describedby="recovery-plans-help"
+                          onChange={(e) => changeRecovery({ resumePlans: e.target.checked })}
+                        />
+                        {zh ? '重启后接续任务板' : 'Resume task boards after restart'}
+                      </label>
+                      <p id="recovery-plans-help" className="muted">
+                        {zh
+                          ? '仅限本机持续值守任务。后台重启后，从安全检查点接续原轮次，先核对任务板和已有产物。电脑重启后需登录并启动 Amadeus 后台。可能产生额外模型费用。不会唤醒旧任务或恢复审批。'
+                          : 'Local unattended tasks can resume in the same run from a safe checkpoint after a service restart. They first check the task board and existing outputs. After a reboot, sign in and start the Amadeus service. Extra model charges may apply. Past tasks and approvals stay inactive.'}
+                      </p>
+                    </>
+                  )}
                 </>
               )}
             </fieldset>

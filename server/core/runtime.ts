@@ -28,7 +28,14 @@ import { recoverOutputReport, type ScheduledWork } from '../services/scheduled-w
 import { rootRun } from '../services/task-board.js';
 import { allocatePreviews } from './attachment-preview.js';
 import { ModelRecovery, longRecoveryEnabled, smallerResponse } from './model-recovery.js';
-import { RecoveryPlugin } from './recovery-plugin.js';
+import { RecoveryPlugin, waitForModel } from './recovery-plugin.js';
+import {
+  planTicket,
+  planWaits,
+  PlanRestart,
+  resumeBoard,
+  refreshAfterWait,
+} from './plan-restart.js';
 import { MemoryChecks } from '../services/memory-checks.js';
 import { modelStepBudget } from '../services/model-step-budget.js';
 import { ConversationTitles, shortTitle } from '../services/conversation-titles.js';
@@ -591,11 +598,13 @@ export class Runtime implements TeamPort {
         if (p) this.store.put('team-automation', { ...p, enabled: false });
       }
     }
-    if (manual)
+    if (manual) {
+      this.store.remove(planWaits, key);
       this.store.put('team-member-held', {
         id: key,
         reason: 'Explicit stop; automatic recovery suppressed.',
       });
+    }
     if (cascade)
       for (const child of this.store.childRuns(key).filter((c) => !terminal(c.status)))
         this.stop(child.id, true, manual);
@@ -711,6 +720,7 @@ export class Runtime implements TeamPort {
   private async execute(key: string, signal: AbortSignal) {
     let run = this.store.get<Run>('run', key);
     let plugin: RecoveryPlugin | undefined;
+    const restart = new PlanRestart(this.store, this.config, key);
     const draft = new OutputContinuation(this.store, key, run.conversationId);
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -736,11 +746,75 @@ export class Runtime implements TeamPort {
         canAdvance,
         () => this.shuttingDown,
       ));
-      if (this.restoredWaits.delete(key)) {
+      let repairs = 0;
+      const restoring = this.restoredWaits.delete(key);
+      const plan = restoring && this.store.maybe(planWaits, key);
+      const saved = plan ? restart.claim(run) : undefined;
+      if (plan) {
+        if (!saved) throw new AppError('MODEL_TIMEOUT', 'Saved board no longer matches this task.');
+        steps = saved.steps;
+        repairs = saved.protocolRepairs;
+        controller.policy.state = saved.state;
+        recovery.resume(saved.quick, saved.state.until);
+        // A host reboot may have restored connectivity. Bring forward only an
+        // already budgeted network probe, never a throttle or a model failure.
+        const retryAt = saved.offline
+          ? Math.min(saved.retryAt, Math.max(saved.notBefore, Date.now() + 15000))
+          : saved.retryAt;
+        if (retryAt > Date.now()) {
+          this.store.event(run.conversationId, key, 'model.reconnecting', {
+            plugin: true,
+            recoveryKind: saved.phase,
+            retryAt,
+            resumed: true,
+            toolsExecuted: false,
+            attempt:
+              saved.phase === 'quick'
+                ? saved.quick
+                : saved.phase === 'empty'
+                  ? saved.state.empty
+                  : saved.state.transport,
+            maxAttempts:
+              saved.phase === 'quick'
+                ? 5
+                : saved.phase === 'empty'
+                  ? controller.scope()?.continueMax
+                  : controller.scope()?.retryMax,
+          });
+          await waitForModel(
+            this.bus,
+            run,
+            signal,
+            { retryAt, notBefore: saved.notBefore, offline: saved.offline },
+            () => {
+              const opts = controller.scope();
+              if (
+                !opts?.resumePlans ||
+                !opts.resumeOnRestart ||
+                opts.retryMax < saved.state.transport ||
+                opts.continueMax < saved.state.empty ||
+                saved.expires > saved.createdAt + opts.windowMinutes * 60000 ||
+                Date.now() >= saved.expires
+              )
+                throw new AppError(
+                  'MODEL_TIMEOUT',
+                  'Saved board recovery stopped during cooldown.',
+                );
+              return this.hasPending(key) ? 'input' : undefined;
+            },
+          );
+        }
+      } else if (restoring) {
         steps = await controller.restore();
         recovery.handoff(controller.policy.state.until);
       }
       const ctx = await this.context(run);
+      if (saved) {
+        signal.throwIfAborted();
+        if (!canAdvance() || !planTicket(this.store, this.config, run, Date.now(), true))
+          throw new AppError('MODEL_TIMEOUT', 'Saved board is no longer eligible for recovery.');
+        await resumeBoard(this.store, run, ctx.files, signal, saved);
+      }
       await prepareResume(this.store, run, ctx.files);
       ctx.signal = signal;
       if (run.commandMode === 'lab') {
@@ -772,7 +846,7 @@ export class Runtime implements TeamPort {
         if (run.historyBoundary) run.historyBoundary.count++;
       }
       run.checkpoints.push(...facts);
-      let protocolRepairs = 0,
+      let protocolRepairs = repairs,
         lengthRepairs = 0,
         emptyStops = 0,
         sizeRepairs = 0,
@@ -1048,6 +1122,9 @@ export class Runtime implements TeamPort {
                 if (changedSettings() || this.hasPending(key)) return false;
                 const plan = controller.reserve(error, 'compaction', 'transport');
                 if (!plan) return false;
+                // This retry spent shared transport quota. A stale ready checkpoint
+                // must not restore the previous balance or skip Retry-After.
+                restart.clear();
                 return (
                   (await controller.pause(plan, error, steps, false)) === 'due' &&
                   !changedSettings() &&
@@ -1059,6 +1136,40 @@ export class Runtime implements TeamPort {
         cognitive.context(run, contextBudget);
         this.store.put('run', run);
         if (changedSettings() || this.hasPending(key)) continue;
+        const clean =
+          !draft.count &&
+          !reportOnly &&
+          !lengthRepairs &&
+          !sizeRepairs &&
+          !memoryRepairs &&
+          !deliveryRepairs &&
+          !formatRepairs &&
+          !reportReminders &&
+          !run.executionBlock &&
+          !emptyStops;
+        const safe = clean && (!protocolRepairs || controller.policy.state.empty > 0);
+        const park = (
+          phase: 'model' | 'ready' | 'transport' | 'quick' | 'empty',
+          retryAt = 0,
+          notBefore = retryAt,
+          offline = false,
+        ) => {
+          if (safe || (clean && phase === 'empty'))
+            restart.save(
+              run,
+              phase,
+              steps,
+              phase === 'transport' || phase === 'empty' ? 5 : recovery.quickAttempts,
+              controller.policy.state,
+              deadline,
+              retryAt,
+              Math.min(2, protocolRepairs),
+              notBefore,
+              offline,
+            );
+          else restart.clear();
+        };
+        park('ready');
         const messageId = draft.messageId ?? id();
         let segment = '';
         const commitSuffix = (text: string) => {
@@ -1124,6 +1235,7 @@ export class Runtime implements TeamPort {
                         ? { effectiveReasoning: run.effectiveReasoning }
                         : {}),
                     });
+                    park('model');
                     const timeoutMs = recovery.start(profile.timeoutMs);
                     if (!timeoutMs)
                       throw new AppError(
@@ -1175,6 +1287,7 @@ export class Runtime implements TeamPort {
             )
             .finally(clearQueue);
           if (!response) continue;
+          restart.clear();
           result = { ...response, message: draft.finish(response.message) };
           if (draft.count) commitSuffix(result.message.content);
           draft.clear();
@@ -1185,6 +1298,7 @@ export class Runtime implements TeamPort {
             !this.budget.canRetry(run)
           )
             throw error;
+          restart.clear();
           const extension = controller.scope();
           const retry = recovery.retry(
             error,
@@ -1211,24 +1325,17 @@ export class Runtime implements TeamPort {
               });
             if (!draft.count) this.streams.delete(key);
             if (delayed) {
-              await controller.pause(
-                delayed,
-                error,
-                steps,
-                !draft.count &&
-                  !reportOnly &&
-                  !protocolRepairs &&
-                  !lengthRepairs &&
-                  !memoryRepairs &&
-                  !deliveryRepairs &&
-                  !formatRepairs &&
-                  !reportReminders &&
-                  !run.executionBlock,
-              );
+              const ownsWait = restart.enabled() && !!this.store.maybe('task-board', key);
+              if (ownsWait) park('transport', delayed.retryAt, delayed.notBefore, delayed.offline);
+              await controller.pause(delayed, error, steps, !ownsWait && clean && !protocolRepairs);
+              if (ownsWait && !changedSettings() && !this.hasPending(key))
+                await refreshAfterWait(this.store, run, ctx.files, signal);
               recovery.handoff(controller.policy.state.until);
               continue;
             }
             if (!retry) throw error;
+            if (extension && !(error instanceof AppError && error.code === 'INVALID_STREAM'))
+              park('quick', Date.now() + Math.ceil(retry.delayMs));
             this.store.event(run.conversationId, key, 'model.reconnecting', {
               failure: providerFailureDiagnostic(error),
               ...retry,
@@ -1371,6 +1478,7 @@ export class Runtime implements TeamPort {
             const repair = controller.reserve(error, 'model', 'empty');
             if (repair) {
               this.streams.delete(key);
+              park('empty', repair.retryAt, repair.notBefore);
               await controller.pause(repair, error, steps, false);
               recovery.handoff(controller.policy.state.until);
               continue;
@@ -1767,10 +1875,19 @@ export class Runtime implements TeamPort {
           });
           this.store.put('run', run);
         }
+        if (
+          outcomes?.length === result.message.calls.length &&
+          outcomes.every((o) => o.status === 'succeeded')
+        ) {
+          restart.progress();
+          if (canAdvance() && !signal.aborted && !this.hasPending(key)) park('ready');
+        }
       }
       throw abortError();
     } catch (error) {
-      if (this.shuttingDown && plugin?.canPark()) return;
+      if (this.shuttingDown && (plugin?.canPark() || planTicket(this.store, this.config, run)))
+        return;
+      this.store.remove(planWaits, key);
       plugin?.clear();
       const partial = this.streams.get(key);
       if (partial?.text)

@@ -84,6 +84,15 @@ export class Store {
       CREATE INDEX IF NOT EXISTS records_conversation_scope ON records(kind,CASE WHEN json_valid(data) THEN json_extract(data,'$.conversationId') END);
       CREATE INDEX IF NOT EXISTS records_memory_scope ON records(CASE WHEN json_valid(data) THEN json_extract(data,'$.scope') END,id) WHERE kind='memory';
       CREATE INDEX IF NOT EXISTS recovery_action_run ON records(json_extract(data,'$.runId'),id) WHERE kind='recovery-action';
+      CREATE INDEX IF NOT EXISTS restart_decisions ON records(json_extract(data,'$.runId'))
+        WHERE kind IN ('input','command-job','media-job','mcp-job')
+        AND CASE WHEN json_valid(data) THEN
+          CASE WHEN kind='input' THEN json_extract(data,'$.status') IS NOT 'answered'
+               ELSE coalesce(json_extract(data,'$.status'),'') NOT IN ('completed','failed','cancelled') END
+        END;
+      CREATE INDEX IF NOT EXISTS restart_isolation ON records(json_extract(data,'$.parentRunId'))
+        WHERE kind='isolation'
+        AND CASE WHEN json_valid(data) THEN json_extract(data,'$.state') IS NOT 'merged' END;
       CREATE INDEX IF NOT EXISTS effects_unfinished ON effects(run_id) WHERE state='started';
       CREATE INDEX IF NOT EXISTS records_pending_inputs ON records(json_extract(data,'$.createdAt')) WHERE kind='input' AND json_extract(data,'$.status')='pending';
       CREATE INDEX IF NOT EXISTS schedule_unsettled ON records(id) WHERE kind='scheduled-work' AND (json_extract(data,'$.enabled')=1 OR json_extract(data,'$.runId') IS NOT NULL);

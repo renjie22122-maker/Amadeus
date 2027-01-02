@@ -47,10 +47,11 @@ test('automatic continuations can be folded before and after delivery', () => {
   const events = [
     event(1, 'model.output_continuation', { attempt: 1, limit: 8, reason: 'length' }),
     event(2, 'plan.autocontinue', { action: 'verify', taskId: 'asset' }),
-    event(3, 'assistant.message', { final: true }),
+    event(3, 'plan.resumed', { phase: 'ready', attempt: 1, remaining: 3, checked: 2, steps: 6 }),
+    event(4, 'assistant.message', { final: true }),
   ];
   for (const status of ['running', 'interrupted', 'completed'])
-    assert.deepEqual([...collapsibleProcess(events, [{ id: 'r', status }])], [1, 2]);
+    assert.deepEqual([...collapsibleProcess(events, [{ id: 'r', status }])], [1, 2, 3]);
 });
 
 test('completed run folds approval cards including pending ones, preserving questions and user chronology', () => {

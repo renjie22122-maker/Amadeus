@@ -270,10 +270,11 @@ const schema = z.object({
   recoveryPlugin: z
     .object({
       mode: z.enum(['off', 'unattended', 'all']).default('off'),
-      retryMax: z.number().int().min(0).max(20).default(8),
+      retryMax: z.number().int().min(0).max(36).default(8),
       continueMax: z.number().int().min(0).max(5).default(2),
-      windowMinutes: z.number().int().min(1).max(720).default(90),
+      windowMinutes: z.number().int().min(1).max(4320).default(90),
       resumeOnRestart: z.boolean().default(false),
+      resumePlans: z.boolean().optional(),
     })
     .optional(),
   approveFileWrites: z.boolean().default(false),

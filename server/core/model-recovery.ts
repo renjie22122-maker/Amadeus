@@ -82,8 +82,23 @@ export class ModelRecovery {
     this.deadline = this.quick = this.extended = this.until = 0;
   }
 
+  // A service restart must not grant five fresh fast retries for the same request.
+  get quickAttempts() {
+    return this.quick;
+  }
+  resume(quick: number, until: number) {
+    this.quick = quick;
+    this.deadline = 0;
+    this.until = until;
+  }
+
   retry(error: unknown, allowExtended: boolean, taskDeadline?: number, now = Date.now()) {
-    if (!this.deadline || !transientModelFailure(error)) return;
+    if (
+      !this.deadline ||
+      !transientModelFailure(error) ||
+      (error as { pendingToolCalls?: number } | null)?.pendingToolCalls
+    )
+      return;
     const hint = (error as { retryAfterMs?: number }).retryAfterMs;
     const requested = typeof hint === 'number' && Number.isFinite(hint) && hint > 0 ? hint : 0;
     const remainingMs = remainingModelTime(Math.min(this.deadline, taskDeadline ?? Infinity), now);
