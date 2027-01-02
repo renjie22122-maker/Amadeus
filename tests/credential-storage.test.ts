@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import {
+  privateDirectoryMatches,
+  secureDirectory,
+  writePrivate,
+} from '../server/services/private-file.js';
 import { join } from 'node:path';
 import {
   protectSettings,
@@ -89,3 +95,34 @@ test('empty settings do not create a secret envelope', () => {
   const c = new Configuration(join(mkdtempSync(join(tmpdir(), 'vault-empty-')), 'config.json'));
   assert.equal('credentialEnvelope' in protectSettings(c.get(), codec), false);
 });
+
+test(
+  'Windows data-root fast path requires exact current permissions and fresh checks',
+  { skip: process.platform !== 'win32' },
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), "Amadeus 目录 ' $ -"));
+    const file = join(dir, 'settings.json');
+    const utility = join(process.env.SystemRoot!, 'System32', 'icacls.exe');
+    const change = (...args: string[]) =>
+      execFileSync(utility, [dir, ...args], { windowsHide: true, stdio: 'pipe' });
+    try {
+      writeFileSync(join(dir, 'agent.sqlite'), '');
+      assert.equal(privateDirectoryMatches(dir), false);
+      secureDirectory(dir);
+      assert.equal(privateDirectoryMatches(dir), true);
+      writePrivate(file, '{}');
+      assert.equal(readFileSync(file, 'utf8'), '{}');
+      assert.equal(privateDirectoryMatches(file), false);
+      change('/grant:r', '*S-1-5-18:(OI)(CI)(RX)');
+      assert.equal(privateDirectoryMatches(dir), false);
+      writePrivate(file, '{"updated":true}');
+      assert.equal(privateDirectoryMatches(dir), true);
+      change('/inheritance:e');
+      assert.equal(privateDirectoryMatches(dir), false);
+      secureDirectory(dir);
+      assert.equal(privateDirectoryMatches(dir), true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
