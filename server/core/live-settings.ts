@@ -10,21 +10,7 @@ export const liveControls = [
   'continuousReview',
 ] as const;
 
-export function canAdjustRun(c: Conversation, run: Run) {
-  return (
-    !c.remoteChatOnly &&
-    !c.remoteMemoryOnly &&
-    !c.archived &&
-    !c.parentId &&
-    !c.isolationId &&
-    !run.parentRunId &&
-    !run.depth &&
-    !run.scheduledTaskId &&
-    !run.recoveredFrom &&
-    !run.recoveryOnly &&
-    !run.controlTicket
-  );
-}
+export { canAdjustRun } from '../foundation/lifecycle.js';
 
 export function liveKey(c: Conversation) {
   return JSON.stringify(liveControls.map((key) => c[key]));

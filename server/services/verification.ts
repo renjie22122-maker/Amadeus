@@ -1,16 +1,11 @@
 import type { FilePort } from '../contracts/ports.js';
 import { dependencyStamp, verificationPaths } from './verification-inputs.js';
+import { taskReceiptGuidance } from './task-guidance.js';
 import { Teams } from './team-space.js';
 import type { Run } from '../../shared/types.js';
 import { Store } from '../storage/store.js';
 import { assert } from '../foundation/errors.js';
-import {
-  TaskBoard,
-  rootRun,
-  taskReceiptGuidance,
-  type Board,
-  type BoardTask,
-} from './task-board.js';
+import { TaskBoard, rootRun, type Board, type BoardTask } from './task-board.js';
 export interface ArtifactStamp {
   scope: string;
   files: Record<string, string>;

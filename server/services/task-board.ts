@@ -1,4 +1,7 @@
+import { taskReceiptGuidance } from './task-guidance.js';
+export { taskReceiptGuidance };
 import { resultSucceeded } from '../core/tool-outcome.js';
+import { replacedTasks, type ScopeReplacement, type ReplacedTask } from './plan-scope.js';
 import { compilePlan } from './plan-compiler.js';
 import { startTaskMeasurement, finishTaskMeasurement } from './routing-outcomes.js';
 import { Teams } from './team-space.js';
@@ -77,6 +80,7 @@ export interface Board {
   id: string;
   revision: number;
   tasks: BoardTask[];
+  superseded?: ReplacedTask[];
 }
 export function rootRun(store: Store, run: Run): string {
   const seen = new Set<string>();
@@ -182,8 +186,6 @@ export function successfulReceipt(data: { name: string; output: string }) {
   return resultSucceeded(data) && finishedReceipt(data);
 }
 
-export const taskReceiptGuidance =
-  'Use inspect_plan for recent event IDs. Pass taskId for matching artifact observations and page with beforeEventId. Never search host logs, user directories or environment variables for receipts.';
 const receiptHelp =
   taskReceiptGuidance +
   ' If missing, inspect the finished outputs, then update_task with the latest revision and relevant successful event IDs.';
@@ -237,33 +239,43 @@ export class TaskBoard {
       });
     });
   }
-  extend(run: Run, input: z.infer<typeof taskInput>[], revision: number) {
+  extend(
+    run: Run,
+    input: z.infer<typeof taskInput>[],
+    revision: number,
+    supersede?: ScopeReplacement,
+  ) {
     assert(
       new Teams(this.store).authority(run, 'planner'),
       'PLAN_OWNER',
-      'Only the planner extends the shared plan.',
+      'Only the planner extends the shared plan. For a scope replacement, hand the planner role back to the original lead first.',
     );
     return this.store.transaction(() => {
       const board = this.get(run);
       assert(board.revision === revision, 'PLAN_CHANGED', 'Read the latest plan revision.');
       assert(board.tasks.length > 0, 'PLAN_MISSING', 'Create the initial plan first.');
       assert(
-        board.tasks.length + input.length <= 100,
-        'PLAN_SIZE',
-        'Split larger work into separate plans.',
+        input.length || supersede,
+        'PLAN_EMPTY',
+        'Add new work or identify its explicit replacement.',
       );
-      const ids = new Set(board.tasks.map((t) => t.id));
+      const archived = supersede ? replacedTasks(this.store, run, board, supersede, input) : [];
+      const kept = board.tasks.filter((t) => !archived.some((s) => s.task.id === t.id));
+      const ids = new Set([
+        ...board.tasks.map((t) => t.id),
+        ...(board.superseded ?? []).map((s) => s.task.id),
+      ]);
       assert(
         input.every((t) => !ids.has(t.id)),
         'TASK_EXISTS',
         'Use new task IDs; existing work is preserved.',
       );
       const compiled = compilePlan(
-        [...board.tasks.map((t) => taskInput.parse(t)), ...input],
+        [...kept.map((t) => taskInput.parse(t)), ...input],
         this.store.get<any>('conversation', run.conversationId).permission === 'read-only',
       );
       // Extending scope cannot silently change dependencies of work already underway.
-      for (const old of board.tasks) {
+      for (const old of kept) {
         const next = compiled.tasks.find((t) => t.id === old.id)!;
         assert(
           JSON.stringify([...old.dependsOn].sort()) === JSON.stringify([...next.dependsOn].sort()),
@@ -285,7 +297,8 @@ export class TaskBoard {
         {
           ...board,
           revision: board.revision + 1,
-          tasks: [...board.tasks, ...additions],
+          tasks: [...kept, ...additions],
+          ...(archived.length ? { superseded: [...(board.superseded ?? []), ...archived] } : {}),
         },
         additions.map((task) => task.id),
       );
@@ -349,6 +362,13 @@ export class TaskBoard {
           'TASK_EVIDENCE',
           'Completion needs evidence. ' + receiptHelp + waitHelp,
         );
+        const change = board.superseded?.findLast((s) => s.replacementIds.includes(taskId));
+        if (change)
+          assert(
+            evidence.some((id) => id > change.userEventId),
+            'PLAN_SCOPE_EVIDENCE',
+            'Cite current evidence after the user changed the goal. Check the actual result before marking it done.',
+          );
         const checked = new Set<string>();
         const earliest = Math.min(...active.map((job) => job.createdAt));
         let snapshot: string | undefined;
@@ -371,6 +391,7 @@ export class TaskBoard {
             ![
               'update_task',
               'create_plan',
+              'extend_plan',
               'preview_plan',
               'prepare_security_review',
               'resolve_memory_check',
@@ -578,6 +599,15 @@ export class TaskBoard {
     this.store.event(root.conversationId, root.id, 'plan.updated', {
       revision: board.revision,
       ...(added?.length ? { added } : {}),
+      ...(board.superseded?.at(-1)?.revision === board.revision
+        ? {
+            replaced: board.superseded
+              .filter((s) => s.revision === board.revision)
+              .map((s) => s.task.id),
+            userEventId: board.superseded.at(-1)!.userEventId,
+            replacementIds: board.superseded.at(-1)!.replacementIds,
+          }
+        : {}),
     });
     return board;
   }

@@ -585,3 +585,163 @@ test('selection input is strict, conversation-bound and transactional on start f
   assert.equal(store.list('runtime-inbox').length, 0);
   assert.equal(store.eventsForRun(next.id, ['plan.continued']).length, 0);
 });
+
+function stoppedCreativeTeam(t: TestContext) {
+  const f = fixture(t);
+  const { store, chat, prior, board, task } = f;
+  prior.termination = { code: 'PLAN_INCOMPLETE', category: 'plan', recoverable: true };
+  prior.commandMode = 'swarm';
+  store.put('run', prior);
+  const child = store.put('conversation', { ...chat, id: 'subchat', parentId: chat.id });
+  const worker = store.put<Run>('run', {
+    ...prior,
+    id: 'worker',
+    conversationId: child.id,
+    parentRunId: prior.id,
+    depth: 1,
+    commandMode: undefined,
+    termination: undefined,
+    status: 'completed',
+  });
+  // A prior, now idle member of the same conversation may have been replaced.
+  store.put('run', {
+    ...worker,
+    id: 'former',
+    termination: prior.termination,
+    status: 'interrupted',
+  });
+  const team = store.put('team-space', {
+    id: prior.id,
+    mode: 'creative',
+    revision: 2,
+    members: [prior.id, worker.id],
+    roles: { coordinator: prior.id, planner: prior.id, reviewer: prior.id, summarizer: prior.id },
+    reviewRequired: false,
+    closed: {},
+    maxMessages: 30,
+  });
+  board.tasks[0] = { ...task, status: 'done', artifacts: ['report.md'] };
+  board.superseded = [
+    {
+      task: { ...task, id: 'old-draft', owner: 'former' },
+      userEventId: 42,
+      revision: 2,
+      reason: 'Format changed',
+      replacementIds: ['write'],
+    },
+  ];
+  store.put('task-board', board);
+  return { ...f, worker, child, team };
+}
+
+test('an explicit local selection can recover only the contract of a fully settled creative team', (t) => {
+  for (const select of ['button', 'named']) {
+    const { store, board, team, prior, next, source, eligible, inherit } = stoppedCreativeTeam(t);
+    store.put('run', next);
+    assert.equal(eligible(), true);
+    inherit('继续');
+    inherit(
+      'Continue the unfinished task. Inspect existing results first. Do not replay completed or unknown side effects.',
+      { origin: 'resume' },
+    );
+    assert.equal(store.maybe('task-board', next.id), undefined);
+    if (select === 'button') inherit('continue', { origin: 'resume', boardSource: source });
+    else inherit('继续完成第1轮任务板');
+    const copied = store.get<Board>('task-board', next.id);
+    assert.deepEqual(copied.superseded, board.superseded);
+    assert.equal(copied.tasks.length, 1);
+    assert.equal(copied.tasks[0].owner, next.id);
+    assert.equal(taskGap(store, next.id, copied.tasks[0]), 'artifact-check');
+    assert.deepEqual(copied.tasks[0].evidence, []);
+    assert.equal(copied.tasks[0].attemptId, undefined);
+    assert.deepEqual(store.get('task-board', prior.id), board);
+    assert.deepEqual(store.get('team-space', prior.id), team);
+    assert.equal(store.maybe('team-space', next.id), undefined);
+    assert.equal(
+      store.get<{ explicitSelection?: boolean }>('board-continuation', next.id).explicitSelection,
+      true,
+    );
+    assert.equal(store.eventsForRun(next.id, ['tool.started']).length, 0);
+    assert.equal(eligible(), false);
+  }
+});
+
+test('unselected board continuation carries historical scope without authorizing a new change', (t) => {
+  const { store, board, task, inherit, next } = fixture(t);
+  board.superseded = [
+    {
+      task: { ...task, id: 'prior' },
+      userEventId: 10,
+      revision: 2,
+      reason: 'Earlier replacement',
+      replacementIds: ['write'],
+    },
+  ];
+  store.put('task-board', board);
+  inherit('继续');
+  assert.deepEqual(store.get<Board>('task-board', next.id).superseded, board.superseded);
+  assert.equal(
+    store.get<{ explicitSelection?: boolean }>('board-continuation', next.id).explicitSelection,
+    undefined,
+  );
+});
+
+test('explicit selection cannot take over a team with a live, foreign or unsettled member', (t) => {
+  const { store, team, prior, worker, child, source, inherit, eligible } = stoppedCreativeTeam(t);
+  const blocked = (reason: string) => {
+    assert.equal(eligible(), false, reason);
+    assert.throws(
+      () => inherit('continue', { boardSource: source }),
+      { code: 'PLAN_CHANGED' },
+      reason,
+    );
+    assert.equal(store.list('board-successor').length, 0);
+  };
+  for (const patch of [
+    { mode: 'host' },
+    { roles: { ...team.roles, coordinator: worker.id } },
+    { members: [prior.id, 'foreign'] },
+    { members: [prior.id, prior.id] },
+    { reviewRequired: true },
+  ]) {
+    store.put('team-space', { ...team, ...patch });
+    blocked(JSON.stringify(patch));
+  }
+  store.put('team-space', team);
+  const termination = prior.termination!;
+  prior.termination = { ...termination, code: 'CANCELLED' };
+  store.put('run', prior);
+  blocked('different termination');
+  prior.termination = termination;
+  store.put('run', prior);
+  store.put('run', { ...worker, status: 'queued' });
+  blocked('active worker');
+  store.put('run', worker);
+  const effect = store.beginEffect('former', 'run_command', {});
+  blocked('unknown effect of a replaced worker');
+  store.endEffect(effect, 'done');
+  for (const [kind, record] of [
+    ['user-inbox', { id: 'u', state: 'pending', conversationId: child.id, runId: worker.id }],
+    ['input', { id: 'q', status: 'pending', conversationId: child.id, runId: worker.id }],
+    ['isolation', { id: 'iso', parentRunId: worker.id, state: 'ready' }],
+    ['media-job', { id: 'job', runId: worker.id, status: 'running' }],
+    ['mcp-job', { id: 'job', runId: prior.id, status: 'unknown' }],
+    ['team-control-operation', { id: 'op', root: prior.id, state: 'reserved' }],
+    ['team-automation', { id: prior.id, enabled: true }],
+    ['team-scheduling', { id: prior.id, enabled: true }],
+    ['chat-connection', { id: 'remote', conversationId: child.id }],
+    ['task-challenge', { id: 'open', root: prior.id, status: 'open', taskId: 'write' }],
+    [
+      'team-proposal',
+      { id: 'proposal', teamId: prior.id, reviewers: [child.id], reviews: [], responses: [] },
+    ],
+    ['recovery-action', { id: 'op', runId: worker.id, status: 'waiting-check' }],
+  ] as const) {
+    store.put(kind, record);
+    blocked(kind);
+    store.remove(kind, record.id);
+  }
+  assert.equal(eligible(), true);
+  store.event(child.id, worker.id, 'input.deferred', { id: 'missing' });
+  blocked('missing deferred receipt');
+});

@@ -7,7 +7,8 @@ import { uiStyles } from './ui-styles.js';
 
 async function openBoard(
   t: TestContext,
-  scenario: 'history' | 'multiple' | 'paged' | 'review' | 'supplement' | 'live' = 'history',
+  scenario:
+    'history' | 'multiple' | 'paged' | 'review' | 'supplement' | 'live' | 'rescope' = 'history',
 ) {
   const edge = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
   let browser;
@@ -59,6 +60,18 @@ async function openBoard(
         if (${scenario === 'supplement'}) detail={...detail,previousTaskBoards:[{...board,canRecheck:true,
           canSupplement:true,modelReviewEnabled:true,modelReviewState:'limited',
           tasks:[{...task,status:'done',gap:'artifact-check'}]}]};
+        if (${scenario === 'rescope'}) {
+          const entry={userEventId:27,revision:14,reason:'Use the interactive preview',replacementIds:['pending']};
+          detail={...detail,
+            taskBoard:{...current,canContinue:false,tasks:current.tasks.map(t=>({...t,status:'done'})),
+              superseded:[
+                {...entry, task:{...task,id:'legacy',title:'Legacy export',status:'blocked',note:'Prior finding',evidence:[22,26],verification:{eventId:29}}},
+                {...entry, task:{...task,id:'audit',title:'Legacy QA',status:'pending'}},
+                {...entry, userEventId:31,revision:16,reason:'Keep the preview local',replacementIds:['proof'],
+                 task:{...task,id:'publish',title:'Publish to '+ 'X'.repeat(250),status:'done'}}
+              ]},
+            previousTaskBoards:[{...board,superseded:[{...entry,userEventId:4,revision:8,reason:'Previous goal',task:{...task,id:'legacy',title:'Old request'}}]}]};
+        }
         window.reviews=[];
         async function review(id, automatic,revision,supplement) {
           window.reviews.push([...arguments]);
@@ -183,6 +196,55 @@ test('historical progress previews in place and continuation requires a delibera
   await expect(button).toHaveText('已接续');
   await expect(button).toBeDisabled();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test('scope changes preserve evidence outside active counts, actions and task shortcuts', async (t) => {
+  const page = await openBoard(t, 'rescope');
+  if (!page) return;
+  const board = page.locator('details.task-board');
+  const summary = board.locator(':scope > summary');
+  const archive = board.locator('.task-board-changes');
+  const toggle = archive.locator(':scope > summary');
+  const picker = board.locator('.task-board-picker');
+  await expect(summary).toContainText('已完成 2/2');
+  await expect(summary).not.toContainText('受阻');
+  await expect(page.locator('.task-progress-toggle')).toContainText('2/2');
+  await summary.click();
+  await expect(board.locator('.task-board-row')).toHaveCount(2);
+  await expect(board.locator('.task-board-action')).toHaveCount(0);
+  await expect(toggle).toContainText('已移出 3 项');
+  await expect(archive).toHaveJSProperty('open', false);
+  await toggle.click();
+  const groups = archive.locator('.task-board-change');
+  await expect(groups).toHaveCount(2);
+  await expect(groups.first()).toContainText('用户消息 #31');
+  await expect(groups.last()).toContainText('Use the interactive preview');
+  await expect(groups.last()).toContainText('改为 · Current draft');
+  await expect(archive.locator('[data-task-id],button,a')).toHaveCount(0);
+  await archive.getByText('Legacy export', { exact: true }).click();
+  await expect(archive.getByText('移出时 · 受阻', { exact: false })).toBeVisible();
+  await expect(archive.getByText('证据事件 · 22, 26')).toBeVisible();
+  await page.evaluate(() => (window as any).mount());
+  await expect(archive.getByText('核验事件 · 29')).toBeVisible();
+  await expect(archive.getByText('Prior finding')).toBeVisible();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await picker.selectOption('old');
+  await expect(archive).toHaveJSProperty('open', false);
+  await toggle.click();
+  await expect(archive).toContainText('Previous goal');
+  await expect(archive).not.toContainText('Legacy export');
+  await picker.selectOption('new');
+  await expect(archive).toHaveJSProperty('open', false);
+  await summary.click();
+  await page.evaluate(() => (window as any).inspect({ boardId: 'new', taskId: 'legacy' }));
+  await expect(board).toHaveJSProperty('open', false);
+  await page.evaluate(() => (window as any).inspect({ boardId: 'new', taskId: 'proof' }));
+  await expect(board.locator('[data-task-id="proof"] > summary')).toBeFocused();
+  await expect(archive).toHaveJSProperty('open', false);
+  assert.deepEqual(await page.evaluate(() => [(window as any).sent, (window as any).reviews]), [
+    [],
+    [],
+  ]);
 });
 
 test('a live turn without a board previews history without switching the transcript or mixing task IDs', async (t) => {

@@ -48,6 +48,8 @@ import { chatHistory } from '../services/chat-delivery-text.js';
 import { RunEnvironment } from './run-environment.js';
 import { BackgroundCommands } from '../services/background-commands.js';
 import { checkResponse, type ResponseContract } from './response-contract.js';
+import { PlanOwnerWait } from './plan-owner-wait.js';
+import { changeAdvice } from '../services/plan-scope.js';
 import { finalizeRun } from './finalization.js';
 import { TeamCoordinator } from './team-coordinator.js';
 import { MediaService } from '../services/media.js';
@@ -779,6 +781,7 @@ export class Runtime implements TeamPort {
       const reportedCommandReceipts = new Set<string>();
       let reportReminders = 0;
       const planDelivery = new PlanDelivery(this.store);
+      const ownerWait = new PlanOwnerWait(this.store, this.bus, () => this.pump());
       const cognitive = new CognitiveController(this.store);
       const unattendedWait = new UnattendedWait(this.store, this.bus);
       const receipts = new ReceiptWait(
@@ -873,7 +876,10 @@ export class Runtime implements TeamPort {
           run.checkpoints.push({
             role: 'system',
             content:
-              'New user input is being delivered. Reassess the current task plan. For changed multi-step scope, inspect_plan and extend_plan with new acceptance checks. Preserve completed work and evidence. Do not continue superseded branches. A fresh start means separate new work: leave old work untouched unless the user explicitly requests cleanup. A question or status request does not require adding tasks. Do not claim the plan was updated until its tool succeeds.',
+              'New user input is being delivered. Reassess the current task plan. For changed multi-step scope, inspect_plan and extend_plan with new acceptance checks. Preserve completed work and evidence. Do not continue superseded branches. A fresh start means separate new work: leave old work untouched unless the user explicitly requests cleanup. A question or status request does not require adding tasks. Do not claim the plan was updated until its tool succeeds.' +
+              (latestRequest?.steering
+                ? ' Latest user event ID: ' + latestRequest.id + '. ' + changeAdvice
+                : ''),
           });
         }
         const attached = pending.map((m) =>
@@ -1458,6 +1464,7 @@ export class Runtime implements TeamPort {
             continue;
           }
           if (canAdvance() && !reportOnly) {
+            if (await ownerWait.beforeFinal(run, signal)) continue;
             if (await receipts.pending(run, ctx.conversation, signal)) continue;
             if (await unattendedWait.beforeFinal(run, ctx.conversation, signal)) continue;
           }
@@ -1485,6 +1492,14 @@ export class Runtime implements TeamPort {
             await observePlan(this, run, signal, false);
             if (this.hasPending(key) || changedSettings()) continue;
           }
+          if (
+            canAdvance() &&
+            !reportOnly &&
+            modelTools.some((t) => t.name === 'extend_plan') &&
+            !outstanding(this.store, run).length &&
+            planDelivery.reconcileScope(run)
+          )
+            continue;
           if (canAdvance() && !reportOnly && progress.next(run, true)) continue;
           if (!reportOnly && modelTools.length) {
             const advance = executionProgress.next(run, result.message.content, canAdvance());

@@ -390,6 +390,7 @@ function BoardViewer({
           ? '按执行记录统计，待核验项计入剩余。数量不代表实际工作量或人工验收。'
           : 'Reported counts exclude outstanding checks. Counts do not measure effort or human acceptance.'}
       </small>
+      <ScopeHistory key={board.id} board={board} zh={zh} />
       {(canRecheck ||
         canSupplement ||
         board.modelReviewEnabled !== undefined ||
@@ -597,6 +598,80 @@ function BoardViewer({
           )}
         </details>
       ))}
+    </details>
+  );
+}
+
+function ScopeHistory({ board, zh }: { board: TaskBoardView; zh: boolean }) {
+  const changes = board.superseded;
+  if (!changes?.length) return null;
+  const groups = new Map<string, typeof changes>();
+  for (const change of changes) {
+    const { revision, userEventId, reason, replacementIds } = change;
+    const key = JSON.stringify([revision, userEventId, reason, replacementIds]);
+    const group = groups.get(key);
+    if (group) group.push(change);
+    else groups.set(key, [change]);
+  }
+  const names = new Map(
+    [...changes.map((c) => c.task), ...board.tasks].map((t) => [t.id, t.title]),
+  );
+  const labels: Record<string, string> = {
+    done: zh ? '已提交' : 'Reported done',
+    running: zh ? '进行中' : 'Running',
+    pending: zh ? '待开始' : 'Pending',
+    blocked: zh ? '受阻' : 'Blocked',
+  };
+  return (
+    <details className="task-board-changes">
+      <summary>
+        {zh
+          ? `目标变更 · 已移出 ${changes.length} 项`
+          : `Scope changes · ${changes.length} removed`}
+      </summary>
+      <small>
+        {zh
+          ? '移出的任务保留原记录，不计入当前进度。'
+          : 'These records are kept outside the current progress totals.'}
+      </small>
+      {Array.from(groups, ([key, entries]) => {
+        const { userEventId, reason, replacementIds, revision } = entries[0];
+        return (
+          <div key={key} className="task-board-change">
+            <small>
+              {zh ? '版本' : 'Revision'} {revision} · {zh ? '用户消息' : 'User message'} #
+              {userEventId}
+            </small>
+            <p>{reason}</p>
+            {!!replacementIds.length && (
+              <small>
+                {zh ? '改为' : 'Replaced by'} ·{' '}
+                {replacementIds.map((id) => names.get(id) || id).join(zh ? '、' : ', ')}
+              </small>
+            )}
+            {entries.map(({ task }) => (
+              <details key={task.id}>
+                <summary>{task.title}</summary>
+                <small>
+                  {task.id} · {zh ? '移出时' : 'At removal'} · {labels[task.status] || task.status}
+                </small>
+                <p>{task.acceptance}</p>
+                {task.note && <p>{task.note}</p>}
+                {!!task.evidence.length && (
+                  <small>
+                    {zh ? '证据事件' : 'Evidence events'} · {task.evidence.join(', ')}
+                  </small>
+                )}
+                {task.verification && (
+                  <small>
+                    {zh ? '核验事件' : 'Verification event'} · {task.verification.eventId}
+                  </small>
+                )}
+              </details>
+            ))}
+          </div>
+        );
+      }).reverse()}
     </details>
   );
 }

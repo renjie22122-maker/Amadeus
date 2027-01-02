@@ -39,7 +39,28 @@ import { TeamScheduler } from '../services/team-scheduler.js';
 import { readHints, Verification } from '../services/verification.js';
 import { z } from 'zod';
 import type { ToolRegistry } from './registry.js';
-import { TaskBoard, taskInput, rootRun, taskReceiptGuidance } from '../services/task-board.js';
+import {
+  TaskBoard,
+  taskInput,
+  rootRun,
+  taskReceiptGuidance,
+  type Board,
+} from '../services/task-board.js';
+import { scopeHint, scopeReplacement } from '../services/plan-scope.js';
+
+// Never duplicate retired notes, artifact stamps and former assignments in every tool response.
+function activeBoard(board: Board) {
+  const { superseded, ...current } = board;
+  if (!superseded?.length) return board;
+  return {
+    ...current,
+    superseded: superseded.map(({ task, revision, userEventId }) => ({
+      id: task.id,
+      revision,
+      userEventId,
+    })),
+  };
+}
 import { inspectTaskObservations } from '../services/task-observations.js';
 import { inspectScheduledPlan } from '../services/scheduled-plan.js';
 
@@ -528,7 +549,7 @@ export function installPlanning(registry: ToolRegistry) {
       } catch {
         notified = false;
       }
-      return { content: JSON.stringify({ board, notified }) };
+      return { content: JSON.stringify({ board: activeBoard(board), notified }) };
     },
   });
   registry.add({
@@ -544,13 +565,15 @@ export function installPlanning(registry: ToolRegistry) {
     }),
     run: async (a, c) => ({
       content: JSON.stringify(
-        await new Verification(c.store).record(
-          c.run,
-          c.files,
-          a.id,
-          a.revision,
-          a.eventId,
-          (board) => c.commitCoordination?.({ content: JSON.stringify(board) }),
+        activeBoard(
+          await new Verification(c.store).record(
+            c.run,
+            c.files,
+            a.id,
+            a.revision,
+            a.eventId,
+            (board) => c.commitCoordination?.({ content: JSON.stringify(activeBoard(board)) }),
+          ),
         ),
       ),
     }),
@@ -593,6 +616,7 @@ export function installPlanning(registry: ToolRegistry) {
       return {
         content: JSON.stringify({
           scope: 'current-run-tree',
+          scopeChange: scopeHint(c.store, c.run, board),
           guidance: board.tasks.length
             ? taskReceiptGuidance
             : 'This run has no plan. An empty board does not establish that earlier work is complete. Do not probe host logs, user directories or environment variables for old receipts.' +
@@ -606,7 +630,7 @@ export function installPlanning(registry: ToolRegistry) {
             c.run,
             ready.map(({ task }) => task),
           ),
-          board,
+          board: activeBoard(board),
           collaboration: collaborationPolicy(c),
           recentEvidence: recentTaskResults(c.store, c.run),
         }),
@@ -694,13 +718,16 @@ export function installPlanning(registry: ToolRegistry) {
     effect: 'coordinate',
     atomic: true,
     description:
-      'Add tasks for newly received requirements to the existing shared plan. Read inspect_plan first. Preserve existing tasks, ownership, evidence and completion. Add dependencies and new acceptance checks; never mark new requirements completed from old evidence.',
+      'Add new acceptance steps. For explicit user replacement only, inspect_plan.scopeChange first. Supply supersede with its userEventId, verbatim quote, all obsolete taskIds, replacementIds and reason. Use tasks=[] if replacements are already on the board. Never retire shared prerequisites or unrelated checks. Does not stop jobs, grant authority or mark tasks done.',
     schema: z.object({
       revision: z.number().int().min(0),
-      tasks: z.array(taskInput).min(1).max(50),
+      tasks: z.array(taskInput).max(50),
+      supersede: scopeReplacement.optional(),
     }),
     run: (a, c) => ({
-      content: JSON.stringify(new TaskBoard(c.store).extend(c.run, a.tasks, a.revision)),
+      content: JSON.stringify(
+        activeBoard(new TaskBoard(c.store).extend(c.run, a.tasks, a.revision, a.supersede)),
+      ),
     }),
   });
   registry.add({
@@ -718,7 +745,9 @@ export function installPlanning(registry: ToolRegistry) {
     }),
     run: (a, c) => ({
       content: JSON.stringify(
-        new TaskBoard(c.store).update(c.run, a.id, a.revision, a.status, a.evidence, a.note),
+        activeBoard(
+          new TaskBoard(c.store).update(c.run, a.id, a.revision, a.status, a.evidence, a.note),
+        ),
       ),
     }),
   });

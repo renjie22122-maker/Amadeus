@@ -18,6 +18,14 @@ Attempts record route/scope/specialization, elapsed time, usage-derived cost and
 
 After five relevant attributed samples in the last 30 days (up to 50), bounded feedback considers smoothed check rate, median time/cost and required-tool outcomes. Unknown cost is not zero. Project histories do not mix; ordinary chat history is conversation-local.
 
+## Changing deliverables mid-run
+
+In the local conversation, specify what should change. For example, “Replace the spreadsheet with an interactive dashboard. Retain the shared data checks.” The planner can use `inspect_plan` to find the delivered instruction and `extend_plan` to submit its event ID, exact quote, affected tasks, successors and rationale. Successors can be added in the same call or referenced if added since the change. Questions, extra requests and task notes alone cannot retire work.
+
+The board keeps superseded branches and evidence in its scope history. Only active tasks count towards progress. Shared prerequisites stay in place. The replacement still needs equivalent checks, including required semantic and independent review. Settle pending outcomes, active assignments and open challenges first. A plan change never deletes files, replays operations or grants permissions.
+
+At delivery the coordinator checks the whole active plan. It can wait up to ten minutes per active assignment and wake early for new input. A timeout preserves all delivery checks. New milestones can renew long-running repair attempts. Edits to notes and elapsed time alone cannot. For eligible local team runs interrupted by an unfinished plan, select the prior board once members have stopped to recheck the work in a new turn. The original turn stays intact.
+
 ## Recovery and evaluation
 
 Opt-in team automation can recover inspected read-only members, add bounded workers, retire idle host-created workers and transfer coordinator roles. Reservations and role revisions fence duplicate/stale mutations. Unknown write outcomes are not automatically reassigned.

@@ -263,6 +263,7 @@ export class UnattendedProgress {
     const lastReceipt = receipts.at(-1)?.id ?? 0;
     const milestones = [
       ...Array.from(done, (id) => 'task:' + id),
+      ...(board.superseded ?? []).map((s) => 'scope:' + s.userEventId),
       ...board.tasks
         .filter((t) => done.has(t.id) && t.verification?.status === 'checked')
         .map((t) => 'checked:' + t.id),

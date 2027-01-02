@@ -4196,6 +4196,108 @@ test('paged deferred cards start one scoped continuation with a fresh manual dec
   }
 });
 
+test('steered delivery reconciles the old branch before another final answer without redoing work', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'steered-scope-'));
+  await writeFile(join(root, 'evidence.txt'), 'Already available');
+  let count = 0,
+    release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const text = '改为核对现有报告，不再需要生成表格。';
+  const f = await setup({
+    complete: async (req) => {
+      count++;
+      const call = (name: string, args: object) =>
+        result('', [{ id: 'scope-' + count, name, arguments: args }]);
+      if (count === 1)
+        return call('create_plan', {
+          revision: 0,
+          tasks: [{ id: 'old', title: 'Make a spreadsheet', acceptance: 'Supply the sheet' }],
+        });
+      if (count === 2) {
+        await gate;
+        return result('Obsolete draft.');
+      }
+      if (count === 3)
+        return call('extend_plan', {
+          revision: 1,
+          tasks: [{ id: 'current', title: 'Check report', acceptance: 'Inspect evidence.txt' }],
+        });
+      if (count === 4) return call('read_file', { path: 'evidence.txt' });
+      if (count === 5) {
+        const read = f.store
+          .events('chat')
+          .find((e) => e.type === 'tool.completed' && e.data.name === 'read_file')!;
+        return call('update_task', {
+          revision: 2,
+          id: 'current',
+          status: 'done',
+          evidence: [read.id],
+        });
+      }
+      if (count === 6) return result('Premature draft');
+      if (count === 7) {
+        const hint = req.messages.findLast((m) => m.content.includes('[Host scope review'));
+        assert.ok(hint?.content.includes('"prior":[{"id":"old"'));
+        const event = f.store
+          .events('chat')
+          .find((e) => e.type === 'user.message' && e.data.steering)!;
+        return call('extend_plan', {
+          revision: 3,
+          tasks: [],
+          supersede: {
+            taskIds: ['old'],
+            replacementIds: ['current'],
+            userEventId: event.id,
+            quote: text,
+            reason: 'User switched to checking existing results.',
+          },
+        });
+      }
+      return result('Checked the existing report.');
+    },
+  });
+  try {
+    f.store.put('project', { id: 'p', folders: [root] });
+    f.store.put('conversation', {
+      ...f.store.get<any>('conversation', 'chat'),
+      projectId: 'p',
+      permission: 'auto',
+      continuousReview: true,
+    });
+    const run = f.runtime.start('chat', 'Create the spreadsheet', 12);
+    await until(() => count === 2);
+    f.runtime.steer('chat', text);
+    release();
+    await until(() =>
+      ['failed', 'interrupted', 'completed'].includes(f.store.runHeader(run.id).status),
+    );
+    const events = f.store.events('chat');
+    const completed = events.filter((e) => e.type === 'tool.completed');
+    assert.equal(
+      f.store.runHeader(run.id).status,
+      'completed',
+      JSON.stringify(
+        completed.map((e) => [
+          e.data.name,
+          e.data.outcome?.code,
+          String(e.data.output).slice(0, 150),
+        ]),
+      ),
+    );
+    assert.equal(count, 8);
+    assert.equal(completed.filter((e) => e.data.name === 'read_file').length, 1);
+    assert.equal(f.store.get<any>('task-board', run.id).superseded[0].task.id, 'old');
+    assert.deepEqual(
+      events.filter((e) => e.type === 'assistant.message' && e.data.final).map((e) => e.data.text),
+      ['Checked the existing report.'],
+    );
+  } finally {
+    release();
+    await f.runtime.shutdown();
+    f.store.close();
+  }
+});
+
 test('unfinished plan keeps its board and stops repeated unchanged completion checks', async () => {
   const f = await setup({ complete: async () => result('Stage result; more remains.') });
   try {

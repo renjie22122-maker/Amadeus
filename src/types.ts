@@ -43,6 +43,18 @@ export interface TaskBoardView {
   revision: number;
   canContinue?: boolean;
   canRecheck?: boolean;
+  superseded?: {
+    task: Pick<
+      TaskBoardView['tasks'][number],
+      'id' | 'title' | 'status' | 'acceptance' | 'note' | 'evidence'
+    > & {
+      verification?: { eventId: number };
+    };
+    userEventId: number;
+    reason: string;
+    replacementIds: string[];
+    revision: number;
+  }[];
   canSupplement?: boolean;
   previousVerified?: number;
   modelReviewEnabled?: boolean;

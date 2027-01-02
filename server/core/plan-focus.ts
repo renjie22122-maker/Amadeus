@@ -1,3 +1,4 @@
+import { scopeHint } from '../services/plan-scope.js';
 import { restrictionKeys } from '../services/deferred-followup.js';
 import type { Run, ToolOutcome } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
@@ -140,6 +141,7 @@ export function planFocus(
     .slice(0, 6);
   return JSON.stringify({
     revision: board.revision,
+    scopeChange: scopeHint(store, run, board),
     ...(decisionLinks.length
       ? {
           possibleDecisionDependencies: decisionLinks

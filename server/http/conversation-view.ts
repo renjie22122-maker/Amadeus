@@ -20,6 +20,21 @@ function withTaskGaps(runtime: Runtime, c: Conversation, run: Run, board: Board)
     : undefined;
   return {
     ...board,
+    superseded: board.superseded?.map(({ task, ...change }) => ({
+      ...change,
+      task: {
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        acceptance: task.acceptance,
+        note: task.note,
+        evidence: task.evidence,
+        verification: task.verification && {
+          eventId: task.verification.eventId,
+          status: task.verification.status,
+        },
+      },
+    })),
     continuation: link && { sourceRunId: link.sourceRunId, reportedDone: link.reportedDone },
     ...reviewedTasks(runtime, c, run, board),
   };
@@ -30,6 +45,7 @@ function boardSummary(runtime: Runtime, conversation: Conversation, source: Run,
     id,
     revision,
     tasks,
+    superseded,
     continuation,
     canRecheck,
     canSupplement,
@@ -41,6 +57,7 @@ function boardSummary(runtime: Runtime, conversation: Conversation, source: Run,
   return {
     id,
     revision,
+    superseded,
     continuation,
     canRecheck,
     canSupplement,

@@ -80,7 +80,10 @@ export function deliveryEvidence(
 ) {
   const board = new TaskBoard(store).get(run),
     team = new Teams(store).get(run);
-  const tasks = board.tasks.filter((t) => (run.id === board.id && !team) || t.owner === run.id);
+  // The lead owns delivery of the whole active graph, including unclaimed steps.
+  // Handed-off coordinators and workers still close only their own assignment.
+  const responsible = run.id === board.id && (!team || team.roles.coordinator === run.id);
+  const tasks = board.tasks.filter((t) => responsible || t.owner === run.id);
   const unfinished = tasks.filter((t) => taskGap(store, board.id, t));
   const challenges = new TaskChallenges(store)
     .list(run)
@@ -258,6 +261,7 @@ export function deliveryEvidence(
   return {
     version: 1,
     collaboration: collaborationSummary,
+    ...(board.superseded?.length ? { supersededCount: board.superseded.length } : {}),
     verdict: blocking.length ? 'red' : gaps ? 'yellow' : entries.length ? 'green' : 'unassessed',
     meaning:
       'Green means recorded required gates satisfied, not correctness or security proof. Yellow reports coverage gaps without inventing a pass. Snapshot checks may become stale; finalization refreshes versions.',

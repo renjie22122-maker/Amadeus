@@ -1,4 +1,4 @@
-import type { RunStatus } from '../../shared/types.js';
+import type { Conversation, Run, RunStatus } from '../../shared/types.js';
 import { AppError } from './errors.js';
 const transitions: Record<RunStatus, RunStatus[]> = {
   queued: ['running', 'interrupted', 'failed'],
@@ -19,6 +19,22 @@ const transitions: Record<RunStatus, RunStatus[]> = {
 };
 export const terminal = (status: RunStatus) =>
   ['completed', 'failed', 'interrupted'].includes(status);
+export function canAdjustRun(c: Conversation, run: Run) {
+  return (
+    !c.remoteChatOnly &&
+    !c.remoteMemoryOnly &&
+    !c.archived &&
+    !c.parentId &&
+    !c.isolationId &&
+    !run.parentRunId &&
+    !run.depth &&
+    !run.scheduledTaskId &&
+    !run.recoveredFrom &&
+    !run.recoveryOnly &&
+    !run.controlTicket
+  );
+}
+
 export function checkTransition(from: RunStatus, to: RunStatus) {
   if (from !== to && !transitions[from].includes(to))
     throw new AppError('INVALID_TRANSITION', from + ' cannot transition to ' + to, 409);

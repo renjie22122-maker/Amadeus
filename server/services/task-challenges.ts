@@ -46,7 +46,11 @@ export class TaskChallenges {
       board = new TaskBoard(this.store).get(run);
     return this.store
       .list<TaskChallenge>('task-challenge')
-      .filter((c) => c.root === root)
+      .filter(
+        (c) =>
+          c.root === root &&
+          !board.superseded?.some((s) => s.task.id === c.taskId && c.status === 'resolved'),
+      )
       .map((c) => {
         const task = board.tasks.find((t) => t.id === c.taskId);
         const stale =
