@@ -149,6 +149,160 @@ test('GitHub adapters require explicit discovery, a fresh approval per read and 
   assert.equal(calls.length, 3);
 });
 
+const logRequest = {
+  serverId: 'alpha',
+  tool: 'get_job_logs',
+  reason: 'Check a test run',
+  arguments: { owner: 'owner', repo: 'repo', job_id: 42, tail_lines: 50, return_content: true },
+};
+test('GitHub log URLs, unbounded options and durable jobs are refused before approval or execution', async (t) => {
+  const f = fixture(t);
+  f.settings.mcp[0].name = 'GitHub';
+  let effects = 0;
+  f.ctx.beforeExecution = () => {
+    effects++;
+  };
+  for (const request of [
+    { ...logRequest, background: true },
+    ...[
+      { return_content: false },
+      { return_content: 'true' },
+      { job_id: undefined },
+      { job_id: -1 },
+      { return_url: true },
+      { tail_lines: 201 },
+      { run_id: 42 },
+    ].map((change) => ({ ...logRequest, arguments: { ...logRequest.arguments, ...change } })),
+    { ...logRequest, arguments: { job_id: 42 } },
+  ]) {
+    await assert.rejects(f.invoke('mcp_call', request), { code: 'GITHUB_LOG_MODE' });
+  }
+  for (const method of [
+    'get_workflow_run_logs_url',
+    'download_workflow_run_artifact',
+    'other_method',
+  ]) {
+    await assert.rejects(
+      f.invoke('mcp_call', {
+        ...logRequest,
+        tool: 'actions_get',
+        arguments: { method, resource_id: '42' },
+      }),
+      { code: 'GITHUB_ACTION_MODE' },
+    );
+  }
+  assert.deepEqual(f.history, []);
+  assert.equal(effects, 0);
+});
+test('GitHub log errors, signed URLs and untrusted extra fields do not reach durable tool receipts', async (t) => {
+  const f = fixture(t);
+  const executor = new ToolExecutor(f.store, f.registry, f.root);
+  const raw = 'https://logs.example/path/SECRET_URL';
+  const responses = [
+    {
+      content: [
+        {
+          type: 'text',
+          text:
+            '##[error] TS9999\n' +
+            raw +
+            '\nhttps:\\/\\/logs.example\\/x?sig=SECRET_ESCAPED\nBearer SECRET_BEARER\nsecret: SECRET_VALUE',
+        },
+        { type: 'resource_link', uri: raw },
+      ],
+      structuredContent: { logs: 'SECRET_STRUCTURED' },
+      _meta: { token: 'SECRET_META' },
+    },
+    { content: [{ type: 'text', text: raw }] },
+    { content: [{ type: 'text', text: 'SECRET_FAILURE' }], isError: true },
+    new Error('SECRET_CONNECTION ' + raw),
+  ];
+  let calls = 0;
+  f.ctx.mcp.call = async () => {
+    const next = responses[calls++];
+    if (next instanceof Error) throw next;
+    return next as any;
+  };
+  for (const [i] of responses.entries()) {
+    const [output] = await executor.batch(
+      f.ctx.run,
+      [{ id: 'read' + i, name: 'mcp_call', arguments: logRequest }],
+      f.ctx,
+    );
+    assert.doesNotMatch(output, /SECRET_|logs\.example/);
+    assert.match(output, i === 0 ? /TS9999/ : i === 3 ? /GITHUB_LOG_TRANSPORT/ : /No safe GitHub/);
+  }
+  assert.equal(calls, responses.length);
+  assert.doesNotMatch(JSON.stringify(f.store.events('chat')), /SECRET_|logs\.example/);
+});
+test('GitHub JSON logs bind the requested job before clipping and retain only safe log lines', async (t) => {
+  const f = fixture(t);
+  const executor = new ToolExecutor(f.store, f.registry, f.root);
+  const payload = {
+    job_id: 42,
+    logs_content:
+      'x'.repeat(43000) +
+      '\n##[error] TS5555\nhttps://logs.example/file?sig=SECRET_LINK\nTOKEN=SECRET_CREDENTIAL\nDone',
+    message: 'SECRET_METADATA',
+    original_length: 50000,
+  };
+  const responses = [
+    JSON.stringify(payload),
+    JSON.stringify({ ...payload, job_id: '42' }),
+    JSON.stringify({ ...payload, job_id: 41 }),
+    JSON.stringify({ ...payload, job_id: undefined }),
+    JSON.stringify({ ...payload, logs_content: { text: 'SECRET_NON_TEXT' } }),
+    JSON.stringify({ ...payload, logs_content: 'https://logs.example/signed/SECRET_URL' }),
+    JSON.stringify([payload]),
+    '{"job_id":42,"logs_content":"SECRET_PARTIAL"',
+  ];
+  let i = 0;
+  f.ctx.mcp.call = async () => ({
+    content: [
+      { type: 'text', text: 'SECRET_EXTRA' },
+      { type: 'text', text: responses[i++] },
+    ],
+  });
+  for (const [index] of responses.entries()) {
+    const [output] = await executor.batch(
+      f.ctx.run,
+      [{ id: 'job-' + index, name: 'mcp_call', arguments: logRequest }],
+      f.ctx,
+    );
+    assert.doesNotMatch(output, /SECRET_|logs\.example|original_length|logs_content/);
+    if (index < 2) {
+      assert.match(output, /TS5555/);
+      assert.match(output, /Done/);
+    } else {
+      assert.match(output, /No safe GitHub/);
+      assert.doesNotMatch(output, /TS5555/);
+    }
+  }
+  assert.equal(i, responses.length);
+  assert.doesNotMatch(JSON.stringify(f.store.events('chat')), /SECRET_|logs\.example/);
+});
+test('metadata reads still pass, and unrelated MCP tools keep their own arguments and output', async (t) => {
+  const f = fixture(t);
+  f.settings.mcp.push(adapter('github'));
+  f.ctx.mcp.call = async (_server, name) => ({ content: [{ type: 'text', text: name }] });
+  for (const [serverId, tool, args] of [
+    ...['get_workflow_run', 'get_workflow_job', 'get_workflow', 'get_workflow_run_usage'].map(
+      (method) => ['github', 'actions_get', { method, owner: 'a', repo: 'b' }],
+    ),
+    ['alpha', 'get_job_logs', { job_id: 'local' }],
+    ['alpha', 'actions_get', { method: 'get_event' }],
+  ]) {
+    const output = await f.invoke('mcp_call', {
+      serverId,
+      tool,
+      arguments: args,
+      reason: 'metadata',
+    });
+    assert.equal(output.content[0].text, tool);
+  }
+  assert.equal(f.history.length, 6);
+});
+
 test('MCP searches are local and require approved discovery, including with remote embeddings configured', async (t) => {
   const f = fixture(t);
   const query = { query: 'fixture_one', semantic: true, includeSchema: true };

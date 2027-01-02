@@ -29,7 +29,7 @@ test('desktop server retains worker paths and shared code after relocation', asy
       join(source, 'server', file + '.js'),
       "export {data} from './services/reader.js';",
     );
-  for (const file of ['office-worker', 'document-worker', 'desktop-native'])
+  for (const file of ['office-worker', 'document-worker', 'desktop-native', 'terminal-worker'])
     await writeFile(join(services, file + '.js'), "export {data} from './reader.js';");
   await bundleServer(source, output);
   await rm(source, { recursive: true });
@@ -37,6 +37,7 @@ test('desktop server retains worker paths and shared code after relocation', asy
     'main',
     'interactive-mcp',
     'services/office-worker',
+    'services/terminal-worker',
     'services/document-worker',
     'services/desktop-native',
   ]) {

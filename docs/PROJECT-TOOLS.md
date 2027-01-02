@@ -22,6 +22,18 @@ The worker sees only a snapshot of up to 240 JS/TS sources (512 KiB each, 5 MiB 
 - For an authorized GitHub MCP connection, discover it with mcp_tools. github_mcp_read uses read methods for PRs, issues, runs and jobs. github_job_logs needs a job ID, not a check ID. It returns a bounded, filtered excerpt. Each call goes through the same MCP approval path. No connection, token or CLI login is set up automatically.
 - diagnose_ci_log accepts a scoped UTF-8 .log or .txt up to 16 MiB, with no network access. It returns up to 30 error lines with line numbers. Filters cannot guarantee removal of all secrets. Use only material suitable for the current model. A saved log cannot establish the current CI state.
 
+### Official GitHub MCP setup
+
+On Windows x64 install Node.js and GitHub CLI in Program Files. After signing in to github.com, run `./scripts/setup-github-mcp.ps1` from the checkout. It verifies the release archive and executable with pinned SHA-256 digests and prints the connection object. Add that object to the MCP settings list, preserving other connections. Close old MCP connections before rediscovery after switching GitHub accounts.
+
+The launcher runs from the current user's LocalAppData. It obtains the current GitHub CLI login at startup and passes it only to the verified official subprocess with read-only mode and 22 selected tools. Each call needs human confirmation. The underlying token may have broader access. Verify the repository and model destination before approving access to private material. Never paste a token into chat, connection arguments or settings.
+
+Ask for the three most recent PRs and their failed checks via GitHub MCP without rerunning CI. Disable github under MCP settings to stop using it. The public inspector never switches to account access automatically.
+
+### Public API and local proxies
+
+`github_inspect` uses anonymous HTTPS GET requests only on fixed api.github.com repository routes. Public DNS answers are pinned. For synthetic DNS answers it can use a manual loopback HTTP proxy from Windows settings with Node.js 24.5 or newer. Set `AMADEUS_GITHUB_PROXY` on the service to choose a local proxy explicitly or use `off` to disable this route. Credentials, PAC scripts and redirects are unsupported. General web tools still reject private and reserved addresses.
+
 ## Discovery and service health
 
 Use search_tools or search_capabilities with a short phrase. Previously approved MCP metadata joins native results only in scope for this run. Choose source mcp, a specific query, includeSchema true and limit up to 6 to inspect a cached schema. A fresh discovery is needed after expiration (15 minutes), a changed scope or an omitted entry. Semantic retrieval uses configured local embeddings with lexical fallback. Tool text cannot grant authority.

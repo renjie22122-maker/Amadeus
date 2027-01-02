@@ -12,6 +12,8 @@ dist/
 # Local verification and migration fixtures (retained locally)
 /scripts/*
 !/scripts/supervisor.mjs
+!/scripts/setup-github-mcp.ps1
+!/scripts/github-mcp-readonly.cjs
 __pycache__/
 *.py[cod]
 *.sqlite

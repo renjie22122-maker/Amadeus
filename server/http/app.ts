@@ -1,4 +1,5 @@
 import { projectRoutes } from './project-routes.js';
+import { terminalReconnectRoutes } from './terminal-reconnect.js';
 import { terminal } from '../foundation/lifecycle.js';
 import { defaultReasoning } from '../../shared/model-metadata.js';
 import { updateInference, type InferenceFrame } from '../../shared/inference-progress.js';
@@ -547,6 +548,7 @@ export async function createApp(options: { directory: string; dist?: string; run
     return result;
   });
   messageRoutes(app, runtime);
+  terminalReconnectRoutes(app, runtime);
   securityRoutes(app, runtime);
   sideQuestionRoutes(app, runtime);
   compactRoutes(app, runtime);
@@ -570,13 +572,15 @@ export async function createApp(options: { directory: string; dist?: string; run
       const offset = z.coerce.number().int().nonnegative().default(0);
       const cursor = z.object({ stdout: offset, stderr: offset }).strict().parse(req.query);
       reply.header('Cache-Control', 'no-store');
-      return runtime.background.output(
+      const page = await runtime.background.output(
         chat.id,
         req.params.job,
         cursor,
         16000,
         new AbortController().signal,
       );
+      const restored = runtime.background.get(chat.id, req.params.job).terminal?.reconnectedAt;
+      return restored ? { ...page, reconnectedAt: restored } : page;
     },
   );
   app.post<{ Params: { id: string } }>('/api/conversations/:id/commands/cancel', async (req) => {

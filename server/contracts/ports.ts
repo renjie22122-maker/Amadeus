@@ -82,6 +82,9 @@ export interface CommandJob {
     inputOpen: boolean;
     revision: number;
     mode: 'stdin';
+    projectId?: string;
+    policyDigest?: string;
+    reconnectedAt?: number;
   };
   stdout: string;
   stderr: string;

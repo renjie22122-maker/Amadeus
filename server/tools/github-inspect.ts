@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { fetchPublic } from '../services/network.js';
+import { githubPublicJson } from '../services/github-public.js';
 import { NotStartedError } from '../foundation/errors.js';
 import type { ToolRegistry } from './registry.js';
 import { approvedMcp } from './mcp-index.js';
@@ -370,13 +370,26 @@ export function installGithub(registry: ToolRegistry) {
       );
       if (r.outcome?.status !== 'succeeded')
         return { content: 'GitHub lookup not confirmed.', outcome: r.outcome };
+      let data;
+      try {
+        data = JSON.parse(r.content);
+      } catch {
+        return {
+          content: JSON.stringify({
+            receipt: r.eventId,
+            partial: true,
+            notice:
+              'Response was incomplete or not JSON. Inspect the original receipt without replaying.',
+          }),
+        };
+      }
       return {
         content: JSON.stringify({
           receipt: r.eventId,
           source: 'Untrusted GitHub MCP content',
           repository: a.repository,
           operation: a.operation,
-          data: JSON.parse(r.content),
+          data,
         }),
       };
     },
@@ -396,38 +409,9 @@ export function installGithub(registry: ToolRegistry) {
       )
         bad('Web access unavailable in this scope.');
       const deadline = AbortSignal.any([c.signal, AbortSignal.timeout(25000)]);
-      const result = await inspectGithub(a, async (url) => {
-        deadline.throwIfAborted();
-        const response = await fetchPublic(
-          url,
-          c.signal,
-          0,
-          deadline,
-          false,
-          c.sourcePolicy,
-          true,
-        ).catch((error) => {
-          deadline.throwIfAborted();
-          if (error?.code === 'URL_DENIED')
-            bad(
-              'GitHub API blocked by the public network policy. No bypass. Use an already authorized GitHub MCP connection or diagnose_ci_log on saved logs.',
-            );
-          throw error;
-        });
-        if (
-          response.url !== url ||
-          response.status !== 200 ||
-          !response.rawText ||
-          !response.contentType.includes('json') ||
-          Buffer.byteLength(response.rawText) >= 2000000
-        )
-          bad(
-            'GitHub HTTP ' +
-              response.status +
-              '. Check public visibility, rate limit and repository identity or use approved GitHub MCP. No success inferred.',
-          );
-        return JSON.parse(response.rawText);
-      });
+      const result = await inspectGithub(a, (url) =>
+        githubPublicJson(url, deadline, c.sourcePolicy),
+      );
       deadline.throwIfAborted();
       return { content: JSON.stringify(result) };
     },

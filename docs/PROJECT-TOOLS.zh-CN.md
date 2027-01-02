@@ -24,6 +24,18 @@ Python 单文件静态工具 python_intelligence 检查语法并返回词法作�
 - 已配置 GitHub MCP 时，先用 mcp_tools 审批发现，再用 github_mcp_read 查看 PR、工单、工作流和作业。github_job_logs 读取经过基础过滤的日志摘要，需要作业 ID。检查 ID 和作业 ID 不通用。每次调用仍受 MCP 审批约束，不自动启用账号或获取令牌。
 - 公网或凭据不可用时，可用 diagnose_ci_log 读取项目内不超过 16 MiB 的 UTF-8 日志，支持 .log 和 .txt。最多列出 30 条带行号的错误线索。基础过滤可能遗漏敏感信息，只使用可交给当前模型的材料。旧日志不能证明当前 CI 状态。
 
+### 配置官方 GitHub MCP
+
+Windows x64 源码版需要安装在 Program Files 的 Node.js 和 GitHub CLI。在本机登录 github.com 后，在仓库根目录运行 `./scripts/setup-github-mcp.ps1`。脚本校验官方发行压缩包及可执行文件的 SHA-256，只输出连接配置。把输出作为设置中 MCP 列表的一项，保留其他已有连接。切换 GitHub 账号后，先关闭旧 MCP 连接再重新发现。
+
+启动器位于当前用户的 LocalAppData 中，按需向 GitHub CLI 取得当前登录。它只向已校验的官方子进程提供凭据，启用只读参数，限定 22 个工具，每次调用均需本人确认。令牌本身可能拥有更广权限。先检查目标仓库和会话使用的模型，批准后私有内容可能进入模型上下文。不要在聊天、连接参数或设置文件中粘贴令牌。
+
+例如「用 GitHub MCP 查看当前仓库最近三个合并请求，列出失败的检查，不触发重跑」。停用时在 MCP 设置关闭 github。未配置或未获准的连接不能用于代替公开请求。
+
+### 公开 API 和本地代理
+
+`github_inspect` 只向 api.github.com 的固定仓库接口发送匿名 HTTPS GET。正常公网解析时固定目标地址，遇到代理的合成 DNS 地址时可以使用 Windows 手动代理中的本机 HTTP 端口。需要 Node.js 24.5 或更高版本。可用进程环境变量 `AMADEUS_GITHUB_PROXY` 显式指定本机 HTTP 代理，或设为 `off` 关闭此路径。仅支持无凭据的回环代理，不执行 PAC 或跟随重定向。通用网页访问仍禁止访问内网和这些保留地址。
+
 ## 工具发现与服务诊断
 
 search_tools 和 search_capabilities 可同时检索内置工具和本轮已获准发现的 MCP 工具。按需查看外部参数时，在 search_tools 选择 source 为 mcp，给出具体查询并设置 includeSchema 为 true、limit 不超过 6。缓存有效期 15 分钟。权限、模型或项目变化后需重新核对。检索只使用已配置的本地语义模型，无本地模型时按关键词检索。工具说明不能授予权限。

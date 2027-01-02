@@ -1,0 +1,44 @@
+.terminal-resume {
+  margin-block: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.terminal-resume p {
+  margin-block: 6px;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+.terminal-resume pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12rem;
+  overflow: auto;
+  border-inline-start: 3px solid var(--border);
+  margin-block: 10px;
+  padding-inline: 10px;
+}
+.terminal-resume input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  font: inherit;
+  min-height: 42px;
+}
+.terminal-buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.terminal-buttons button {
+  min-height: 40px;
+  max-width: 100%;
+  white-space: normal;
+}

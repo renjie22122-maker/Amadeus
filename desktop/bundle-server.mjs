@@ -11,6 +11,7 @@ export async function bundleServer(source, destination) {
     'server/services/desktop-native',
     'server/services/document-worker',
     'server/services/office-worker',
+    'server/services/terminal-worker',
   ];
   if ((await readdir(destination)).length)
     throw Error('Expected an empty server staging directory');

@@ -1783,8 +1783,11 @@ export class Runtime implements TeamPort {
   message: TeamPort['message'] = (...args) => this.delegation.message(...args);
   async shutdown() {
     this.shuttingDown = true;
-    this.reviewShutdown.abort();
+    // Release only live, broker-owned terminals before run cancellation propagates.
+    // Pending approvals and ordinary commands still follow the usual shutdown path.
     this.execution.stopAccepting();
+    await this.background.parkTerminals();
+    this.reviewShutdown.abort();
     clearInterval(this.maintenanceTimer);
     await this.maintenanceTask;
     await this.mcp.jobs?.close(); // Detach remote tasks before run cancellation propagates.

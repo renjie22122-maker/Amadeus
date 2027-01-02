@@ -21,7 +21,9 @@ export function publicAddress(ip: string): boolean {
   }
   // Conservative IPv6 policy: public global unicast only; rejects mapped IPv4, loopback and ULA.
   return (
-    isIP(ip) === 6 && /^[23][0-9a-f]{3}:/i.test(ip) && !ip.toLowerCase().startsWith('2001:db8:')
+    isIP(ip) === 6 &&
+    /^[23][0-9a-f]{3}:/i.test(ip) &&
+    !/^2001:(?:0?db8:|0{0,3}2:(?:0{1,4}:|:))/i.test(ip)
   );
 }
 export async function fetchPublic(

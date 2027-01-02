@@ -6,10 +6,18 @@ For a program that needs several lines of input, ask Amadeus to start one intera
 
 ## Use and reconnect
 
-- Open **Background work → Interactive terminals → Read logs** to reconnect without starting another process. Use **Open chat** to request a line in the owning task. The viewer only reads logs.
+- Open **Background work → Interactive terminals → Read logs** to inspect the original job. Use **Open chat** to request input during the owning turn. Reading logs does not run a command.
 - Review the command, workspace and backend before launch. Each subsequent input and EOF needs a fresh human decision, even in trusted mode. The approval card shows the exact line as JSON. Never enter credentials or sensitive content. Inputs and outputs are recorded in task history.
 - A line can execute code or trigger external effects. Host mode has no OS sandbox. Docker retains its existing network, mount, image, resource and workspace policies. An isolated Swarm child can only control its own eligible Docker job. Scheduled runs and remote chat sessions cannot launch interactive commands. Continuous review defers required decisions and can continue independent work.
-- The job survives closing or refreshing the browser during its original run. Stop it with the existing command controls. The command timeout (up to 1,800 seconds) still applies while waiting for input. A server restart invalidates live handles. Saved logs remain readable and uncertain operations are never replayed. Inspect results before any new action.
+- Closing a browser leaves the terminal running. Explicit stop and cancellation still terminate it. The original timeout of up to 1,800 seconds includes offline time and waits for input.
+
+## Service restarts
+
+For file-backed installations a dedicated worker owns each new interactive job. After a service restart Amadeus verifies the job binding and the worker's receipt. It reconnects to the surviving process or collects the exit result if it finished offline. It never attaches by PID or replays commands or input.
+
+After an interrupted turn, open the original project's terminal log locally. When the conversation is idle and the session has reconnected, inspect the prompt, preview one line or EOF and confirm within 60 seconds. Changed output, instructions, permissions or workspace invalidate the preview. Other model turns, remote chats and Swarm members cannot take over input.
+
+A device reboot, explicit stop, process exit, expired deadline or lost worker cannot restore in-memory state. Older jobs and in-memory databases do not support persistent reconnection. Check uncertain results before doing anything else. Reconnection does not start another model turn or renew budgets.
 
 ## Tool contract
 

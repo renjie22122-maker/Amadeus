@@ -25,6 +25,7 @@ const result = spawnSync(
     'tests/inline-completion-browser.test.ts',
     'tests/swarm-browser.test.ts',
     'tests/operation-console-browser.test.ts',
+    'tests/terminal-reconnect-ui.test.ts',
     'tests/assistant-voice-browser.test.ts',
     'tests/side-question-browser.test.ts',
     'tests/command-actions-browser.test.ts',

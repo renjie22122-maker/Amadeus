@@ -12,10 +12,13 @@ import type {
   TerminalPosition,
 } from '../contracts/ports.js';
 import { TerminalChannel, appendOutput, outputPage } from './terminal.js';
+import { initializeTerminalBroker, TerminalBroker } from './terminal-broker.js';
 export type { CommandJob } from '../contracts/ports.js';
 
 /** Give the same host guidance on both the completion notification and later job inspection. */
 export function backgroundGuidance(job: CommandJob) {
+  if (job.status === 'running' && job.terminal?.reconnectedAt)
+    return 'The original terminal has reconnected. Inspect current output. After an interrupted run only the local user can supply a new confirmed input via Background tasks. Never replay commands or previous input.';
   if (job.status === 'running' && job.terminal)
     return 'Use terminal_output with this job id and advance its next cursor. Reconnect to the same job after a UI disconnect. Inspect the current prompt. Only terminal_input with fresh human approval can send a line or EOF. Do not send secrets or auto-retry input. Close the session when done. An open stream does not prove the program needs input.';
   if (job.status === 'completed' && pendingReceipt(job.result?.stdout))
@@ -37,7 +40,12 @@ export function backgroundGuidance(job: CommandJob) {
 export class BackgroundCommands {
   private active = new Map<
     string,
-    { controller: AbortController; task: Promise<void>; job: CommandJob; channel?: TerminalChannel }
+    {
+      controller: AbortController;
+      task: Promise<void>;
+      job: CommandJob;
+      channel?: TerminalChannel | TerminalBroker;
+    }
   >();
   private events = new EventEmitter();
   constructor(
@@ -45,10 +53,25 @@ export class BackgroundCommands {
     private notify: (job: CommandJob) => void = () => {},
   ) {
     this.events.setMaxListeners(200);
+    if (store.path && store.path !== ':memory:') initializeTerminalBroker(store);
     for (const job of store
       .list<CommandJob>('command-job')
       .filter((j) => ['running', 'waiting_approval'].includes(j.status))) {
       if (job.terminal) job.terminal.inputOpen = false;
+      if (
+        job.status === 'running' &&
+        job.terminal?.policyDigest &&
+        job.effectId &&
+        job.approvalId &&
+        store.path &&
+        store.path !== ':memory:' &&
+        store.db.prepare('SELECT 1 FROM terminal_sessions WHERE id=?').get(job.id)
+      ) {
+        delete job.terminal.reconnectedAt;
+        store.put('command-job', job);
+        this.follow(job, new AbortController().signal);
+        continue;
+      }
       const notStarted = job.status === 'waiting_approval';
       job.status = notStarted ? 'cancelled' : 'unknown';
       job.error = notStarted
@@ -137,7 +160,16 @@ export class BackgroundCommands {
         outputEnd: { stdout: 0, stderr: 0 },
         ...(interactive &&
           (backend === 'docker' || backend === 'approval-host') && {
-            terminal: { inputOpen: false, backend, revision: 0, mode: 'stdin' as const },
+            terminal: {
+              inputOpen: false,
+              backend,
+              revision: 0,
+              mode: 'stdin' as const,
+              projectId:
+                this.store.maybe<{ projectId?: string }>('conversation', run.conversationId)
+                  ?.projectId ?? undefined,
+              policyDigest: guard?.policyDigest,
+            },
           }),
         createdAt: Date.now(),
         updatedAt: Date.now(),
@@ -152,6 +184,21 @@ export class BackgroundCommands {
       this.store.event(run.conversationId, run.id, 'command.background', this.view(job));
       return job;
     });
+    return this.follow(job, signal, { settings, approval, delivery, guard, interactive });
+  }
+  private follow(
+    job: CommandJob,
+    signal: AbortSignal,
+    launch?: {
+      settings: Settings;
+      approval?: { id: string; authorize: (signal: AbortSignal) => Promise<void> };
+      delivery?: { detached: boolean };
+      guard?: CommandGuard;
+      interactive?: { checkAccess: () => void };
+    },
+  ) {
+    const { command, cwd, timeoutSeconds: seconds, readyText } = job;
+    const { approval, delivery, guard, interactive } = launch ?? {};
     const controller = new AbortController();
     const cancel = () => controller.abort();
     signal.addEventListener('abort', cancel, { once: true });
@@ -161,9 +208,20 @@ export class BackgroundCommands {
       this.store.put('command-job', job);
       this.events.emit(job.id);
     };
-    const channel = interactive
-      ? new TerminalChannel(job, save, interactive.checkAccess)
-      : undefined;
+    const broker =
+      job.terminal && this.store.path && this.store.path !== ':memory:'
+        ? new TerminalBroker(
+            this.store,
+            job,
+            controller.signal,
+            save,
+            interactive?.checkAccess ?? (() => {}),
+            !launch,
+          )
+        : undefined;
+    const direct =
+      !broker && interactive ? new TerminalChannel(job, save, interactive.checkAccess) : undefined;
+    const channel = broker ?? direct;
     let flush: ReturnType<typeof setTimeout> | undefined;
     const heartbeat = setInterval(() => {
       save();
@@ -173,63 +231,71 @@ export class BackgroundCommands {
       try {
         if (approval) await approval.authorize(controller.signal);
         controller.signal.throwIfAborted();
-        this.store.transaction(() => {
-          job.effectId = this.store.beginEffect(run.id, 'background_command', {
-            command,
-            cwd,
-            timeoutSeconds: seconds,
-            ...(interactive && { interactive: true }),
+        if (launch) {
+          this.store.transaction(() => {
+            job.effectId = this.store.beginEffect(job.runId, 'background_command', {
+              command,
+              cwd,
+              timeoutSeconds: seconds,
+              ...(interactive && { interactive: true }),
+            });
+            this.store.put('effect-reference', {
+              id: job.effectId,
+              runId: job.runId,
+              protocol: 'command-job',
+              jobId: job.id,
+            });
+            job.status = 'running';
+            save();
           });
-          this.store.put('effect-reference', {
-            id: job.effectId,
-            runId: run.id,
-            protocol: 'command-job',
-            jobId: job.id,
-          });
-          job.status = 'running';
-          save();
-        });
-        this.store.event(job.conversationId, job.runId, 'command.background', this.view(job));
-        const result = await execute(
-          command,
-          cwd,
-          controller.signal,
-          seconds * 1000,
-          settings,
-          (stream, chunk) => {
-            const field = stream === 'stdout' ? 'stdout' : 'stderr';
-            appendOutput(job, field, chunk);
-            if (readyText && job.stdout.includes(readyText)) job.readyObserved = true;
-            // Flush the last small prompt too, without persisting every chunk.
-            if (!flush) {
-              const delay = 500 - (Date.now() - lastSaved);
-              if (delay <= 0) {
-                lastSaved = Date.now();
-                save();
-              } else
-                flush = setTimeout(() => {
-                  flush = undefined;
-                  lastSaved = Date.now();
-                  save();
-                }, delay);
-            }
-          },
-          (child, before, after) => trackHostProcess(this.store, job, child, before, after),
-          guard,
-          undefined,
-          channel ? (stream) => channel.attach(stream) : undefined,
-        );
+          this.store.event(job.conversationId, job.runId, 'command.background', this.view(job));
+        }
+        const result = broker
+          ? await broker.supervise(
+              launch ? { settings: launch.settings, guard: guard! } : undefined,
+            )
+          : await execute(
+              command,
+              cwd,
+              controller.signal,
+              seconds * 1000,
+              launch!.settings,
+              (stream, chunk) => {
+                const field = stream === 'stdout' ? 'stdout' : 'stderr';
+                appendOutput(job, field, chunk);
+                if (readyText && job.stdout.includes(readyText)) job.readyObserved = true;
+                // Flush the last small prompt too, without persisting every chunk.
+                if (!flush) {
+                  const delay = 500 - (Date.now() - lastSaved);
+                  if (delay <= 0) {
+                    lastSaved = Date.now();
+                    save();
+                  } else
+                    flush = setTimeout(() => {
+                      flush = undefined;
+                      lastSaved = Date.now();
+                      save();
+                    }, delay);
+                }
+              },
+              (child, before, after) => trackHostProcess(this.store, job, child, before, after),
+              guard,
+              undefined,
+              direct ? (stream) => direct.attach(stream) : undefined,
+            );
+        if (!result) return;
         job.result = result;
         // Backends without streaming expose their output only at exit. Never
         // rewind live cursors to the truncated prefix in CommandResult.
         if (!job.outputEnd?.stdout) appendOutput(job, 'stdout', result.stdout);
         if (!job.outputEnd?.stderr) appendOutput(job, 'stderr', result.stderr);
         job.readyObserved ||= !!readyText && result.stdout.includes(readyText);
-        job.status = controller.signal.aborted
-          ? 'cancelled'
-          : result.code === 0 && !result.timedOut
-            ? 'completed'
-            : 'failed';
+        job.status =
+          controller.signal.aborted || result.aborted
+            ? 'cancelled'
+            : result.code === 0 && !result.timedOut
+              ? 'completed'
+              : 'failed';
         this.store.transaction(() => {
           save();
           this.store.endEffect(job.effectId, JSON.stringify(result).slice(0, 20000));
@@ -268,6 +334,8 @@ export class BackgroundCommands {
         signal.removeEventListener('abort', cancel);
         save();
         this.active.delete(job.id);
+        broker?.dispose();
+        if (broker?.detached) return;
         this.store.event(job.conversationId, job.runId, 'command.background', this.view(job));
         if (delivery?.detached !== false) this.notify(job);
       }
@@ -315,10 +383,29 @@ export class BackgroundCommands {
     );
     return outputPage(snapshot(), cursor, limit);
   }
+  reserveRestoredInput(conversationId: string, key: string, position: TerminalPosition) {
+    const job = this.get(conversationId, key),
+      active = this.active.get(key);
+    if (
+      !job.terminal?.reconnectedAt ||
+      !(active?.channel instanceof TerminalBroker) ||
+      active.job.runId !== job.runId ||
+      active.job.conversationId !== conversationId ||
+      active.job.effectId !== job.effectId ||
+      !active.job.terminal?.reconnectedAt ||
+      this.store.maybeRunHeader(job.runId)?.status !== 'interrupted'
+    )
+      throw new NotStartedError(
+        'TERMINAL_CLOSED',
+        'No reconnected terminal owned by this interrupted run.',
+      );
+    return active.channel.reserve(position);
+  }
   reserveInput(run: Run, key: string, position: TerminalPosition) {
     const job = this.get(run.conversationId, key),
       active = this.active.get(key);
     if (
+      job.terminal?.reconnectedAt ||
       job.runId !== run.id ||
       active?.job.runId !== run.id ||
       active.job.conversationId !== run.conversationId ||
@@ -401,7 +488,15 @@ export class BackgroundCommands {
   async stopRun(runId: string) {
     await Promise.all(this.running(runId).map((j) => this.cancel(j.conversationId, j.id)));
   }
+  async parkTerminals() {
+    const parked: Promise<void>[] = [];
+    for (const item of this.active.values()) {
+      if (item.channel instanceof TerminalBroker && item.channel.park()) parked.push(item.task);
+    }
+    await Promise.allSettled(parked);
+  }
   async shutdown() {
+    await this.parkTerminals();
     for (const item of this.active.values()) item.controller.abort();
     await Promise.allSettled([...this.active.values()].map((i) => i.task));
   }
