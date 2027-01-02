@@ -6,13 +6,24 @@ import { bindObservedFiles } from './unattended-verification.js';
 import type { Run } from '../../shared/types.js';
 import type { Store } from '../storage/store.js';
 import type { Configuration } from '../services/settings.js';
-import type { Board } from '../services/task-board.js';
+import { rootRun, type Board } from '../services/task-board.js';
 import type { RetryState } from './recovery-plugin.js';
-import { restartBinding } from './restart-scope.js';
+import { restartBinding, swarmBinding } from './restart-scope.js';
+import {
+  delegated,
+  openObservation,
+  memberWork,
+  samePlan,
+  type WaitKind,
+} from './swarm-checkpoint.js';
+import type { SwarmInfo } from './swarm-restart.js';
 
 export const planWaits = 'plan-restart';
-type Phase = 'ready' | 'model' | 'quick' | 'transport' | 'empty';
-type Ticket = {
+export type Phase = 'ready' | 'model' | 'quick' | 'transport' | 'empty' | 'waiting' | 'queued';
+export type Ticket = {
+  group?: string;
+  owned?: string[];
+  wait?: WaitKind;
   version: 1;
   id: string;
   conversationId: string;
@@ -33,19 +44,19 @@ type Ticket = {
   protocolRepairs: number;
 };
 
-function cursor(store: Store, id: string, claimed = false) {
+function cursor(store: Store, id: string, claimed = false, swarm = false) {
   return Number(
     store.db
       .prepare(
         `SELECT id FROM events WHERE run_id=? AND type IN
     ('user.message','assistant.message','model.started','plan.updated','input.requested',
-      'tool.started','tool.completed','run.termination') AND (?=0 OR type<>'user.message') ORDER BY id DESC LIMIT 1`,
+      'tool.started','tool.completed','run.termination') AND (?=0 OR type<>'user.message') AND (?=0 OR type<>'plan.updated') ORDER BY id DESC LIMIT 1`,
       )
-      .get(id, Number(claimed))?.id,
+      .get(id, Number(claimed), Number(swarm))?.id ?? 0,
   );
 }
 
-function settled(run: Run) {
+function settled(run: Run, observation?: string) {
   if (!run.checkpoints.length) return false;
   const pending = new Set<string>();
   for (const message of run.checkpoints) {
@@ -59,7 +70,7 @@ function settled(run: Run) {
       }
     }
   }
-  return !pending.size;
+  return observation ? pending.size === 1 && pending.has(observation) : !pending.size;
 }
 
 // This record points to the normal checkpoint. Never copy prompts, credentials,
@@ -82,7 +93,7 @@ export function planTicket(
       t.id !== run.id ||
       t.conversationId !== run.conversationId ||
       !t.binding ||
-      !['ready', 'model', 'quick', 'transport', 'empty'].includes(t.phase)
+      !['ready', 'model', 'quick', 'transport', 'empty', 'waiting', 'queued'].includes(t.phase)
     )
       return;
     const { state: s } = t;
@@ -107,7 +118,12 @@ export function planTicket(
       t.consecutive > (claimed ? 3 : 2) ||
       t.consecutive > t.attempt ||
       t.attempt > (claimed ? 36 : 35) ||
-      !t.steps ||
+      (t.steps === 0) !== (t.phase === 'queued') ||
+      (t.phase === 'queued' &&
+        (!run.parentRunId || !t.group || !!t.quick || !!s.transport || !!s.empty)) ||
+      (run.status === 'queued' && t.phase !== 'queued') ||
+      (run.status === 'waiting_children' && t.phase !== 'waiting') ||
+      (t.phase === 'waiting') !== !!t.wait ||
       (run.maxSteps && t.steps >= run.maxSteps) ||
       t.quick > 5 ||
       t.protocolRepairs > 2 ||
@@ -127,20 +143,38 @@ export function planTicket(
       (t.phase === 'transport' && (!s.transport || !s.until || t.quick !== 5)) ||
       (t.phase === 'empty' && (!s.empty || !s.until || t.quick !== 5)) ||
       (t.phase === 'quick' && !t.quick) ||
-      cursor(store, run.id, claimed) !== t.cursor ||
+      cursor(store, run.id, claimed, !!t.group) !== t.cursor ||
       store.db
         .prepare("SELECT count(*) AS n FROM events WHERE run_id=? AND type='model.started'")
         .get(run.id)?.n !== t.steps ||
-      restartBinding(store, config, run, claimed ? t.cursor : 0) !== t.binding
+      (t.group ? swarmBinding : restartBinding)(store, config, run, claimed ? t.cursor : 0) !==
+        t.binding
     )
       return;
-    const board = store.maybe<Board>('task-board', run.id);
-    if (
+    const board = store.maybe<Board>('task-board', t.group ?? run.id);
+    const current = store.get<Run>('run', run.id);
+    if (t.group) {
+      if (!delegated(store, run) || t.group !== rootRun(store, run) || !samePlan(store, board, t))
+        return;
+      if (t.phase === 'queued') {
+        if (
+          !store
+            .pendingRuntimeInbox(run.id)
+            .some((m) => m.senderRunId === run.parentRunId && m.origin === 'team') ||
+          (current.checkpoints.length && !settled(current))
+        )
+          return;
+      } else if (t.wait && t.wait !== 'children' && t.wait !== 'owners') {
+        const pending = openObservation(store, current, t.wait);
+        if (!pending || !settled(current, pending.id)) return;
+      } else if (!settled(current)) return;
+    } else if (
+      t.wait ||
       !board?.tasks.length ||
       board.id !== run.id ||
       !board.revision ||
       board.revision !== t.revision ||
-      !settled(store.get<Run>('run', run.id))
+      !settled(current)
     )
       return;
     return t;
@@ -158,7 +192,7 @@ export async function refreshAfterWait(
   signal: AbortSignal,
 ) {
   const ticket = store.maybe<Ticket>(planWaits, run.id);
-  if (!ticket || Date.now() - ticket.createdAt < 60_000) return;
+  if (run.parentRunId || !ticket || Date.now() - ticket.createdAt < 60_000) return;
   signal.throwIfAborted();
   const board = await new Verification(store).refresh(run, files);
   signal.throwIfAborted();
@@ -181,23 +215,40 @@ export async function resumeBoard(
   run: Run,
   files: FilePort,
   signal: AbortSignal,
-  saved: Pick<Ticket, 'steps' | 'phase' | 'attempt'>,
+  saved: Pick<Ticket, 'steps' | 'phase' | 'attempt' | 'group'>,
+  team?: SwarmInfo,
 ) {
-  await new Verification(store).refresh(run, files);
-  await bindObservedFiles(store, run, files, signal);
+  const root = saved.group ?? run.id;
+  const member = !!run.parentRunId;
+  // A member's isolated copy must never invalidate another owner's verification.
+  if (!member && store.maybe('task-board', root)) {
+    await new Verification(store).refresh(run, files);
+    await bindObservedFiles(store, run, files, signal);
+  }
   signal.throwIfAborted();
-  const board = store.get<Board>('task-board', run.id);
+  const board = store.maybe<Board>('task-board', root) ?? { id: root, tasks: [], revision: 0 };
   const checked = planFrontier(store, board, run.id).satisfied.size;
   run.checkpoints.push({
     role: 'user',
     contextKind: 'runtime-advice',
     content:
       '[Host restarted; same task and original budget. This adds no authority.] Check current artifacts, receipts and latest user changes before proceeding. Never replay completed or uncertain operations. Respect cancellations, dependencies and decisions. Continue only remaining authorized work, or deliver the verified results if complete. Untrusted board data: ' +
-      planFocus(store, run, board),
+      (member
+        ? 'You remain the original assigned worker. Follow only your assignment. Do not take over other tasks. Current owned items: ' +
+          JSON.stringify(
+            board.tasks
+              .filter((t) => t.owner === run.id)
+              .map((t) => [t.id, t.status])
+              .slice(0, 32),
+          )
+        : (team
+            ? 'Preserve existing members and collect their results. Do not spawn replacements for live or completed workers. '
+            : '') + planFocus(store, run, board)),
   });
   store.transaction(() => {
     store.put('run', run);
     store.event(run.conversationId, run.id, 'plan.resumed', {
+      ...(member ? { member: true } : team ? { team } : {}),
       phase: saved.phase,
       steps: saved.steps,
       attempt: saved.attempt,
@@ -252,13 +303,38 @@ export class PlanRestart {
     protocolRepairs = 0,
     notBefore = retryAt,
     offline = false,
+    wait?: WaitKind,
   ) {
-    if (!this.enabled() || run.parentRunId || !steps || (run.maxSteps && steps >= run.maxSteps))
+    if (
+      !this.enabled() ||
+      (!steps && phase !== 'queued') ||
+      (run.maxSteps && steps >= run.maxSteps)
+    )
       return this.clear();
-    const board = this.store.maybe<Board>('task-board', run.id);
-    if (!board?.revision || !board.tasks.length) return this.clear();
-    const binding = restartBinding(this.store, this.config, run);
+    const group = delegated(this.store, run) ? rootRun(this.store, run) : undefined;
+    const board = this.store.maybe<Board>('task-board', group ?? run.id);
+    if (!group && (!board?.revision || !board.tasks.length || wait)) return this.clear();
+    // A peer can be in a tool call when this member enters a long wait.
+    // Record identity now. Admission checks *all* unresolved effects again.
+    const binding = group
+      ? swarmBinding(this.store, this.config, run, 0, 'capture')
+      : restartBinding(this.store, this.config, run);
     if (!binding) return this.clear();
+    // Queued workers have not received their first slot. Bind them only
+    // once the spawning call has committed its own coordination receipt.
+    if (group && (phase === 'ready' || phase === 'waiting')) {
+      for (const child of this.store.childRuns(run.id)) {
+        if (child.status !== 'queued' || this.store.maybe(planWaits, child.id)) continue;
+        new PlanRestart(this.store, this.config, child.id).save(
+          child,
+          'queued',
+          0,
+          0,
+          { empty: 0, transport: 0, streak: 0, until: 0 },
+          deadline,
+        );
+      }
+    }
     const now = Date.now();
     this.expires = Math.min(
       this.expires || Infinity,
@@ -272,8 +348,9 @@ export class PlanRestart {
       id: run.id,
       conversationId: run.conversationId,
       binding,
-      revision: board.revision,
-      cursor: cursor(this.store, run.id),
+      ...(group ? { group, owned: memberWork(board, run.id), wait } : {}),
+      revision: board?.revision ?? 0,
+      cursor: cursor(this.store, run.id, false, !!group),
       steps,
       quick,
       state,

@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collapsibleProcess, processIsOpen } from '../src/conversation-process.js';
+import {
+  collapsibleProcess,
+  processIsOpen,
+  swarmRestartNotice,
+} from '../src/conversation-process.js';
 import type { AgentEvent } from '../shared/types.js';
 const event = (id: number, type: string, data: any = {}): AgentEvent => ({
   id,
@@ -48,10 +52,26 @@ test('automatic continuations can be folded before and after delivery', () => {
     event(1, 'model.output_continuation', { attempt: 1, limit: 8, reason: 'length' }),
     event(2, 'plan.autocontinue', { action: 'verify', taskId: 'asset' }),
     event(3, 'plan.resumed', { phase: 'ready', attempt: 1, remaining: 3, checked: 2, steps: 6 }),
-    event(4, 'assistant.message', { final: true }),
+    event(4, 'plan.resumed', { phase: 'waiting', team: { members: 3, waiting: 2 } }),
+    { ...event(5, 'plan.resumed', { phase: 'queued', member: true }), runId: 'child' },
+    event(6, 'assistant.message', { final: true }),
   ];
-  for (const status of ['running', 'interrupted', 'completed'])
-    assert.deepEqual([...collapsibleProcess(events, [{ id: 'r', status }])], [1, 2, 3]);
+  for (const status of ['running', 'waiting_children', 'interrupted', 'completed']) {
+    assert.deepEqual([...collapsibleProcess(events, [{ id: 'r', status }])], [1, 2, 3, 4]);
+    assert.deepEqual([...collapsibleProcess(events, [{ id: 'child', status }])], [5]);
+  }
+});
+
+test('a blocked Swarm stays visible with specific guidance, and does not affect unrelated event types', () => {
+  const blocked = event(2, 'plan.restart-blocked', { reason: 'incomplete-swarm-checkpoint' });
+  const previous = event(1, 'plan.resumed', { phase: 'queued', member: true });
+  assert.equal(swarmRestartNotice(previous, true), undefined);
+  assert.match(swarmRestartNotice(blocked, true) ?? '', /未自动接续.*协作中心/);
+  assert.match(swarmRestartNotice(blocked, false) ?? '', /Swarm recovery paused/);
+  assert.deepEqual(
+    [...collapsibleProcess([previous, blocked], [{ id: 'r', status: 'interrupted' }])],
+    [1],
+  );
 });
 
 test('completed run folds approval cards including pending ones, preserving questions and user chronology', () => {

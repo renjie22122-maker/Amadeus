@@ -20,6 +20,15 @@ const steps = new Set([
   'child.started',
 ]);
 
+// A blocked group requires attention even while its activity is collapsed.
+export function swarmRestartNotice(event: AgentEvent, zh: boolean) {
+  if (event.type !== 'plan.restart-blocked' || event.data.reason !== 'incomplete-swarm-checkpoint')
+    return;
+  return zh
+    ? 'Swarm 未自动接续。主任务或子任务缺少有效的安全检查点。请在协作中心核对成员记录和已有产物，再继续剩余工作。'
+    : 'Swarm recovery paused because the lead or a subtask lacked a valid checkpoint. Check member activity and existing outputs in the Swarm manager before continuing.';
+}
+
 export function isProcessStep(event: AgentEvent) {
   return steps.has(event.type);
 }

@@ -99,6 +99,18 @@ test('swarm prioritizes decisions, isolates rounds, and only requests selected a
             data: { text: '来自 ' + runId + ' 的反馈' },
             createdAt: 3,
           },
+          ...(runId === 'editor'
+            ? [
+                {
+                  id: 3,
+                  runId,
+                  conversationId: id,
+                  type: 'plan.resumed',
+                  data: { phase: 'queued', steps: 0, attempt: 1, member: true },
+                  createdAt: 4,
+                },
+              ]
+            : []),
         ],
         inputs:
           runId === 'critic'
@@ -139,6 +151,13 @@ test('swarm prioritizes decisions, isolates rounds, and only requests selected a
   await page.setViewportSize({ width: 375, height: 680 });
   await expect(panel.getByRole('searchbox')).toBeVisible();
   await expect(panel.locator('.swarm-split')).toHaveCSS('display', 'grid');
+  const editorLog = panel.locator('.swarm-inspector .activity');
+  await expect(editorLog.locator('.activity-preview')).toContainText('子任务重启后接续 #1');
+  await editorLog.locator(':scope > summary').click();
+  await expect(editorLog.locator('.plan-step-label')).toHaveText(
+    '子任务重启后接续 #1 · 已排队，等待首次模型请求 · 保留 0 步',
+  );
+  await expect(editorLog.locator('.plan-step-label')).toBeVisible();
   for (const selector of ['.swarm-modal', '.swarm-top', '.swarm-focus', '.swarm-title']) {
     assert(
       await page.locator(selector).evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
@@ -148,6 +167,7 @@ test('swarm prioritizes decisions, isolates rounds, and only requests selected a
   await panel.getByRole('combobox').selectOption('old');
   await expect(panel.getByText('来自 prior 的反馈')).toBeVisible();
   await expect(panel.getByText('文稿编辑')).toHaveCount(0);
+  await expect(panel.getByText(/子任务重启后接续/)).toHaveCount(0);
   await expect(panel.getByText('停止此成员')).toHaveCount(0);
   await page.evaluate(() => (window as any).showEmpty());
   await panel.getByText('编写协作任务').click();

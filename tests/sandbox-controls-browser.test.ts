@@ -33,17 +33,21 @@ test('command controls distinguish host review from isolation and test only save
         notify={text=>window.notice=text} refresh={async()=>{}}/>);
       window.chat=policy=>root.render(<SecurityControl zh={false} settings={{...settings,hostCommandPolicy:policy}}
           conversation={{permission:'trusted',projectId:'demo'}} onChange={()=>{}}/>);
-      window.continuous=zh=>root.render(<>
+      window.continuous=(zh,enabled=true)=>root.render(<>
         <Activity zh={zh} t={s=>s} events={[
           ...['scope','handoff','work','verify'].map((action,id)=>({
             id,type:'plan.autocontinue',createdAt:1,data:{action,attempt:id+1,checked:2,remaining:3,taskId:'asset-'.repeat(12)}
           })),
-          {id:4,type:'plan.resumed',createdAt:2,data:{phase:'transport',steps:6,attempt:2,checked:2,remaining:3}}
+          {id:4,type:'plan.resumed',createdAt:2,data:{phase:'transport',steps:6,attempt:2,checked:2,remaining:3}},
+          {id:5,type:'plan.resumed',createdAt:3,data:{phase:'queued',steps:0,attempt:1,member:true}},
+          {id:6,type:'plan.resumed',createdAt:4,data:{phase:'model',steps:1,attempt:1,checked:2,remaining:3,member:true}},
+          {id:7,type:'plan.resumed',createdAt:5,data:{phase:'waiting',steps:12,attempt:2,checked:2,remaining:3,team:{members:4,waiting:2}}},
+          {id:8,type:'plan.resumed',createdAt:6,data:{phase:'model',steps:2,attempt:1,revision:0,checked:0,remaining:0,team:{members:3,waiting:0}}}
         ]}/>
         <ModelRetryNotice zh={zh} event={{type:'model.reconnecting',data:{
           plugin:true,resumed:true,attempt:3,maxAttempts:36,retryAt:new Date(2038,0,1,0,5,15).getTime()
         }}}/>
-        <SecurityControl zh={zh} settings={settings}
+        <SecurityControl zh={zh} settings={{...settings,recoveryPlugin:{mode:'all',resumeOnRestart:true,resumePlans:enabled}}}
           conversation={{permission:'auto',continuousReview:true,projectId:'demo'}} onChange={()=>{}}/>
       </>);`,
       resolveDir: process.cwd(),
@@ -151,7 +155,7 @@ test('command controls distinguish host review from isolation and test only save
   await expect(resume).toHaveCount(0);
   await restart.check();
   await expect(resume).not.toBeChecked();
-  await expect(resume).toHaveAccessibleDescription(/安全检查点.*额外模型费用/);
+  await expect(resume).toHaveAccessibleDescription(/安全检查点.*Swarm.*子任务.*额外模型费用/);
   await resume.check();
   await restart.uncheck();
   await expect(resume).toHaveCount(0);
@@ -224,17 +228,37 @@ test('command controls distinguish host review from isolation and test only save
     const activity = page.locator('.activity');
     await expect(activity.locator('.activity-preview')).toContainText(
       zh
-        ? '自动接续 #4 · 核验已有产物 · 剩余 3 项 · 已核对 2 项'
-        : 'Auto-continue #4 · Check existing outputs · 3 remaining · 2 checked',
+        ? 'Swarm 重启后接续 #2 · 接续子任务 4 个 · 全组等待中 2 个'
+        : 'Swarm resumed after restart #2 · Subtasks resumed 4 · Waiting across team 2',
     );
     await activity.locator(':scope > summary').click();
     const labels = activity.locator('.plan-step-label');
-    await expect(labels).toHaveCount(5);
-    await expect(labels.last()).toContainText(
+    await expect(labels).toHaveCount(9);
+    await expect(labels.nth(3)).toContainText(
+      zh
+        ? '自动接续 #4 · 核验已有产物 · 剩余 3 项 · 已核对 2 项'
+        : 'Auto-continue #4 · Check existing outputs · 3 remaining · 2 checked',
+    );
+    await expect(labels.nth(4)).toContainText(
       zh
         ? '重启后接续 #2 · 连接重试 · 保留 6 步 · 剩余 3 项 · 已核对 2 项'
         : 'Resumed after restart #2 · Connection retry · 6 steps retained · 3 remaining · 2 checked',
     );
+    await expect(labels.nth(5)).toContainText(
+      zh ? '已排队，等待首次模型请求' : 'Queued for the first model request',
+    );
+    await expect(labels.nth(6)).toContainText(
+      zh ? '子任务重启后接续 #1 · 模型请求' : 'Subtask resumed after restart #1 · Model request',
+    );
+    await expect(labels.nth(6)).not.toContainText(/剩余|remaining/);
+    await expect(labels.last()).toContainText(zh ? '暂无任务板' : 'No task board');
+    await expect(labels.last()).not.toContainText(/剩余|remaining/);
+    await expect(labels.nth(7)).toContainText(
+      zh
+        ? '主任务 · 等待协作成员 · 保留 12 步 · 剩余 3 项'
+        : 'Lead · Waiting for teammates · 12 steps retained · 3 remaining',
+    );
+    await expect(activity).not.toContainText('undefined');
     await expect(page.locator('.run-result')).toContainText(/2038.*00:05:15/);
     await expect(labels.first()).toContainText(zh ? '核对最新目标' : 'Check the latest goal');
     await expect(labels.nth(1)).toContainText(zh ? '接手未完成' : 'Pick up unfinished');
@@ -252,6 +276,11 @@ test('command controls distinguish host review from isolation and test only save
     await expect(panel).toContainText(
       zh ? '不会唤醒历史任务' : 'manually stopped work stay stopped',
     );
+    await expect(panel).toContainText(
+      zh ? '重启接续已开启。Swarm' : 'Restart recovery is on. Swarm',
+    );
+    await page.evaluate((locale) => (window as any).continuous(locale, false), zh);
+    await expect(panel).toContainText(zh ? '重启接续未开启' : 'Restart recovery is off');
     await page.keyboard.press('Escape');
   }
   await page.clock.setFixedTime(new Date('2038-01-01T00:01:00+08:00'));

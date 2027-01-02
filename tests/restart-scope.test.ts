@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import type { Conversation, Run, Settings } from '../shared/types.js';
-import { restartBinding } from '../server/core/restart-scope.js';
+import { restartBinding, swarmBinding } from '../server/core/restart-scope.js';
 import type { Configuration } from '../server/services/settings.js';
 import { TaskBoard } from '../server/services/task-board.js';
 import { Store } from '../server/storage/store.js';
@@ -295,4 +295,226 @@ test('index upgrade preserves legacy records and catches existing pending state'
   } finally {
     db.close();
   }
+});
+
+function swarmFixture(t: TestContext, project = true) {
+  const f = fixture(t),
+    { store, settings, chat, run, config } = f;
+  settings.recoveryPlugin!.resumePlans = true;
+  const team = { ...chat, projectId: project ? 'project' : null };
+  const roots = project ? ['D:/example'] : [join('chats', chat.id, 'files')];
+  if (project) store.put('project', { id: 'project', folders: roots });
+  store.put('conversation', team);
+  const bind = (r = run, cursor = 0) => swarmBinding(store, config, store.runHeader(r.id), cursor);
+  const member = (id: string, parent = run) => {
+    const owner = store.get<Conversation>('conversation', parent.conversationId);
+    const childChat = {
+      ...team,
+      id: id + '-chat',
+      permission: 'read-only' as const,
+      parentId: owner.id,
+    };
+    const child = {
+      ...run,
+      id,
+      conversationId: childChat.id,
+      parentRunId: parent.id,
+      depth: parent.depth + 1,
+      controlTicket: parent.id + ':' + id,
+    };
+    const binding = {
+      id: childChat.id,
+      owner: owner.id,
+      roots: project ? roots : [join('chats', owner.id, 'files')],
+      mode: 'read-only',
+    };
+    const receipt = {
+      id: child.controlTicket,
+      runId: parent.id,
+      callId: id,
+      tool: 'spawn_agent',
+      state: 'completed',
+      result: JSON.stringify({ runId: id, agentId: childChat.id }),
+    };
+    store.put('conversation', childChat);
+    store.put('run', child);
+    store.put('agent-binding', binding);
+    store.put('coordination-receipt', receipt);
+    return { child, childChat, binding, receipt };
+  };
+  return { ...f, chat: team, bind, member, roots };
+}
+
+test('swarm scope follows stable member lineage across queue, independent board revisions and peer activity', (t) => {
+  const { store, run, bind, member, chat } = swarmFixture(t);
+  const lead = bind();
+  const { child, childChat } = member('worker');
+  const key = bind(child);
+  assert.ok(lead && key);
+  assert.notEqual(lead, key);
+  const peer = member('peer');
+  store.put('task-board', { id: run.id, revision: 4, tasks: [] });
+  store.put('run', { ...run, status: 'waiting_children' });
+  store.put('run', { ...peer.child, status: 'queued' });
+  assert.ok(bind(peer.child));
+  assert.equal(bind(), lead);
+  assert.equal(bind(child), key);
+  store.put('runtime-inbox', {
+    id: 'note',
+    runId: child.id,
+    conversationId: childChat.id,
+    state: 'pending',
+    origin: 'team',
+    senderRunId: peer.child.id,
+  });
+  assert.equal(bind(child), key);
+  store.put('runtime-inbox', {
+    id: 'note',
+    runId: child.id,
+    conversationId: childChat.id,
+    state: 'pending',
+    origin: 'automation',
+  });
+  assert.equal(bind(child), key);
+  for (const patch of [
+    { origin: 'team', senderRunId: 'other' },
+    { origin: 'user' },
+    { origin: 'team', senderRunId: run.id, conversationId: 'foreign' },
+  ]) {
+    store.put('runtime-inbox', {
+      id: 'note',
+      runId: child.id,
+      conversationId: childChat.id,
+      state: 'pending',
+      ...patch,
+    });
+    assert.equal(bind(), undefined);
+    assert.equal(bind(child), undefined);
+  }
+  store.remove('runtime-inbox', 'note');
+  store.put('run', { ...peer.child, status: 'completed' });
+  store.put('run', { ...child, status: 'waiting_children' });
+  assert.equal(bind(), lead);
+  assert.equal(bind(child), key);
+  const latest = store.selectedEvents(chat.id, ['user.message'], 1)[0];
+  const e = store.event(chat.id, run.id, 'user.message', {
+    text: 'Keep working and show a summary.',
+    origin: 'user',
+    steering: true,
+  });
+  store.put('user-inbox', {
+    id: String(e.id),
+    steering: true,
+    state: 'pending',
+    origin: 'user',
+    runId: run.id,
+    conversationId: chat.id,
+  });
+  assert.equal(bind(child), undefined);
+  assert.equal(bind(child, latest.id), key);
+  store.event(chat.id, run.id, 'user.message', { text: 'stop', origin: 'user', steering: true });
+  assert.equal(bind(child, latest.id), undefined);
+});
+
+test('child scope rejects replacement authority, reserved control, stale parent, missing receipt or another active root', (t) => {
+  const { store, bind, run, member, settings } = swarmFixture(t, false);
+  const { child, childChat, binding, receipt } = member('worker');
+  const nested = member('nested', child).child;
+  const key = bind(nested);
+  assert.ok(key);
+  for (const patch of [
+    { parentId: 'other' },
+    { permission: 'auto' },
+    { archived: true },
+    { remoteMemoryOnly: true },
+    { isolationId: 'unexpected' },
+    { profileId: 'missing' },
+  ]) {
+    store.put('conversation', { ...childChat, ...patch });
+    assert.equal(bind(nested), undefined, JSON.stringify(patch));
+  }
+  store.put('conversation', childChat);
+  store.put('agent-binding', { ...binding, roots: ['different'] });
+  assert.equal(bind(child), undefined);
+  store.put('agent-binding', binding);
+  for (const patch of [
+    { state: 'prepared' },
+    { result: '{}' },
+    { runId: 'other' },
+    { tool: 'create_plan' },
+  ]) {
+    store.put('coordination-receipt', { ...receipt, ...patch });
+    assert.equal(bind(nested), undefined, JSON.stringify(patch));
+  }
+  store.put('coordination-receipt', receipt);
+  const op = { id: 'control', root: run.id, kind: 'scale', state: 'reserved', next: child.id };
+  store.put('run', { ...child, controlTicket: op.id });
+  store.put('team-control-operation', op);
+  assert.equal(bind(), undefined);
+  store.put('team-control-operation', { ...op, state: 'completed' });
+  assert.ok(bind(child));
+  store.put('run', child);
+  assert.equal(bind(nested), key);
+  const foreign = { ...child, id: 'foreign', createdAt: child.createdAt - 1, parentRunId: null };
+  store.put('run', foreign);
+  assert.equal(bind(), undefined);
+  store.put('run', { ...foreign, status: 'completed' });
+  assert.equal(bind(nested), key);
+  const effect = store.beginEffect(child.id, 'test', {});
+  assert.equal(bind(), undefined);
+  store.endEffect(effect, 'done');
+  settings.taskBudget = { maxRequests: 4 };
+  assert.equal(bind(child), undefined);
+  const ledger = {
+    id: run.id,
+    conversationId: run.conversationId,
+    limits: settings.taskBudget,
+    requests: 3,
+  };
+  store.put('task-budget', ledger);
+  assert.ok(bind(nested));
+  store.put('task-budget', { ...ledger, requests: 4 });
+  assert.equal(bind(nested), undefined);
+});
+
+test('isolated members accept their bound copy only, before any merge begins', (t) => {
+  const { store, bind, run, roots, member } = swarmFixture(t);
+  const { child, childChat, binding } = member('worker');
+  const copy = {
+    id: 'copy',
+    parentRunId: run.id,
+    roots: [join('isolated', 'copy', '0')],
+    originals: roots,
+    state: 'ready',
+  };
+  store.put('conversation', { ...childChat, permission: 'auto', isolationId: copy.id });
+  store.put('agent-binding', { ...binding, mode: 'isolated' });
+  store.put('isolation', copy);
+  assert.ok(bind());
+  assert.ok(bind(child));
+  for (const patch of [
+    { state: 'uncertain' },
+    { state: 'merging' },
+    { mergePlan: [] },
+    { applied: [] },
+  ]) {
+    store.put('isolation', { ...copy, ...patch });
+    assert.equal(bind(child), undefined);
+    assert.equal(bind(), undefined);
+  }
+  for (const patch of [
+    { state: 'merged' },
+    { parentRunId: 'different' },
+    { roots: ['D:/wrong'] },
+    { originals: ['other'] },
+  ]) {
+    store.put('isolation', { ...copy, ...patch });
+    assert.equal(bind(child), undefined);
+  }
+  store.put('isolation', {
+    ...copy,
+    roots: [join('isolated', 'copy', 'work', '0')],
+    copyReport: { gitBaseline: 'abc' },
+  });
+  assert.ok(bind(child));
 });

@@ -17,6 +17,7 @@ import { useState } from 'react';
 import type { AgentEvent } from '../../shared/types';
 import { api } from '../api';
 import { reasoningName } from '../reasoning';
+import { swarmRestartNotice } from '../conversation-process';
 import { Markdown } from './LazyMarkdown';
 export function Message({
   event,
@@ -380,19 +381,36 @@ export function Activity({
                                       ? 'Delegated · ' + e.data.task
                                       : e.type;
   const label = (event: AgentEvent) => {
+    const restartNotice = swarmRestartNotice(event, zh);
+    if (restartNotice) return restartNotice;
     if (event.type === 'plan.resumed') {
-      const { phase, steps, checked, remaining, attempt } = event.data;
+      const { phase, steps, checked, remaining, attempt, team, member } = event.data;
       const phases: Record<string, string> = {
         ready: zh ? '安全检查点' : 'Safe checkpoint',
+        waiting: zh ? '等待协作成员' : 'Waiting for teammates',
+        queued: zh ? '已排队，等待首次模型请求' : 'Queued for the first model request',
         model: zh ? '模型请求' : 'Model request',
         quick: zh ? '快速重连' : 'Quick reconnect',
         transport: zh ? '连接重试' : 'Connection retry',
         empty: zh ? '空响应恢复' : 'Empty response retry',
       };
       const stage = phases[phase] ?? phases.ready;
-      return zh
-        ? `重启后接续 #${attempt} · ${stage} · 保留 ${steps} 步 · 剩余 ${remaining} 项 · 已核对 ${checked} 项`
-        : `Resumed after restart #${attempt} · ${stage} · ${steps} steps retained · ${remaining} remaining · ${checked} checked`;
+      const retained = zh ? `保留 ${steps} 步` : `${steps} steps retained`;
+      if (member === true) {
+        const heading = zh ? '子任务重启后接续' : 'Subtask resumed after restart';
+        return `${heading} #${attempt} · ${stage} · ${retained}`;
+      }
+      const summary = zh
+        ? `剩余 ${remaining} 项 · 已核对 ${checked} 项`
+        : `${remaining} remaining · ${checked} checked`;
+      if (Number.isSafeInteger(team?.members) && Number.isSafeInteger(team?.waiting)) {
+        const group = zh
+          ? `Swarm 重启后接续 #${attempt} · 接续子任务 ${team.members} 个 · 全组等待中 ${team.waiting} 个`
+          : `Swarm resumed after restart #${attempt} · Subtasks resumed ${team.members} · Waiting across team ${team.waiting}`;
+        const board = event.data.revision === 0 ? (zh ? '暂无任务板' : 'No task board') : summary;
+        return `${group} · ${zh ? '主任务' : 'Lead'} · ${stage} · ${retained} · ${board}`;
+      }
+      return `${zh ? '重启后接续' : 'Resumed after restart'} #${attempt} · ${stage} · ${retained} · ${summary}`;
     }
     if (event.type === 'plan.autocontinue') {
       const { action, taskId, checked, remaining, attempt } = event.data;
@@ -449,7 +467,9 @@ export function Activity({
                 <span className="dot" />
                 <span
                   className={
-                    e.type === 'plan.autocontinue' || e.type === 'plan.resumed'
+                    e.type === 'plan.autocontinue' ||
+                    e.type === 'plan.resumed' ||
+                    e.type === 'plan.restart-blocked'
                       ? 'plan-step-label'
                       : undefined
                   }

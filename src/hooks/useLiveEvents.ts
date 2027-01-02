@@ -155,6 +155,7 @@ export function useLiveEvents({
           }
           if (
             e.type === 'plan.updated' ||
+            (e.type === 'plan.resumed' && !e.data.member) ||
             e.type === 'team.assigned' ||
             e.type === 'team.lifecycle' ||
             e.type === 'team.control' ||

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ToolContext } from '../contracts/tool-context.js';
 import type { ToolRegistry } from './registry.js';
-import { pluginScope } from '../core/recovery-plugin.js';
+import { runRecoveryScope } from '../core/recovery-plugin.js';
 import { terminal } from '../foundation/lifecycle.js';
 import { matchesBoardWorkspace } from '../services/board-history.js';
 import { collaborationPolicy } from '../services/collaboration-policy.js';
@@ -20,7 +20,7 @@ export const workflowDoctorGuidance =
 // wait repeats the original attempt number. MAX avoids counting either twice.
 function recovery(ctx: ToolContext) {
   const { run, conversation, store } = ctx;
-  const policy = pluginScope(ctx.config.get().recoveryPlugin, run, conversation);
+  const policy = runRecoveryScope(store, ctx.config.get().recoveryPlugin, run, conversation);
   if (!policy) return { inScope: false };
   const attempts = store.db
     .prepare(

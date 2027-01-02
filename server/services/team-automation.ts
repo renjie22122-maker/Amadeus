@@ -130,8 +130,7 @@ export class TeamAutomation {
       const board = new TaskBoard(this.store).get(old);
       for (const task of board.tasks)
         if (task.owner === old.id && task.status !== 'done') task.owner = next.id;
-      board.revision++;
-      this.store.put('task-board', board);
+      new TaskBoard(this.store).publishRevision(board);
       const p = this.store.maybe<any>('team-scheduling', t.id);
       if (p) {
         p.workers = p.workers.map((k: string) => (k === old.id ? next.id : k));

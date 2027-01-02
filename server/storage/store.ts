@@ -627,7 +627,11 @@ export class Store {
     // Status and approval cancellation commit together. Unknown effects remain untouched.
     this.transaction(() => {
       for (const run of this.runMetadata().filter((r) => !terminal(r.status))) {
-        if (run.status === 'running' && retainModelWait?.(run)) continue;
+        if (
+          ['running', 'queued', 'waiting_children'].includes(run.status) &&
+          retainModelWait?.(run)
+        )
+          continue;
         const draft = this.maybe<{ messageId: string; conversationId: string; text: string }>(
           'output-draft',
           run.id,

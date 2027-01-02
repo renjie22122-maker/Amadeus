@@ -56,6 +56,9 @@ async function fixture(t: TestContext) {
   return {
     dir,
     board,
+    store,
+    files,
+    verification,
     run,
     observe,
     inspect: async () => JSON.parse((await tools.get('inspect_plan').run({}, ctx)).content),
@@ -116,4 +119,29 @@ test('an edited dependency takes precedence over read hints and invalidates earl
   f.done([one, two]);
   await assert.rejects(f.check(two), { code: 'VERIFICATION_MISSING_READS', message: /one\.txt/ });
   assert.equal(f.board.get(f.run).tasks[0].verification, undefined);
+});
+
+test('verification and later invalidation publish one revision each, without disclosing checks', async (t) => {
+  const f = await fixture(t);
+  const one = await f.observe('one.txt');
+  const two = await f.observe('two.txt');
+  f.done([one, two]);
+  const done = f.board.get(f.run);
+  const changes = () => f.store.eventsForRun(f.run.id, ['plan.updated']).map((e) => e.data);
+  await assert.rejects(
+    f.verification.record(f.run, f.files, 'a', done.revision, one, () => {
+      throw Error('rollback verification');
+    }),
+    /rollback verification/,
+  );
+  assert.equal(changes().length, 2);
+  assert.deepEqual(f.board.get(f.run), done);
+  assert.equal((await f.check(one)).revision, 3);
+  const refresh = () => f.verification.refresh(f.run, f.files);
+  assert.equal((await refresh()).revision, 3);
+  await writeFile(join(f.dir, 'one.txt'), 'changed');
+  const current = await refresh();
+  assert.equal(current.tasks[0].verification?.status, 'stale');
+  assert.equal((await refresh()).revision, 4);
+  assert.deepEqual(changes().slice(2), [{ revision: 3 }, { revision: 4 }]);
 });

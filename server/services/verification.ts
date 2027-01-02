@@ -280,10 +280,9 @@ export class Verification {
         if (outcome?.status === 'awaiting_check')
           this.store.put('routing-outcome', { ...outcome, status: 'checked' });
       }
-      latest.revision++;
-      this.store.put('task-board', latest);
-      committed?.(latest);
-      return latest;
+      const published = new TaskBoard(this.store).publishRevision(latest);
+      committed?.(published);
+      return published;
     });
   }
   async refresh(run: Run, files: FilePort): Promise<Board> {
@@ -298,12 +297,13 @@ export class Verification {
         changed = true;
       }
     }
-    if (changed) {
-      const latest = new TaskBoard(this.store).get(run);
-      if (latest.revision !== board.revision) return this.refresh(run, files);
-      board.revision++;
-      this.store.put('task-board', board);
-    }
-    return board;
+    if (!changed) return board;
+    // File reads above may race another owner. Compare and commit under
+    // one lock, then retry any stale scan outside the transaction.
+    const published = this.store.transaction(() => {
+      const boards = new TaskBoard(this.store);
+      if (boards.get(run).revision === board.revision) return boards.publishRevision(board);
+    });
+    return published ?? this.refresh(run, files);
   }
 }

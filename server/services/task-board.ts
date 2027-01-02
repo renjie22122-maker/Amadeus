@@ -630,6 +630,11 @@ export class TaskBoard {
       return board;
     });
   }
+  // Host-side updates share the planner's durable revision log. Publish only
+  // the revision, never assignments, verification details or file contents.
+  publishRevision(board: Board) {
+    return this.store.transaction(() => this.save({ ...board, revision: board.revision + 1 }));
+  }
   private save(board: Board, added?: string[]) {
     this.store.put('task-board', board);
     const root = this.store.runHeader(board.id);

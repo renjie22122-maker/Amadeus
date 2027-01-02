@@ -4,6 +4,8 @@ import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../server/storage/store.js';
+import { samePlan } from '../server/core/swarm-checkpoint.js';
+import type { Ticket } from '../server/core/plan-restart.js';
 import { Teams } from '../server/services/team-space.js';
 import { TaskBoard } from '../server/services/task-board.js';
 import { TeamScheduler } from '../server/services/team-scheduler.js';
@@ -316,4 +318,42 @@ test('maintenance skips checkpoint payloads and recovery planning for completed 
   } finally {
     store.close();
   }
+});
+
+test('host allocations and recoveries publish root revisions atomically, preserving ownership checks', (t) => {
+  const f = setup();
+  t.after(() => f.store.close());
+  const lead = { group: f.lead.id, id: f.lead.id, revision: 1, owned: [] as string[] } as Ticket;
+  const changes = () => f.store.eventsForRun(f.lead.id, ['plan.updated']).map((e) => e.data);
+  const observed: unknown[] = [];
+  f.store.onEvent = (e) => {
+    if (e.type === 'plan.updated') observed.push(e.data);
+  };
+  assert.throws(
+    () =>
+      f.store.transaction(() => {
+        f.scheduler.dispatch(f.peer);
+        throw Error('rollback dispatch');
+      }),
+    /rollback dispatch/,
+  );
+  assert.equal(changes().length, 1);
+  assert.deepEqual(observed, []);
+  assert.equal(f.board.get(f.lead).revision, 1);
+
+  const [assignment] = f.scheduler.dispatch(f.peer);
+  assert.deepEqual(f.scheduler.dispatch(f.lead), []);
+  const current = f.board.get(f.lead);
+  assert.ok(samePlan(f.store, current, lead));
+  const owner = { ...lead, id: f.peer.id, owned: [assignment.taskId], revision: current.revision };
+  assert.ok(samePlan(f.store, current, owner));
+
+  f.store.put('run', { ...f.peer, status: 'interrupted' });
+  f.service.recover(f.store.runHeader(f.peer.id));
+  const updated = f.board.get(f.lead);
+  assert.ok(samePlan(f.store, updated, lead));
+  assert.equal(samePlan(f.store, updated, owner), false);
+  assert.deepEqual(observed, [{ revision: 2 }, { revision: 3 }]);
+  assert.deepEqual(changes().slice(1), observed);
+  assert.deepEqual(f.store.eventsForRun(f.peer.id, ['plan.updated']), []);
 });

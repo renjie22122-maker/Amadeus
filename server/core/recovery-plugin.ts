@@ -14,6 +14,8 @@ import type { Configuration } from '../services/settings.js';
 import { AppError } from '../foundation/errors.js';
 import { terminal } from '../foundation/lifecycle.js';
 import { canAdjustRun, liveKey } from './live-settings.js';
+import { rootRun } from '../services/task-board.js';
+import { holdGroup, swarmAdmission } from './swarm-restart.js';
 import { restartBinding } from './restart-scope.js';
 import { planTicket, planWaits } from './plan-restart.js';
 import { transientModelFailure } from './model-recovery.js';
@@ -55,6 +57,39 @@ export function pluginScope(options: Settings['recoveryPlugin'], run: Run, c: Co
         windowMinutes: Math.min(options.windowMinutes, 5),
         resumeOnRestart: false,
       };
+}
+
+// Read-only workers inherit only the original root's retry policy. They keep
+// their own execution permissions and the original shared task budget.
+export function runRecoveryScope(
+  store: Store,
+  options: Settings['recoveryPlugin'],
+  run: Run,
+  c: Conversation,
+) {
+  if (
+    run.parentRunId &&
+    !run.recoveryOnly &&
+    !c.archived &&
+    options?.resumePlans &&
+    options.resumeOnRestart &&
+    !c.remoteChatOnly &&
+    !c.remoteMemoryOnly &&
+    !c.remoteSharedKnowledge
+  ) {
+    const root = store.runHeader(rootRun(store, run));
+    const lead = store.get<Conversation>('conversation', root.conversationId);
+    if (
+      canAdjustRun(lead, root) &&
+      lead.permission === 'auto' &&
+      lead.continuousReview &&
+      lead.projectId === c.projectId &&
+      !lead.remoteSharedKnowledge &&
+      !terminal(root.status)
+    )
+      return pluginScope(options, root, lead);
+  }
+  return pluginScope(options, run, c);
 }
 
 // A typed runtime extension, not a second task scheduler. Only failed provider requests reach it.
@@ -258,11 +293,32 @@ export function recoverModelWaits(store: Store, config: Configuration) {
       .prepare('SELECT kind,id FROM records WHERE kind IN (?,?)')
       .all(waits, planWaits);
     const plans = new Set(rows.filter((r) => r.kind === planWaits).map((r) => r.id));
-    const active = new Set<string>();
+    // A crash can remove *all* safe checkpoints while tools are active.
+    // Discover those trees from live metadata too. Otherwise the independent
+    // team controller could replace a worker behind an interrupted root.
+    const candidates = new Set(Array.from(plans, String));
+    for (const row of store.db
+      .prepare(
+        `SELECT id FROM run_metadata INDEXED BY run_metadata_active
+       WHERE json_extract(data,'$.status') NOT IN ('completed','failed','interrupted','cancelled')
+       AND json_extract(data,'$.parentRunId') IS NOT NULL`,
+      )
+      .all())
+      candidates.add(String(row.id));
+    const { accepted, blocked } = swarmAdmission(store, config, candidates);
+    const active = new Set<string>(accepted.keys());
+    retained.push(...active);
+    for (const key of blocked) {
+      const run = store.runHeader(key);
+      if (!run.parentRunId) holdGroup(store, run);
+    }
     for (const row of rows) {
       const id = String(row.id);
+      if (active.has(id) && row.kind === planWaits) continue;
       const run = store.maybeRunHeader(id);
       if (
+        !blocked.has(id) &&
+        !run?.parentRunId &&
         run?.status === 'running' &&
         (row.kind === planWaits
           ? planTicket(store, config, run)
@@ -376,7 +432,7 @@ export class RecoveryPlugin {
     return this.store.get<Conversation>('conversation', this.run.conversationId);
   }
   scope() {
-    return pluginScope(this.config.get().recoveryPlugin, this.run, this.current());
+    return runRecoveryScope(this.store, this.config.get().recoveryPlugin, this.run, this.current());
   }
   private blocked() {
     const { id, conversationId } = this.run;

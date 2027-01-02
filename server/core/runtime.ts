@@ -29,6 +29,8 @@ import { rootRun } from '../services/task-board.js';
 import { allocatePreviews } from './attachment-preview.js';
 import { ModelRecovery, longRecoveryEnabled, smallerResponse } from './model-recovery.js';
 import { RecoveryPlugin, waitForModel } from './recovery-plugin.js';
+import { delegated, waitTools, type WaitKind } from './swarm-checkpoint.js';
+import { swarmAdmission, resumeObservation, type SwarmInfo, holdGroup } from './swarm-restart.js';
 import {
   planTicket,
   planWaits,
@@ -249,6 +251,8 @@ export class Runtime implements TeamPort {
     this.memories = services.memories;
     this.environment = new RunEnvironment(store, config, directory, this.memories);
     store.onEvent = (e) => {
+      if (e.runId && e.type === 'run.status' && e.data.status === 'waiting_children')
+        this.coordinationWaits.get(e.runId)?.();
       this.bus.emit('event', e);
       if (e.runId && ['tool.completed', 'team.lifecycle'].includes(e.type))
         this.scheduleTeams(e.runId);
@@ -591,6 +595,10 @@ export class Runtime implements TeamPort {
   stop(key: string, cascade = true, manual = true) {
     const run = this.store.get<Run>('run', key);
     if (terminal(run.status)) return;
+    if (!manual && this.parking.has(key)) {
+      this.execution.cancel(key);
+      return;
+    }
     if (manual && cascade) {
       const t = new Teams(this.store).get(run);
       if (t) {
@@ -631,10 +639,36 @@ export class Runtime implements TeamPort {
     this.execution.pump();
   }
   private restoredWaits = new Set<string>();
+  private restoredTeams = new Map<string, SwarmInfo>();
+  private parking = new Set<string>();
+  private coordinationWaits = new Map<string, () => void>();
   restoreModelWaits(keys: string[]) {
-    for (const key of keys) {
-      if (this.store.runHeader(key).status !== 'running' || this.execution.keys().includes(key))
+    const queued = new Set(this.execution.keys());
+    const pending = keys.filter((k) => !queued.has(k));
+    if (!pending.length) return;
+    // A legacy transport cooldown is not a swarm checkpoint, even if an
+    // earlier member of this task finished before the provider outage.
+    const groups = pending.filter((id) => this.store.maybe(planWaits, id));
+    const { accepted, blocked } = swarmAdmission(this.store, this.config, groups);
+    // Recheck after bootstrap, before any member obtains a model slot.
+    // Never enqueue a partial tree or launch a second copy of a live member.
+    for (const key of new Set([...pending, ...accepted.keys()])) {
+      if (queued.has(key)) continue;
+      const run = this.store.runHeader(key);
+      if (terminal(run.status)) continue;
+      if (blocked.has(key)) {
+        if (!run.parentRunId) holdGroup(this.store, run);
+        this.store.remove(planWaits, key);
+        this.store.transition(
+          key,
+          'interrupted',
+          'Swarm changed before restart. Inspect existing outcomes.',
+        );
         continue;
+      }
+      const info = accepted.get(key);
+      if (info) this.restoredTeams.set(key, info);
+      else if (run.status !== 'running' || run.parentRunId) continue;
       this.restoredWaits.add(key);
       this.execution.enqueue(key);
     }
@@ -748,6 +782,8 @@ export class Runtime implements TeamPort {
       ));
       let repairs = 0;
       const restoring = this.restoredWaits.delete(key);
+      const resumedTeam = this.restoredTeams.get(key);
+      this.restoredTeams.delete(key);
       const plan = restoring && this.store.maybe(planWaits, key);
       const saved = plan ? restart.claim(run) : undefined;
       if (plan) {
@@ -813,7 +849,11 @@ export class Runtime implements TeamPort {
         signal.throwIfAborted();
         if (!canAdvance() || !planTicket(this.store, this.config, run, Date.now(), true))
           throw new AppError('MODEL_TIMEOUT', 'Saved board is no longer eligible for recovery.');
-        await resumeBoard(this.store, run, ctx.files, signal, saved);
+        if (saved.wait)
+          await resumeObservation(this.store, run, saved, signal, (ids) =>
+            this.delegation.wait(run, ids, signal),
+          );
+        await resumeBoard(this.store, run, ctx.files, signal, saved, resumedTeam);
       }
       await prepareResume(this.store, run, ctx.files);
       ctx.signal = signal;
@@ -1149,10 +1189,11 @@ export class Runtime implements TeamPort {
           !emptyStops;
         const safe = clean && (!protocolRepairs || controller.policy.state.empty > 0);
         const park = (
-          phase: 'model' | 'ready' | 'transport' | 'quick' | 'empty',
+          phase: 'model' | 'ready' | 'transport' | 'quick' | 'empty' | 'waiting',
           retryAt = 0,
           notBefore = retryAt,
           offline = false,
+          wait?: WaitKind,
         ) => {
           if (safe || (clean && phase === 'empty'))
             restart.save(
@@ -1166,8 +1207,15 @@ export class Runtime implements TeamPort {
               Math.min(2, protocolRepairs),
               notBefore,
               offline,
+              wait,
             );
           else restart.clear();
+        };
+        // Arm only at the actual waiting_children transition, after any
+        // preceding calls have committed. No write or spawn can be parked.
+        const watchWait = (kind: WaitKind) => {
+          if (restart.enabled() && safe)
+            this.coordinationWaits.set(key, () => park('waiting', 0, 0, false, kind));
         };
         park('ready');
         const messageId = draft.messageId ?? id();
@@ -1325,7 +1373,9 @@ export class Runtime implements TeamPort {
               });
             if (!draft.count) this.streams.delete(key);
             if (delayed) {
-              const ownsWait = restart.enabled() && !!this.store.maybe('task-board', key);
+              const ownsWait =
+                restart.enabled() &&
+                (!!this.store.maybe('task-board', key) || delegated(this.store, run));
               if (ownsWait) park('transport', delayed.retryAt, delayed.notBefore, delayed.offline);
               await controller.pause(delayed, error, steps, !ownsWait && clean && !protocolRepairs);
               if (ownsWait && !changedSettings() && !this.hasPending(key))
@@ -1540,10 +1590,13 @@ export class Runtime implements TeamPort {
             // or present an unfinished member's draft as a completed deliverable.
             const ids = children.map((c) => c.id);
             let reports;
+            watchWait('children');
             do {
               reports = await this.delegation.wait(run, ids, signal);
               signal.throwIfAborted();
             } while (reports.some((r) => r.waitReason === 'timeout') && !this.hasPending(key));
+            this.coordinationWaits.delete(key);
+            restart.clear();
             run.status = 'running';
             if (reports.every((r) => terminal(r.status))) {
               run.checkpoints.push({
@@ -1580,7 +1633,11 @@ export class Runtime implements TeamPort {
             continue;
           }
           if (canAdvance() && !reportOnly) {
-            if (await ownerWait.beforeFinal(run, signal)) continue;
+            watchWait('owners');
+            const ownersChanged = await ownerWait.beforeFinal(run, signal);
+            this.coordinationWaits.delete(key);
+            restart.clear();
+            if (ownersChanged) continue;
             if (await receipts.pending(run, ctx.conversation, signal)) continue;
             if (await unattendedWait.beforeFinal(run, ctx.conversation, signal)) continue;
           }
@@ -1822,7 +1879,11 @@ export class Runtime implements TeamPort {
             final: false,
           });
         progress.actionTaken();
+        const observation = waitTools.find((name) => name === result.message.calls?.at(-1)?.name);
+        if (observation) watchWait(observation);
         const outputs = await this.toolExecutor.batch(run, result.message.calls, ctx);
+        this.coordinationWaits.delete(key);
+        restart.clear();
         const hostWaited =
           canAdvance() &&
           (await unattendedWait.afterBatch(
@@ -1885,7 +1946,12 @@ export class Runtime implements TeamPort {
       }
       throw abortError();
     } catch (error) {
-      if (this.shuttingDown && (plugin?.canPark() || planTicket(this.store, this.config, run)))
+      if (
+        this.shuttingDown &&
+        (this.parking.has(key) ||
+          plugin?.canPark() ||
+          (!delegated(this.store, run) && planTicket(this.store, this.config, run)))
+      )
         return;
       this.store.remove(planWaits, key);
       plugin?.clear();
@@ -1916,6 +1982,7 @@ export class Runtime implements TeamPort {
         for (const child of this.store.childRuns(key).filter((c) => !terminal(c.status)))
           this.stop(child.id);
     } finally {
+      this.coordinationWaits.delete(key);
       clearTimeout(deadlineTimer);
       draft.clear();
     }
@@ -1982,7 +2049,17 @@ export class Runtime implements TeamPort {
     clearInterval(this.maintenanceTimer);
     await this.maintenanceTask;
     await this.mcp.jobs?.close(); // Detach remote tasks before run cancellation propagates.
-    for (const key of this.execution.keys()) this.stop(key, true, false);
+    const keys = this.execution.keys();
+    // Assess before cancellation can mutate child status or mark members held.
+    if (this.config.get().recoveryPlugin?.resumePlans) {
+      const { accepted, blocked } = swarmAdmission(this.store, this.config, keys);
+      this.parking = new Set(accepted.keys());
+      for (const id of blocked) {
+        const run = this.store.runHeader(id);
+        if (!run.parentRunId) holdGroup(this.store, run);
+      }
+    }
+    for (const key of keys) this.stop(key, true, false);
     await this.execution.drained();
     await this.schedulingTask;
     await this.titles.close();

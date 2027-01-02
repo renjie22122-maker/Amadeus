@@ -22,6 +22,9 @@ export function SecurityControl({
     readonly = conversation.permission === 'read-only';
   const continuous = conversation.permission === 'auto' && conversation.continuousReview === true;
   const continuousLabel = zh ? '持续值守' : 'Continuous review';
+  const recovery = settings.recoveryPlugin;
+  const resumeBoards =
+    recovery?.mode !== 'off' && recovery?.resumeOnRestart && recovery?.resumePlans;
   const mode =
     effective.commandBackend === 'native-windows'
       ? 'native-' + (effective.nativeNetwork || 'deny')
@@ -142,6 +145,21 @@ export function SecurityControl({
                 ? '开启后，助手会在本轮权限和预算内核验已有产物，自动接续可执行的任务。不会唤醒历史任务或恢复手动停止的工作。需要你决定的步骤会暂缓，不自动重试。接续可能产生模型费用。支持的任务可按回执等待最多 72 小时，请保持电脑唤醒和后台运行。'
                 : 'When enabled, the assistant checks existing outputs and continues available tasks within this run’s permissions and budget. Older runs and manually stopped work stay stopped. Steps needing your decision are deferred without automatic retries. Continuing may use model credits. Supported jobs can wait up to 72 hours per receipt. Keep the computer awake and the backend running.'}
             </p>
+            {continuous &&
+              !conversation.parentId &&
+              !conversation.remoteChatOnly &&
+              !conversation.remoteMemoryOnly &&
+              !conversation.remoteSharedKnowledge && (
+                <p className="muted">
+                  {resumeBoards
+                    ? zh
+                      ? '重启接续已开启。Swarm 仅在主任务和所有在途子任务通过检查后接续。'
+                      : 'Restart recovery is on. Swarm resumes only if the lead and all active subtasks pass the checks.'
+                    : zh
+                      ? '重启接续未开启。可在「设置 → 执行与权限 → 自动恢复插件」开启任务板和 Swarm 接续。'
+                      : 'Restart recovery is off. Enable it for boards and Swarm in Settings → Execution and permissions → Automatic recovery plugin.'}
+                </p>
+              )}
           </div>
         )}
         <label>

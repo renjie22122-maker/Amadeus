@@ -236,12 +236,11 @@ export class TeamScheduler {
       }
       this.store.put('team-scheduler-diagnostics', { id: root, blocked });
       if (assignments.length) {
-        board.revision++;
-        this.store.put('task-board', board);
+        const { revision } = new TaskBoard(this.store).publishRevision(board);
         this.store.put('team-allocation', {
-          id: root + ':' + board.revision,
+          id: root + ':' + revision,
           root,
-          revision: board.revision,
+          revision,
           assignments,
           at: Date.now(),
         });

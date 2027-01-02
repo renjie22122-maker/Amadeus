@@ -26,7 +26,12 @@ const ChatConnectionsPage = lazy(() =>
   import('./pages/ChatConnections').then((m) => ({ default: m.ChatConnectionsPage })),
 );
 import { ProcessHistory } from './components/ProcessHistory';
-import { collapsibleProcess, isProcessStep, processIsOpen } from './conversation-process';
+import {
+  collapsibleProcess,
+  isProcessStep,
+  processIsOpen,
+  swarmRestartNotice,
+} from './conversation-process';
 import { WorkbenchProvider } from './components/Workbench';
 import { useScheduleNotifications } from './useScheduleNotifications';
 import { AttachmentPreview } from './components/AttachmentPreview';
@@ -746,6 +751,7 @@ export function App() {
       : focus.inputs.map((input) => detail?.inputs.find((live) => live.id === input.id) ?? input);
     const nodes: any[] = [];
     const shownChanges = new Set<string>();
+    const blockedRestarts = new Set<string>();
     let activity: AgentEvent[] = [];
     const flush = () => {
       if (activity.length) {
@@ -809,7 +815,21 @@ export function App() {
     for (const e of all.slice(from)) {
       if (folded.has(e.id)) flush();
       const start = nodes.length;
-      if (e.type === 'user.message' || e.type === 'assistant.message') {
+      const restartNotice = swarmRestartNotice(e, language === 'zh');
+      if (restartNotice && e.runId) {
+        flush();
+        blockedRestarts.add(e.runId);
+        nodes.push(
+          <div key={e.id} className="notice" role="status">
+            {restartNotice}
+            {selected && e.runId === run?.id && (
+              <button type="button" onClick={() => setSwarmId(selected)}>
+                {language === 'zh' ? '查看协作中心' : 'Open Swarm manager'}
+              </button>
+            )}
+          </div>,
+        );
+      } else if (e.type === 'user.message' || e.type === 'assistant.message') {
         flush();
         nodes.push(
           <Message
@@ -924,7 +944,16 @@ export function App() {
           />,
         );
       } else if (isProcessStep(e)) activity.push(e);
-      else if (e.type === 'run.status' && e.data.error) {
+      else if (
+        e.type === 'run.status' &&
+        e.data.error &&
+        // Keep specific errors and the team panel after a blocked restart.
+        !(
+          e.runId &&
+          blockedRestarts.has(e.runId) &&
+          e.data.error === 'The service restarted. Inspect unfinished operations before continuing.'
+        )
+      ) {
         flush();
         const deferred = /^Decisions deferred: (\d+)\./.exec(e.data.error);
         const openChecks = /Plan checks open: (\d+)\./.exec(e.data.error);
@@ -1978,7 +2007,9 @@ export function App() {
                         event={all.findLast(
                           (e) =>
                             e.runId === run.id &&
-                            (e.type === 'model.started' || e.type === 'model.reconnecting'),
+                            (e.type === 'model.started' ||
+                              e.type === 'model.reconnecting' ||
+                              e.type === 'plan.resumed'),
                         )}
                       />
                     )}

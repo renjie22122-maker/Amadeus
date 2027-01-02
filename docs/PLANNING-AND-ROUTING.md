@@ -36,6 +36,8 @@ Continuation may incur model charges within the original permissions, step, time
 
 ## Recovery and evaluation
 
+To resume a local unattended Swarm in the same turn after a service restart, enable recovery of model waits and [Resume task boards after restart](INTERACTION.md) in the recovery plugin settings. The lead and its active subtasks must all pass the checks. Existing assignments and budgets remain in effect. If a member has an unresolved operation, inspect the original receipts before proceeding.
+
 Opt-in team automation can recover inspected read-only members, add bounded workers, retire idle host-created workers and transfer coordinator roles. Reservations and role revisions fence duplicate/stale mutations. Unknown write outcomes are not automatically reassigned.
 
 This remains feedback-informed heuristic routing, not a calibrated success predictor or optimal global scheduler. Role transfer is single-host coordination, not distributed consensus.

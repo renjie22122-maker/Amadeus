@@ -832,8 +832,8 @@ export function SettingsPage({
                       </label>
                       <p id="recovery-plans-help" className="muted">
                         {zh
-                          ? '仅限本机持续值守任务。后台重启后，从安全检查点接续原轮次，先核对任务板和已有产物。电脑重启后需登录并启动 Amadeus 后台。可能产生额外模型费用。不会唤醒旧任务或恢复审批。'
-                          : 'Local unattended tasks can resume in the same run from a safe checkpoint after a service restart. They first check the task board and existing outputs. After a reboot, sign in and start the Amadeus service. Extra model charges may apply. Past tasks and approvals stay inactive.'}
+                          ? '仅限本机持续值守任务。重启后先核对任务板和产物，再从安全检查点接续原轮次。Swarm 主任务与仍在工作的子任务都通过检查时才会一起接续。不会唤醒旧任务或恢复审批。电脑重启后需登录并启动 Amadeus 后台。可能产生额外模型费用。'
+                          : 'Local unattended runs can resume from a safe checkpoint after checking the board and existing outputs. Swarm resumes together only if the lead and all active subtasks pass the checks. Past runs and approvals stay inactive. After a reboot, sign in and start Amadeus. Extra model charges may apply.'}
                       </p>
                     </>
                   )}
